@@ -214,6 +214,10 @@ def IsWindows():
   return GuessOS() == 'windows'
 
 
+def WasmHostCommand(build_config):
+  return [build_config['wasm_host_node']]
+
+
 class FrozenDict(dict):
   def __setitem__(self, *args, **kwargs):
     raise Exception('Tried to mutate a frozen dict')

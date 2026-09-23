@@ -8,12 +8,8 @@ import signal
 from contextlib import contextmanager
 
 from ..local.android import Driver
-from .command import (
-    AndroidCommand,
-    IOSCommand,
-    PosixCommand,
-    WindowsCommand,
-    terminate_process_windows)
+from .command import (AndroidCommand, EmscriptenCommand, IOSCommand,
+                      PosixCommand, WindowsCommand, terminate_process_windows)
 from .pool import DefaultExecutionPool
 from .process_utils import EMPTY_PROCESS_LOGGER, PROCESS_LOGGER
 from ..testproc.util import list_processes_linux
@@ -63,6 +59,16 @@ class PosixContext(DesktopContext):
 
   def terminate_process(self, process):
     os.kill(process.pid, signal.SIGTERM)
+
+
+class EmscriptenContext(PosixContext):
+
+  def __init__(self):
+    super().__init__()
+    self.command = EmscriptenCommand
+
+  def platform_shell(self, shell, args, outdir):
+    return outdir / f'{shell}.cjs'
 
 
 class WindowsContext(DesktopContext):
@@ -124,7 +130,10 @@ class IOSContext(DefaultOSContext):
 # interact with both tests and underlying platform specific concerns.
 def find_os_context_factory(target_os):
   registry = dict(
-      android=AndroidOSContext, ios=IOSContext, windows=WindowsContext)
+      android=AndroidOSContext,
+      emscripten=EmscriptenContext,
+      ios=IOSContext,
+      windows=WindowsContext)
   return registry.get(target_os, PosixContext)
 
 

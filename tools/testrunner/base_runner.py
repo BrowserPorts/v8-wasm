@@ -425,6 +425,8 @@ class BaseTestRunner(object):
       self.target_os = 'android'
     elif self.build_config.is_ios:
       self.target_os = 'ios'
+    elif self.build_config.is_wasm:
+      self.target_os = 'emscripten'
     else:
       self.target_os = utils.GuessOS()
 

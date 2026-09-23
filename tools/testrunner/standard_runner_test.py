@@ -322,7 +322,7 @@ class StandardRunnerTest(TestRunnerTest):
         "endurance_fuzzer=False, full_debug=False, gc_fuzzer=False, "
         "gc_stress=False, gdbjit=False, has_jitless=False, has_maglev=False, "
         "has_turbofan=False, has_webassembly=True, i18n=True, "
-        "interrupt_fuzzer=False, is_android=False, is_ios=False, "
+        "interrupt_fuzzer=False, is_android=False, is_ios=False, is_wasm=False, "
         "isolates=False, lite_mode=False, memory_corruption_api=False, "
         "mode=debug, msan=True, no_harness=False, no_simd_hardware=False, "
         "novfp3=False, num_fuzzer=False, optimize_for_size=False, sandbox_hardware_support=True, "

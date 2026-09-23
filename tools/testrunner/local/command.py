@@ -3,8 +3,10 @@
 # found in the LICENSE file.
 
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 
+import json
 import logging
 import os
 import signal
@@ -16,6 +18,7 @@ import time
 from ..local.android import (Driver, CommandFailedException, TimeoutException)
 from ..local.pool import AbortException
 from ..objects import output
+from . import utils
 from .process_utils import EMPTY_PROCESS_LOGGER, PROCESS_LOGGER
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
@@ -236,6 +239,20 @@ class PosixCommand(DesktopCommand):
   def _kill_process(self, process):
     # Kill the whole process group (PID == GPID after setsid).
     terminate_process_group_posix(process)
+
+
+@cache
+def wasm_host_command(outdir):
+  with open(outdir / 'v8_build_config.json') as f:
+    return utils.WasmHostCommand(json.load(f))
+
+
+class EmscriptenCommand(PosixCommand):
+
+  def _to_args_list(self):
+    host_command = wasm_host_command(self.shell.parent)
+    return list(map(str,
+                    self.cmd_prefix + host_command + [self.shell])) + self.args
 
 
 class IOSCommand(BaseCommand):
