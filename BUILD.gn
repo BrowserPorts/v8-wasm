@@ -457,7 +457,7 @@ declare_args() {
   # when this is set to 'false', one can run V8 in jitless mode at runtime by
   # passing the `--jitless` flag; but then you miss out on compile-time
   # optimizations.
-  v8_jitless = v8_enable_lite_mode
+  v8_jitless = v8_enable_lite_mode || v8_current_cpu == "wasm"
 
   # Enable Sparkplug
   # Sets -DV8_ENABLE_SPARKPLUG.
@@ -698,6 +698,10 @@ assert(
                         !v8_enable_turbofan && !v8_enable_webassembly) ||
         is_wasm_interpreter_mode_enabled,
     "Sparkplug, Maglev, Turbofan and Wasm are not available in jitless mode. But, if the Wasm interpreter mode is on, Wasm can work in jitless mode")
+assert(v8_current_cpu != "wasm" || v8_jitless,
+       "The wasm target is only supported in jitless mode.")
+assert(v8_current_cpu != "wasm" || v8_wasm_host_node != "",
+       "The wasm target requires v8_wasm_host_node.")
 
 if (v8_enable_single_generation == "") {
   v8_enable_single_generation = v8_disable_write_barriers
@@ -1088,6 +1092,7 @@ external_v8_defines = [
   "V8_TARGET_OS_MACOS",
   "V8_TARGET_OS_WIN",
   "V8_TARGET_OS_CHROMEOS",
+  "V8_TARGET_OS_EMSCRIPTEN",
   "V8_TARGET_ARCH_ARM64",
   "V8_TARGET_ARCH_PPC64",
   "V8_TARGET_ARCH_MIPS64",
@@ -1158,7 +1163,10 @@ if (v8_shortcut_strings_in_minor_ms) {
 # mksnapshot. We additionally set V8_HAVE_TARGET_OS to determine that a
 # target OS has in fact been set; otherwise we internally assume that target
 # OS == host OS (see v8config.h).
-if (target_os == "android") {
+if (is_wasm) {
+  enabled_external_v8_defines += [ "V8_HAVE_TARGET_OS" ]
+  enabled_external_v8_defines += [ "V8_TARGET_OS_EMSCRIPTEN" ]
+} else if (target_os == "android") {
   enabled_external_v8_defines += [ "V8_HAVE_TARGET_OS" ]
   enabled_external_v8_defines += [ "V8_TARGET_OS_ANDROID" ]
 } else if (target_os == "fuchsia") {
@@ -1833,6 +1841,16 @@ config("toolchain") {
       ldflags += [ "/STACK:2097152" ]
     }
   }
+  if (v8_current_cpu == "wasm") {
+    defines += [ "V8_TARGET_ARCH_WASM" ]
+    ldflags += [
+      "-fwasm-exceptions",
+      "-sDEFAULT_PTHREAD_STACK_SIZE=2MB",
+      "-sSTACK_SIZE=2MB",
+      "-sTABLE_BASE=1024",
+      "-sWASM_LEGACY_EXCEPTIONS=0",
+    ]
+  }
   if (is_android && v8_android_log_stdout) {
     defines += [ "V8_ANDROID_LOG_STDOUT" ]
   }
@@ -2461,10 +2479,12 @@ if (v8_enable_experimental_tq_to_tsa) {
         ]
       }
 
-      args = [
-        "./" + rebase_path(get_label_info(":torque($toolchain)",
-                                          "root_out_dir") + "/torque",
-                           root_build_dir),
+      args = v8_executable_host
+      args += [
+        "./" +
+            rebase_path(get_label_info(":torque($toolchain)", "root_out_dir") +
+                            "/torque" + v8_executable_suffix,
+                        root_build_dir),
         "-o",
         rebase_path("$destination_folder", root_build_dir),
         "-v8-root",
@@ -2547,10 +2567,11 @@ template("run_torque") {
       ]
     }
 
-    args = [
-      "./" + rebase_path(
-              get_label_info(":torque($toolchain)", "root_out_dir") + "/torque",
-              root_build_dir),
+    args = v8_executable_host
+    args += [
+      "./" + rebase_path(get_label_info(":torque($toolchain)", "root_out_dir") +
+                             "/torque" + v8_executable_suffix,
+                         root_build_dir),
       "-o",
       rebase_path("$destination_folder", root_build_dir),
       "-v8-root",
@@ -2752,11 +2773,13 @@ action("generate_bytecode_builtins_list") {
   script = "tools/run.py"
   outputs = [ "$target_gen_dir/builtins-generated/bytecodes-builtins-list.h" ]
   deps = [ ":bytecode_builtins_list_generator($v8_generator_toolchain)" ]
-  args = [
+  args = v8_executable_host
+  args += [
     "./" + rebase_path(
             get_label_info(
                     ":bytecode_builtins_list_generator($v8_generator_toolchain)",
-                    "root_out_dir") + "/bytecode_builtins_list_generator",
+                    "root_out_dir") + "/bytecode_builtins_list_generator" +
+                v8_executable_suffix,
             root_build_dir),
     rebase_path("$target_gen_dir/builtins-generated/bytecodes-builtins-list.h",
                 root_build_dir),
@@ -2816,7 +2839,9 @@ template("run_mksnapshot") {
 
     data = []
 
-    if (current_os != "zos") {
+    if (is_wasm) {
+      ext = "o"
+    } else if (current_os != "zos") {
       ext = "S"
     } else {
       ext = "s"
@@ -2835,9 +2860,11 @@ template("run_mksnapshot") {
       data += [ "$root_out_dir/mksnapshot_output${suffix}.log" ]
     }
 
+    args += v8_executable_host
     args += [
       "./" + rebase_path(get_label_info(":mksnapshot($v8_snapshot_toolchain)",
-                                        "root_out_dir") + "/mksnapshot",
+                                        "root_out_dir") + "/mksnapshot" +
+                             v8_executable_suffix,
                          root_build_dir),
       "--turbo_instruction_scheduling",
       "--turbo-always-optimize-spills",
@@ -3137,7 +3164,7 @@ action("v8_dump_build_config") {
 
   js_shared_memory = !v8_disable_write_barriers
   simd_mips = mips_arch_variant_var == "r6" && mips_use_msa
-  simulator_run = target_cpu != v8_target_cpu
+  simulator_run = !is_wasm && target_cpu != v8_target_cpu
   use_sanitizer = is_asan || is_cfi || is_msan || is_tsan || is_ubsan
 
   # Close the ITTT block, because stacked blocks are not allowed.
@@ -3189,6 +3216,7 @@ action("v8_dump_build_config") {
     "temporal=$v8_enable_temporal_support",
     "is_android=$is_android",
     "is_ios=$is_ios",
+    "is_wasm=$is_wasm",
     "is_linux=$is_linux",
     "js_shared_memory=$js_shared_memory",
     "lite_mode=$v8_enable_lite_mode",
@@ -3217,6 +3245,7 @@ action("v8_dump_build_config") {
     "verify_csa=$v8_enable_verify_csa",
     "verify_heap=$v8_enable_verify_heap",
     "verify_predictable=$v8_enable_verify_predictable",
+    "wasm_host_node=\"$v8_wasm_host_node\"",
     "wasm_random_fuzzers=$v8_wasm_random_fuzzers",
     "memory_corruption_api=$v8_enable_memory_corruption_api",
     "lower_limits_mode=$v8_lower_limits_mode",
@@ -3303,7 +3332,9 @@ v8_source_set("v8_snapshot") {
     deps += [ ":asm_to_inline_asm_default" ]
     sources += [ "$target_gen_dir/embedded.cc" ]
   } else {
-    if (current_os != "zos") {
+    if (is_wasm) {
+      sources += [ "$target_gen_dir/embedded.o" ]
+    } else if (current_os != "zos") {
       sources += [ "$target_gen_dir/embedded.S" ]
     } else {
       sources += [ "$target_gen_dir/embedded.s" ]
@@ -3507,6 +3538,8 @@ v8_cluster_source_set("v8_initializers") {
       ### gcmole(riscv32) ###
       "src/builtins/riscv/builtins-riscv.cc",
     ]
+  } else if (v8_current_cpu == "wasm") {
+    sources += [ "src/builtins/wasm/builtins-wasm.cc" ]
   }
 
   if (!v8_enable_i18n_support) {
@@ -5464,6 +5497,19 @@ v8_header_set("v8_internal_headers") {
         "src/baseline/riscv/baseline-compiler-riscv-inl.h",
       ]
     }
+  } else if (v8_current_cpu == "wasm") {
+    sources += [
+      "src/codegen/wasm/assembler-wasm-inl.h",
+      "src/codegen/wasm/assembler-wasm.h",
+      "src/codegen/wasm/builtin-abi-wasm.h",
+      "src/codegen/wasm/constants-wasm.h",
+      "src/codegen/wasm/interface-descriptors-wasm-inl.h",
+      "src/codegen/wasm/macro-assembler-wasm.h",
+      "src/codegen/wasm/register-wasm.h",
+      "src/codegen/wasm/reglist-wasm.h",
+      "src/execution/wasm/frame-constants-wasm.h",
+      "src/execution/wasm/wasm-builtin-dispatch.h",
+    ]
   }
 
   frameworks = []
@@ -6895,6 +6941,18 @@ v8_cluster_source_set("v8_base_without_compiler") {
       "src/execution/riscv/simulator-riscv.cc",
       "src/regexp/riscv/regexp-macro-assembler-riscv.cc",
     ]
+  } else if (v8_current_cpu == "wasm") {
+    sources += [
+      "src/codegen/wasm/assembler-wasm.cc",
+      "src/codegen/wasm/cpu-wasm.cc",
+      "src/codegen/wasm/host-stack-wasm.S",
+      "src/codegen/wasm/macro-assembler-wasm.cc",
+      "src/deoptimizer/wasm/deoptimizer-wasm.cc",
+      "src/diagnostics/wasm/disasm-wasm.cc",
+      "src/diagnostics/wasm/unwinder-wasm.cc",
+      "src/execution/wasm/frame-constants-wasm.cc",
+      "src/execution/wasm/wasm-builtin-dispatch.cc",
+    ]
   }
 
   # Architecture independent but platform-specific sources
@@ -7339,7 +7397,9 @@ v8_component("v8_libbase") {
     "third_party/rapidhash-v8/secret.h",
   ]
 
-  if (target_cpu == "x86" || target_cpu == "x64") {
+  if (current_cpu == "wasm") {
+    sources += [ "src/base/cpu/cpu-wasm.cc" ]
+  } else if (target_cpu == "x86" || target_cpu == "x64") {
     sources += [ "src/base/cpu/cpu-x86.cc" ]
   } else if (target_cpu == "arm" || target_cpu == "arm64") {
     sources += [ "src/base/cpu/cpu-arm.cc" ]
@@ -7489,6 +7549,11 @@ v8_component("v8_libbase") {
     sources += [
       "src/base/debug/stack_trace_zos.cc",
       "src/base/platform/platform-zos.cc",
+    ]
+  } else if (is_wasm) {
+    sources += [
+      "src/base/debug/stack_trace_emscripten.cc",
+      "src/base/platform/platform-emscripten.cc",
     ]
   }
 
@@ -7714,6 +7779,8 @@ v8_source_set("v8_heap_base") {
     sources += [ "src/heap/base/asm/loong64/push_registers_asm.cc" ]
   } else if (current_cpu == "riscv64" || current_cpu == "riscv32") {
     sources += [ "src/heap/base/asm/riscv/push_registers_asm.cc" ]
+  } else if (current_cpu == "wasm") {
+    sources += [ "src/heap/base/asm/wasm/push_registers_asm.cc" ]
   }
 
   configs = [ ":internal_config" ]
@@ -8073,6 +8140,12 @@ if (current_toolchain == v8_snapshot_toolchain) {
       "src/snapshot/static-roots-gen.cc",
       "src/snapshot/static-roots-gen.h",
     ]
+    if (v8_current_cpu == "wasm") {
+      sources += [
+        "src/snapshot/embedded/platform-embedded-file-writer-wasm.cc",
+        "src/snapshot/embedded/platform-embedded-file-writer-wasm.h",
+      ]
+    }
 
     configs = [
       ":internal_config",
@@ -8105,7 +8178,7 @@ if (current_toolchain == v8_snapshot_toolchain) {
       ldflags = [ "/OPT:NOICF" ]  # link.exe, but also lld-link.exe.
     } else if (is_apple && !use_lld) {
       ldflags = [ "-Wl,-no_deduplicate" ]  # ld64.
-    } else if (use_lld || linker_path != "") {
+    } else if (!is_wasm && (use_lld || linker_path != "")) {
       ldflags = [ "-Wl,--icf=none" ]
     }
   }
@@ -8196,11 +8269,13 @@ if (v8_enable_i18n_support) {
 
     outputs = [ output_file ]
 
-    args = [
+    args = v8_executable_host
+    args += [
       "./" + rebase_path(
               get_label_info(
                       ":gen-regexp-special-case($v8_generator_toolchain)",
-                      "root_out_dir") + "/gen-regexp-special-case",
+                      "root_out_dir") + "/gen-regexp-special-case" +
+                  v8_executable_suffix,
               root_build_dir),
       rebase_path(output_file, root_build_dir),
     ]

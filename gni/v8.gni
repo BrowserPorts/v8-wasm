@@ -190,6 +190,13 @@ declare_args() {
     }
   }
 
+  if (v8_current_cpu == "wasm") {
+    v8_enable_turbofan = false
+    v8_enable_webassembly = false
+  }
+
+  v8_wasm_host_node = ""
+
   # Enable runtime call stats.
   v8_enable_runtime_call_stats = false
 
@@ -363,7 +370,9 @@ if (v8_enable_turbofan == "") {
 assert(v8_enable_turbofan || !v8_enable_webassembly || v8_enable_drumbrake,
        "WebAssembly requires Turbofan or Drumbrake.")
 
-if (v8_target_is_simulator == "") {
+if (is_wasm) {
+  v8_target_is_simulator = false
+} else if (v8_target_is_simulator == "") {
   # We compare target cpu with v8 target cpu to not affect simulator builds for
   # making cross-compile snapshots.
   v8_target_is_simulator =
@@ -385,6 +394,14 @@ if (v8_wasm_random_fuzzers == "") {
 v8_path_prefix = get_path_info("../", "abspath")
 
 v8_inspector_js_protocol = v8_path_prefix + "/include/js_protocol.pdl"
+
+if (is_wasm) {
+  v8_executable_suffix = ".cjs"
+  v8_executable_host = [ v8_wasm_host_node ]
+} else {
+  v8_executable_suffix = ""
+  v8_executable_host = []
+}
 
 ###############################################################################
 # Templates
@@ -525,6 +542,19 @@ template("v8_executable") {
       if (is_linux || is_chromeos) {
         # For enabling ASLR.
         ldflags = [ "-pie" ]
+      } else if (is_wasm) {
+        output_extension = "cjs"
+        ldflags = [
+          "-sENVIRONMENT=node",
+          "-sEXIT_RUNTIME=1",
+          "-sINITIAL_MEMORY=32MB",
+          "-sMAXIMUM_MEMORY=4GB",
+          "-sNODERAWFS=1",
+          "-sPROXY_TO_PTHREAD=1",
+        ]
+        if (v8_enable_direct_handle) {
+          ldflags += [ "-sBINARYEN_EXTRA_PASSES=--spill-pointers" ]
+        }
       }
       deps += [ v8_path_prefix + ":v8_dump_build_config" ]
 

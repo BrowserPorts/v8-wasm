@@ -46,11 +46,12 @@ action("run_mkgrokdump") {
 
   outputs = [ "$target_gen_dir/v8heapconst.py" ]
 
-  args = [
+  args = v8_executable_host
+  args += [
     "./" + rebase_path(
             get_label_info(
                     "../../test/mkgrokdump:mkgrokdump($v8_generator_toolchain)",
-                    "root_out_dir") + "/mkgrokdump",
+                    "root_out_dir") + "/mkgrokdump" + v8_executable_suffix,
             root_build_dir),
     "--outfile",
     rebase_path("$target_gen_dir/v8heapconst.py", root_build_dir),

@@ -46,7 +46,9 @@ declare_args() {
 # https://crbug.com/625353.
 
 if (v8_snapshot_toolchain == "") {
-  if (current_os == host_os && current_cpu == host_cpu) {
+  if (is_wasm) {
+    v8_snapshot_toolchain = current_toolchain
+  } else if (current_os == host_os && current_cpu == host_cpu) {
     # This is not a cross-compile, so build the snapshot with the current
     # toolchain.
     v8_snapshot_toolchain = current_toolchain
