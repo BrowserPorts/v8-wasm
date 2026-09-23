@@ -23,6 +23,8 @@
 #include "src/codegen/x64/constants-x64.h"
 #elif V8_TARGET_ARCH_RISCV32 || V8_TARGET_ARCH_RISCV64
 #include "src/codegen/riscv/constants-riscv.h"
+#elif V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/constants-wasm.h"
 #else
 #error Unsupported target architecture.
 #endif

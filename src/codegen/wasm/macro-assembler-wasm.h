@@ -1,0 +1,183 @@
+// Copyright 2026 the V8 project authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef V8_CODEGEN_WASM_MACRO_ASSEMBLER_WASM_H_
+#define V8_CODEGEN_WASM_MACRO_ASSEMBLER_WASM_H_
+
+#ifndef INCLUDED_FROM_MACRO_ASSEMBLER_H
+#error This header must be included via macro-assembler.h
+#endif
+
+#include "src/codegen/assembler.h"
+#include "src/codegen/macro-assembler-base.h"
+#include "src/codegen/wasm/assembler-wasm.h"
+#include "src/common/globals.h"
+#include "src/execution/frames.h"
+
+namespace v8 {
+namespace internal {
+
+struct MoveCycleState {};
+
+class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
+ public:
+  using MacroAssemblerBase::MacroAssemblerBase;
+
+  static constexpr uint32_t kI32Bank = 0;
+  static constexpr uint32_t kI64Bank = kNumRegs;
+  static constexpr uint32_t kF64Bank = 2 * kNumRegs;
+
+  void CodeEntry();
+  void EmitUniformPrologue();
+
+  void Prologue();
+  void EnterFrame(StackFrame::Type type);
+  void EnterFrame(StackFrame::Type type, bool load_constant_pool_pointer_reg) {
+    UNREACHABLE();
+  }
+  void LeaveFrame(StackFrame::Type type);
+  int PublishReturnAddress();
+  void BindReturnAddress(int return_address);
+  void PublishCallerPCFromFrame();
+
+  void AdjustHostStackUsed(int32_t delta);
+  void SaveHostStackUsed();
+  void RestoreHostStackUsed();
+  void PushHostStackAvailable();
+
+  void MaybeEmitOutOfLineConstantPool() {}
+  void InitializeRootRegister() { UNREACHABLE(); }
+  void BindExceptionHandler(Label* label) { bind(label); }
+  void ExceptionHandler() {}
+  void CallForDeoptimization(Builtin target, int deopt_id, Label* exit,
+                             DeoptimizeKind kind, Label* ret,
+                             Label* jump_deoptimization_entry_label) {
+    UNREACHABLE();
+  }
+  void Trap();
+  void DebugBreak();
+  void Jump(const ExternalReference& reference);
+
+  void LoadRoot(Register destination, RootIndex index) final;
+  void LoadRootRelative(Register destination, int32_t offset) final;
+  void StoreRootRelative(int32_t offset, Register value) final;
+  void LoadRootRegisterOffset(Register destination, intptr_t offset) final;
+  void LoadFromConstantsTable(Register destination, int constant_index) final;
+
+  void LoadTaggedField(Register destination, Register object, int offset);
+  void LoadMap(Register destination, Register object);
+  void LoadNativeContextSlot(Register destination, int index);
+  void LoadInterpreterDataBytecodeArray(Register destination,
+                                        Register interpreter_data);
+  void SmiTag(Register value);
+  void SmiUntag(Register value);
+  void SmiUntagField(Register destination, Register object, int offset);
+  void CheckSmi(Register value);
+  void Push(Tagged<Smi> smi);
+
+  void PushRegisterLocal(Register reg, uint32_t bank = kI32Bank);
+  void PushDoubleRegisterLocal(DoubleRegister reg);
+  void PopResultToRegister(Register reg, uint32_t bank = kI32Bank);
+  void PopResultToDoubleRegister(DoubleRegister reg);
+  void PushUniformBuiltinArgs();
+
+  void Move(Register dst, Register src, uint32_t bank = kI32Bank);
+  void Move(Register dst, int32_t value);
+  void Move(Register dst, int64_t value);
+  void Move(Register dst, Tagged<Smi> smi);
+  void Move(DoubleRegister dst, DoubleRegister src);
+  void MoveNumber(Register dst, double value);
+  void MoveDouble(DoubleRegister dst, double value);
+  void MoveFloat(DoubleRegister dst, float value);
+
+  void Add(Register dst, Register lhs, Register rhs);
+  void Sub(Register dst, Register lhs, Register rhs);
+  void AddImm(Register dst, Register src, int32_t imm);
+  void SubImm(Register dst, Register src, int32_t imm);
+  void Binop(Register dst, Register lhs, Register rhs, WasmByte op,
+             uint32_t bank = kI32Bank);
+  void Compare(Register dst, Register lhs, Register rhs, WasmByte op,
+               uint32_t operand_bank = kI32Bank);
+  void Unop(Register dst, Register src, WasmByte op, uint32_t bank = kI32Bank);
+  void UnopBanked(Register dst, uint32_t dst_bank, Register src,
+                  uint32_t src_bank, WasmByte op);
+  void BinopFp(DoubleRegister dst, DoubleRegister lhs, DoubleRegister rhs,
+               WasmByte op, bool is_f32 = false);
+  void UnopFp(DoubleRegister dst, DoubleRegister src, WasmByte op,
+              bool is_f32 = false);
+  void CompareFp(Register dst, DoubleRegister lhs, DoubleRegister rhs,
+                 WasmByte op, bool is_f32 = false);
+  void ConvertIntToFp(DoubleRegister dst, Register src, WasmByte op,
+                      uint32_t src_bank = kI32Bank, bool fp_is_f32 = false);
+  void ConvertFpToInt(Register dst, DoubleRegister src, WasmByte op,
+                      uint32_t dst_bank = kI32Bank, bool fp_is_f32 = false);
+  void ConvertFpToIntSat(Register dst, DoubleRegister src, WasmNumericOpcode op,
+                         uint32_t dst_bank = kI32Bank, bool fp_is_f32 = false);
+  void ConvertFpToFp(DoubleRegister dst, DoubleRegister src, WasmByte op,
+                     bool src_is_f32 = false, bool result_is_f32 = false);
+  void Float64SilenceNaN(DoubleRegister dst, DoubleRegister src);
+  void TruncateDoubleToI(Register result, DoubleRegister input);
+
+  void LoadWord(Register dst, Register base, int32_t offset);
+  void StoreWord(Register base, int32_t offset, Register value);
+  void Load(Register dst, Register base, int32_t offset, WasmByte op,
+            uint32_t align_log2, uint32_t bank = kI32Bank);
+  void LoadFp(DoubleRegister dst, Register base, int32_t offset, WasmByte op,
+              uint32_t align_log2, bool is_f32 = false);
+  void Store(Register base, int32_t offset, Register value, WasmByte op,
+             uint32_t align_log2, uint32_t bank = kI32Bank);
+  void StoreFp(Register base, int32_t offset, DoubleRegister value, WasmByte op,
+               uint32_t align_log2, bool is_f32 = false);
+
+  void PushWord(Register value);
+  void PopWord(Register dst);
+  void PushImm32(int32_t value);
+
+  void Call(Register target);
+  void CallBuiltin(Builtin builtin);
+  void CallCFunction(uint32_t type_index);
+  void TailCall(Register target);
+  void TailCallBuiltin(Builtin builtin);
+
+  void EmitRecordWriteField(Register object, int offset, Register value);
+  void EmitRecordWriteSlot(Register object, Register slot, Register value,
+                           Builtin barrier);
+  void PreCheckSkippedWriteBarrier(Register object, Register value,
+                                   Register scratch, uint32_t ok_depth);
+
+  void EmitDispatchScaffold(uint32_t block_count);
+  void BeginBlockBody(uint32_t block);
+  void BranchToBlock(uint32_t block);
+  void BranchToBlockIfElse(uint32_t true_block, uint32_t false_block);
+
+ private:
+  using Assembler::Call;
+  using Assembler::CallIndirect;
+
+  static constexpr uint32_t kRegisterLocalBase = 2 * kNumRegs;
+  static constexpr uint32_t kStateLocal = kRegisterLocalBase + 3 * kNumRegs;
+  static constexpr uint32_t kHostStackLocal = kStateLocal + 1;
+
+  static constexpr uint32_t LocalFor(Register reg, uint32_t bank) {
+    return kRegisterLocalBase + bank + static_cast<uint32_t>(reg.code());
+  }
+  static constexpr uint32_t LocalFor(DoubleRegister reg) {
+    return kRegisterLocalBase + kF64Bank + static_cast<uint32_t>(reg.code());
+  }
+
+  void PatchInHeapNumberRequest(Address pc, Handle<HeapNumber> object) final;
+
+  uint32_t PushAddress(Register base, int32_t offset);
+  void PushPageFlags(Register object, int mask);
+  void PushCommonFrame();
+
+  DISALLOW_IMPLICIT_CONSTRUCTORS(MacroAssembler);
+};
+
+#define ACCESS_MASM(masm) masm->
+
+}  // namespace internal
+}  // namespace v8
+
+#endif  // V8_CODEGEN_WASM_MACRO_ASSEMBLER_WASM_H_

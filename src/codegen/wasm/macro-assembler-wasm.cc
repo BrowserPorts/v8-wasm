@@ -1,0 +1,679 @@
+// Copyright 2026 the V8 project authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#if V8_TARGET_ARCH_WASM
+
+#include <limits>
+#include <vector>
+
+#include "src/builtins/builtins.h"
+#include "src/builtins/constants-table-builder.h"
+#include "src/codegen/interface-descriptors-inl.h"
+#include "src/codegen/macro-assembler.h"
+#include "src/codegen/wasm/builtin-abi-wasm.h"
+#include "src/execution/frame-constants.h"
+#include "src/execution/isolate.h"
+#include "src/heap/memory-chunk.h"
+#include "src/numbers/conversions-inl.h"
+#include "src/objects/fixed-array-inl.h"
+#include "src/objects/smi.h"
+
+#if 0
+#include "src/codegen/wasm/macro-assembler-wasm.h"
+#endif
+
+namespace v8 {
+namespace internal {
+
+void MacroAssembler::CodeEntry() {
+  if (!Builtins::IsBuiltinId(builtin())) return;
+  const Builtins::Kind kind = Builtins::KindOf(builtin());
+  if (kind != Builtins::ASM && kind != Builtins::CPP) return;
+  EmitUniformPrologue();
+}
+
+void MacroAssembler::EmitUniformPrologue() {
+  BeginFunctionBody();
+  {
+    EnsureSpace ensure_space(this);
+    emit_u32v(4);
+    emit_u32v(kNumRegs);
+    emit_valtype(WasmValType::kI32);
+    emit_u32v(kNumRegs);
+    emit_valtype(WasmValType::kI64);
+    emit_u32v(kNumRegs);
+    emit_valtype(WasmValType::kF64);
+    emit_u32v(2);
+    emit_valtype(WasmValType::kI32);
+  }
+  for (int code = 0; code < kNumRegs; ++code) {
+    Register reg = Register::from_code(code);
+    if (reg == kStackPointerRegister) continue;
+    LocalGet(static_cast<uint32_t>(code));
+    PopResultToRegister(reg);
+  }
+  for (int code = 0; code < kNumRegs; ++code) {
+    LocalGet(static_cast<uint32_t>(kNumRegs + code));
+    PopResultToDoubleRegister(DoubleRegister::from_code(code));
+  }
+}
+
+void MacroAssembler::PushCommonFrame() {
+  SubImm(kStackPointerRegister, kStackPointerRegister, kPCOnStackSize);
+  PushRegisterLocal(kStackPointerRegister);
+  GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  MemOp(WasmByte::kI32Store, 2, 0);
+  PushWord(kFramePointerRegister);
+  Move(kFramePointerRegister, kStackPointerRegister);
+  AdjustHostStackUsed(wasm_builtin_abi::kHostFrameSize);
+}
+
+void MacroAssembler::Prologue() {
+  PushCommonFrame();
+  PushWord(kContextRegister);
+  PushWord(kJSFunctionRegister);
+  PushWord(kJavaScriptCallArgCountRegister);
+}
+
+void MacroAssembler::EnterFrame(StackFrame::Type type) {
+  PushCommonFrame();
+  if (!StackFrame::IsJavaScript(type)) {
+    PushImm32(static_cast<int32_t>(StackFrame::TypeToMarker(type)));
+  }
+}
+
+void MacroAssembler::LeaveFrame(StackFrame::Type type) {
+  AdjustHostStackUsed(-static_cast<int32_t>(wasm_builtin_abi::kHostFrameSize));
+  PublishCallerPCFromFrame();
+  Move(kStackPointerRegister, kFramePointerRegister);
+  PopWord(kFramePointerRegister);
+  AddImm(kStackPointerRegister, kStackPointerRegister, kPCOnStackSize);
+}
+
+void MacroAssembler::AdjustHostStackUsed(int32_t delta) {
+  GlobalGet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+  I32Const(delta);
+  emit_op(WasmByte::kI32Add);
+  GlobalSet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+}
+
+void MacroAssembler::SaveHostStackUsed() {
+  GlobalGet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+  LocalSet(kHostStackLocal);
+}
+
+void MacroAssembler::RestoreHostStackUsed() {
+  LocalGet(kHostStackLocal);
+  GlobalSet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+}
+
+void MacroAssembler::PushHostStackAvailable() {
+  GlobalGet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+  I32Const(static_cast<int32_t>(wasm_builtin_abi::kHostStackLimit));
+  emit_op(WasmByte::kI32LeU);
+}
+
+int MacroAssembler::PublishReturnAddress() {
+  const int return_address = I32ConstCodeAddress(pc_offset());
+  GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  return return_address;
+}
+
+void MacroAssembler::BindReturnAddress(int return_address) {
+  PatchCodeAddress(return_address, pc_offset());
+}
+
+void MacroAssembler::PublishCallerPCFromFrame() {
+  PushRegisterLocal(kFramePointerRegister);
+  MemOp(WasmByte::kI32Load, 2, StandardFrameConstants::kCallerPCOffset);
+  GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+}
+
+void MacroAssembler::Trap() { emit_op(WasmByte::kUnreachable); }
+
+void MacroAssembler::DebugBreak() { emit_op(WasmByte::kUnreachable); }
+
+void MacroAssembler::Jump(const ExternalReference& reference) { Trap(); }
+
+void MacroAssembler::LoadRoot(Register destination, RootIndex index) {
+  LoadRootRelative(destination, RootRegisterOffsetForRootIndex(index));
+}
+
+void MacroAssembler::LoadRootRelative(Register destination, int32_t offset) {
+  LoadWord(destination, kRootRegister, offset);
+}
+
+void MacroAssembler::StoreRootRelative(int32_t offset, Register value) {
+  StoreWord(kRootRegister, offset, value);
+}
+
+void MacroAssembler::LoadRootRegisterOffset(Register destination,
+                                            intptr_t offset) {
+  AddImm(destination, kRootRegister, static_cast<int32_t>(offset));
+}
+
+void MacroAssembler::LoadFromConstantsTable(Register destination,
+                                            int constant_index) {
+  DCHECK(RootsTable::IsImmortalImmovable(RootIndex::kBuiltinsConstantsTable));
+  LoadRoot(destination, RootIndex::kBuiltinsConstantsTable);
+  LoadWord(destination, destination,
+           FixedArray::OffsetOfElementAt(constant_index) - kHeapObjectTag);
+}
+
+void MacroAssembler::LoadTaggedField(Register destination, Register object,
+                                     int offset) {
+  LoadWord(destination, object, offset - kHeapObjectTag);
+}
+
+void MacroAssembler::LoadMap(Register destination, Register object) {
+  LoadTaggedField(destination, object, offsetof(HeapObject, map_));
+}
+
+void MacroAssembler::LoadNativeContextSlot(Register destination, int index) {
+  LoadMap(destination, kContextRegister);
+  LoadTaggedField(
+      destination, destination,
+      offsetof(Map, constructor_or_back_pointer_or_native_context_));
+  LoadTaggedField(destination, destination, Context::OffsetOfElementAt(index));
+}
+
+void MacroAssembler::LoadInterpreterDataBytecodeArray(
+    Register destination, Register interpreter_data) {
+  LoadTaggedField(destination, interpreter_data,
+                  offsetof(InterpreterData, bytecode_array_));
+}
+
+void MacroAssembler::SmiTag(Register value) {
+  PushRegisterLocal(value);
+  I32Const(kSmiTagSize + kSmiShiftSize);
+  emit_op(WasmByte::kI32Shl);
+  PopResultToRegister(value);
+}
+
+void MacroAssembler::SmiUntag(Register value) {
+  PushRegisterLocal(value);
+  I32Const(kSmiTagSize + kSmiShiftSize);
+  emit_op(WasmByte::kI32ShrS);
+  PopResultToRegister(value);
+}
+
+void MacroAssembler::SmiUntagField(Register destination, Register object,
+                                   int offset) {
+  LoadTaggedField(destination, object, offset);
+  SmiUntag(destination);
+}
+
+void MacroAssembler::CheckSmi(Register value) {
+  PushRegisterLocal(value);
+  I32Const(kSmiTagMask);
+  emit_op(WasmByte::kI32And);
+  emit_op(WasmByte::kI32Eqz);
+}
+
+void MacroAssembler::Push(Tagged<Smi> smi) {
+  PushImm32(static_cast<int32_t>(smi.ptr()));
+}
+
+void MacroAssembler::PushRegisterLocal(Register reg, uint32_t bank) {
+  DCHECK(bank == kI32Bank || bank == kI64Bank);
+  if (reg == kStackPointerRegister) {
+    DCHECK_EQ(kI32Bank, bank);
+    GlobalGet(wasm_builtin_abi::kStackPointerGlobalIndex);
+    return;
+  }
+  LocalGet(LocalFor(reg, bank));
+}
+
+void MacroAssembler::PushDoubleRegisterLocal(DoubleRegister reg) {
+  LocalGet(LocalFor(reg));
+}
+
+void MacroAssembler::PopResultToRegister(Register reg, uint32_t bank) {
+  DCHECK(bank == kI32Bank || bank == kI64Bank);
+  if (reg == kStackPointerRegister) {
+    DCHECK_EQ(kI32Bank, bank);
+    GlobalSet(wasm_builtin_abi::kStackPointerGlobalIndex);
+    return;
+  }
+  LocalSet(LocalFor(reg, bank));
+}
+
+void MacroAssembler::PopResultToDoubleRegister(DoubleRegister reg) {
+  LocalSet(LocalFor(reg));
+}
+
+void MacroAssembler::PushUniformBuiltinArgs() {
+  for (int code = 0; code < kNumRegs; ++code) {
+    PushRegisterLocal(Register::from_code(code));
+  }
+  for (int code = 0; code < kNumRegs; ++code) {
+    PushDoubleRegisterLocal(DoubleRegister::from_code(code));
+  }
+}
+
+void MacroAssembler::Move(Register dst, Register src, uint32_t bank) {
+  if (dst == src) return;
+  PushRegisterLocal(src, bank);
+  PopResultToRegister(dst, bank);
+}
+
+void MacroAssembler::Move(Register dst, int32_t value) {
+  I32Const(value);
+  PopResultToRegister(dst);
+}
+
+void MacroAssembler::Move(Register dst, int64_t value) {
+  I64Const(value);
+  PopResultToRegister(dst, kI64Bank);
+}
+
+void MacroAssembler::Move(Register dst, Tagged<Smi> smi) {
+  Move(dst, static_cast<int32_t>(smi.ptr()));
+}
+
+void MacroAssembler::Move(DoubleRegister dst, DoubleRegister src) {
+  if (dst == src) return;
+  PushDoubleRegisterLocal(src);
+  PopResultToDoubleRegister(dst);
+}
+
+void MacroAssembler::MoveNumber(Register dst, double value) {
+  int smi;
+  if (DoubleToSmiInteger(value, &smi)) {
+    Move(dst, Smi::FromInt(smi));
+    return;
+  }
+  DCHECK(options().isolate_independent_code);
+  LoadRoot(dst, RootIndex::kBuiltinsConstantsTable);
+  PushRegisterLocal(dst);
+  {
+    EnsureSpace ensure_space(this);
+    emit(WasmByte::kI32Load);
+    emit_u32v(2);
+    RequestHeapNumber(HeapNumberRequest(value));
+    emit_u32v_padded(0);
+  }
+  PopResultToRegister(dst);
+}
+
+void MacroAssembler::PatchInHeapNumberRequest(Address pc,
+                                              Handle<HeapNumber> object) {
+  const uint32_t index =
+      isolate()->builtins_constants_table_builder()->AddObject(object);
+  write_u32v_padded(reinterpret_cast<uint8_t*>(pc),
+                    static_cast<uint32_t>(FixedArray::OffsetOfElementAt(index) -
+                                          kHeapObjectTag));
+}
+
+void MacroAssembler::MoveDouble(DoubleRegister dst, double value) {
+  F64Const(value);
+  PopResultToDoubleRegister(dst);
+}
+
+void MacroAssembler::MoveFloat(DoubleRegister dst, float value) {
+  F32Const(value);
+  emit_op(WasmByte::kF64PromoteF32);
+  PopResultToDoubleRegister(dst);
+}
+
+void MacroAssembler::Add(Register dst, Register lhs, Register rhs) {
+  Binop(dst, lhs, rhs, WasmByte::kI32Add);
+}
+
+void MacroAssembler::Sub(Register dst, Register lhs, Register rhs) {
+  Binop(dst, lhs, rhs, WasmByte::kI32Sub);
+}
+
+void MacroAssembler::AddImm(Register dst, Register src, int32_t imm) {
+  PushRegisterLocal(src);
+  I32Const(imm);
+  emit_op(WasmByte::kI32Add);
+  PopResultToRegister(dst);
+}
+
+void MacroAssembler::SubImm(Register dst, Register src, int32_t imm) {
+  PushRegisterLocal(src);
+  I32Const(imm);
+  emit_op(WasmByte::kI32Sub);
+  PopResultToRegister(dst);
+}
+
+void MacroAssembler::Binop(Register dst, Register lhs, Register rhs,
+                           WasmByte op, uint32_t bank) {
+  PushRegisterLocal(lhs, bank);
+  PushRegisterLocal(rhs, bank);
+  emit_op(op);
+  PopResultToRegister(dst, bank);
+}
+
+void MacroAssembler::Compare(Register dst, Register lhs, Register rhs,
+                             WasmByte op, uint32_t operand_bank) {
+  PushRegisterLocal(lhs, operand_bank);
+  PushRegisterLocal(rhs, operand_bank);
+  emit_op(op);
+  PopResultToRegister(dst);
+}
+
+void MacroAssembler::Unop(Register dst, Register src, WasmByte op,
+                          uint32_t bank) {
+  UnopBanked(dst, bank, src, bank, op);
+}
+
+void MacroAssembler::UnopBanked(Register dst, uint32_t dst_bank, Register src,
+                                uint32_t src_bank, WasmByte op) {
+  PushRegisterLocal(src, src_bank);
+  emit_op(op);
+  PopResultToRegister(dst, dst_bank);
+}
+
+void MacroAssembler::BinopFp(DoubleRegister dst, DoubleRegister lhs,
+                             DoubleRegister rhs, WasmByte op, bool is_f32) {
+  PushDoubleRegisterLocal(lhs);
+  if (is_f32) emit_op(WasmByte::kF32DemoteF64);
+  PushDoubleRegisterLocal(rhs);
+  if (is_f32) emit_op(WasmByte::kF32DemoteF64);
+  emit_op(op);
+  if (is_f32) emit_op(WasmByte::kF64PromoteF32);
+  PopResultToDoubleRegister(dst);
+}
+
+void MacroAssembler::UnopFp(DoubleRegister dst, DoubleRegister src, WasmByte op,
+                            bool is_f32) {
+  PushDoubleRegisterLocal(src);
+  if (is_f32) emit_op(WasmByte::kF32DemoteF64);
+  emit_op(op);
+  if (is_f32) emit_op(WasmByte::kF64PromoteF32);
+  PopResultToDoubleRegister(dst);
+}
+
+void MacroAssembler::CompareFp(Register dst, DoubleRegister lhs,
+                               DoubleRegister rhs, WasmByte op, bool is_f32) {
+  PushDoubleRegisterLocal(lhs);
+  if (is_f32) emit_op(WasmByte::kF32DemoteF64);
+  PushDoubleRegisterLocal(rhs);
+  if (is_f32) emit_op(WasmByte::kF32DemoteF64);
+  emit_op(op);
+  PopResultToRegister(dst);
+}
+
+void MacroAssembler::ConvertIntToFp(DoubleRegister dst, Register src,
+                                    WasmByte op, uint32_t src_bank,
+                                    bool fp_is_f32) {
+  PushRegisterLocal(src, src_bank);
+  emit_op(op);
+  if (fp_is_f32) emit_op(WasmByte::kF64PromoteF32);
+  PopResultToDoubleRegister(dst);
+}
+
+void MacroAssembler::ConvertFpToInt(Register dst, DoubleRegister src,
+                                    WasmByte op, uint32_t dst_bank,
+                                    bool fp_is_f32) {
+  PushDoubleRegisterLocal(src);
+  if (fp_is_f32) emit_op(WasmByte::kF32DemoteF64);
+  emit_op(op);
+  PopResultToRegister(dst, dst_bank);
+}
+
+void MacroAssembler::ConvertFpToIntSat(Register dst, DoubleRegister src,
+                                       WasmNumericOpcode op, uint32_t dst_bank,
+                                       bool fp_is_f32) {
+  PushDoubleRegisterLocal(src);
+  if (fp_is_f32) emit_op(WasmByte::kF32DemoteF64);
+  emit_op(op);
+  PopResultToRegister(dst, dst_bank);
+}
+
+void MacroAssembler::ConvertFpToFp(DoubleRegister dst, DoubleRegister src,
+                                   WasmByte op, bool src_is_f32,
+                                   bool result_is_f32) {
+  PushDoubleRegisterLocal(src);
+  if (src_is_f32) emit_op(WasmByte::kF32DemoteF64);
+  emit_op(op);
+  if (result_is_f32) emit_op(WasmByte::kF64PromoteF32);
+  PopResultToDoubleRegister(dst);
+}
+
+void MacroAssembler::Float64SilenceNaN(DoubleRegister dst, DoubleRegister src) {
+  PushDoubleRegisterLocal(src);
+  F64Const(std::numeric_limits<double>::quiet_NaN());
+  PushDoubleRegisterLocal(src);
+  PushDoubleRegisterLocal(src);
+  emit_op(WasmByte::kF64Eq);
+  emit_op(WasmByte::kSelect);
+  PopResultToDoubleRegister(dst);
+}
+
+void MacroAssembler::TruncateDoubleToI(Register result, DoubleRegister input) {
+  constexpr double kTwoTo32 = 4294967296.0;
+  constexpr double kTwoTo63 = 9223372036854775808.0;
+  PushDoubleRegisterLocal(input);
+  emit_op(WasmNumericOpcode::kI64TruncSatF64S);
+  emit_op(WasmByte::kI32WrapI64);
+  PushDoubleRegisterLocal(input);
+  PushDoubleRegisterLocal(input);
+  F64Const(kTwoTo32);
+  emit_op(WasmByte::kF64Div);
+  emit_op(WasmByte::kF64Trunc);
+  F64Const(kTwoTo32);
+  emit_op(WasmByte::kF64Mul);
+  emit_op(WasmByte::kF64Sub);
+  emit_op(WasmNumericOpcode::kI64TruncSatF64S);
+  emit_op(WasmByte::kI32WrapI64);
+  PushDoubleRegisterLocal(input);
+  emit_op(WasmByte::kF64Abs);
+  F64Const(kTwoTo63);
+  emit_op(WasmByte::kF64Lt);
+  emit_op(WasmByte::kSelect);
+  PopResultToRegister(result);
+}
+
+uint32_t MacroAssembler::PushAddress(Register base, int32_t offset) {
+  PushRegisterLocal(base);
+  if (offset >= 0) return static_cast<uint32_t>(offset);
+  I32Const(offset);
+  emit_op(WasmByte::kI32Add);
+  return 0;
+}
+
+void MacroAssembler::LoadWord(Register dst, Register base, int32_t offset) {
+  Load(dst, base, offset, WasmByte::kI32Load, 2);
+}
+
+void MacroAssembler::StoreWord(Register base, int32_t offset, Register value) {
+  Store(base, offset, value, WasmByte::kI32Store, 2);
+}
+
+void MacroAssembler::Load(Register dst, Register base, int32_t offset,
+                          WasmByte op, uint32_t align_log2, uint32_t bank) {
+  MemOp(op, align_log2, PushAddress(base, offset));
+  PopResultToRegister(dst, bank);
+}
+
+void MacroAssembler::LoadFp(DoubleRegister dst, Register base, int32_t offset,
+                            WasmByte op, uint32_t align_log2, bool is_f32) {
+  MemOp(op, align_log2, PushAddress(base, offset));
+  if (is_f32) emit_op(WasmByte::kF64PromoteF32);
+  PopResultToDoubleRegister(dst);
+}
+
+void MacroAssembler::Store(Register base, int32_t offset, Register value,
+                           WasmByte op, uint32_t align_log2, uint32_t bank) {
+  uint32_t memarg_offset = PushAddress(base, offset);
+  PushRegisterLocal(value, bank);
+  MemOp(op, align_log2, memarg_offset);
+}
+
+void MacroAssembler::StoreFp(Register base, int32_t offset,
+                             DoubleRegister value, WasmByte op,
+                             uint32_t align_log2, bool is_f32) {
+  uint32_t memarg_offset = PushAddress(base, offset);
+  PushDoubleRegisterLocal(value);
+  if (is_f32) emit_op(WasmByte::kF32DemoteF64);
+  MemOp(op, align_log2, memarg_offset);
+}
+
+void MacroAssembler::PushWord(Register value) {
+  SubImm(kStackPointerRegister, kStackPointerRegister, kSystemPointerSize);
+  StoreWord(kStackPointerRegister, 0, value);
+}
+
+void MacroAssembler::PopWord(Register dst) {
+  LoadWord(dst, kStackPointerRegister, 0);
+  AddImm(kStackPointerRegister, kStackPointerRegister, kSystemPointerSize);
+}
+
+void MacroAssembler::PushImm32(int32_t value) {
+  SubImm(kStackPointerRegister, kStackPointerRegister, kSystemPointerSize);
+  PushRegisterLocal(kStackPointerRegister);
+  I32Const(value);
+  MemOp(WasmByte::kI32Store, 2, 0);
+}
+
+void MacroAssembler::Call(Register target) {
+  const int return_address = PublishReturnAddress();
+  PushRegisterLocal(target);
+  CallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
+               wasm_builtin_abi::kFunctionTableIndex);
+  BindReturnAddress(return_address);
+}
+
+void MacroAssembler::CallBuiltin(Builtin builtin) {
+  const int return_address = PublishReturnAddress();
+  Call(static_cast<uint32_t>(Builtins::ToInt(builtin)));
+  BindReturnAddress(return_address);
+}
+
+void MacroAssembler::CallCFunction(uint32_t type_index) {
+  const int return_address = PublishReturnAddress();
+  CallIndirect(type_index, wasm_builtin_abi::kFunctionTableIndex);
+  BindReturnAddress(return_address);
+}
+
+void MacroAssembler::TailCall(Register target) {
+  PushRegisterLocal(target);
+  ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
+                     wasm_builtin_abi::kFunctionTableIndex);
+}
+
+void MacroAssembler::TailCallBuiltin(Builtin builtin) {
+  ReturnCall(static_cast<uint32_t>(Builtins::ToInt(builtin)));
+}
+
+void MacroAssembler::PushPageFlags(Register object, int mask) {
+  PushRegisterLocal(object);
+  I32Const(static_cast<int32_t>(~MemoryChunk::GetAlignmentMaskForAssembler()));
+  emit_op(WasmByte::kI32And);
+  MemOp(WasmByte::kI32Load, 2,
+        static_cast<uint32_t>(MemoryChunk::FlagsOffset()));
+  I32Const(mask);
+  emit_op(WasmByte::kI32And);
+}
+
+void MacroAssembler::EmitRecordWriteField(Register object, int offset,
+                                          Register value) {
+  StoreWord(object, offset - kHeapObjectTag, value);
+  AddImm(w15, object, offset - kHeapObjectTag);
+  EmitRecordWriteSlot(object, w15, value, Builtin::kRecordWriteIgnoreFP);
+}
+
+void MacroAssembler::EmitRecordWriteSlot(Register object, Register slot,
+                                         Register value, Builtin barrier) {
+  DCHECK(barrier == Builtin::kRecordWriteIgnoreFP ||
+         barrier == Builtin::kEphemeronKeyBarrierIgnoreFP);
+  if (v8_flags.disable_write_barriers) return;
+
+  PushRegisterLocal(value);
+  I32Const(kSmiTagMask);
+  emit_op(WasmByte::kI32And);
+  If();
+  PushPageFlags(
+      value, static_cast<int>(MemoryChunk::kPointersToHereAreInterestingMask));
+  If();
+  PushPageFlags(object, static_cast<int>(
+                            MemoryChunk::kPointersFromHereAreInterestingMask));
+  If();
+  PushRegisterLocal(object);
+  PushRegisterLocal(slot);
+  PopResultToRegister(WriteBarrierDescriptor::SlotAddressRegister());
+  PopResultToRegister(WriteBarrierDescriptor::ObjectRegister());
+  GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  PushUniformBuiltinArgs();
+  CallBuiltin(barrier);
+  emit_op(WasmByte::kDrop);
+  GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  End();
+  End();
+  End();
+}
+
+void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
+                                                 Register value,
+                                                 Register scratch,
+                                                 uint32_t ok_depth) {
+  DCHECK(!AreAliased(object, scratch));
+  DCHECK(!AreAliased(value, scratch));
+  LoadWord(scratch, kRootRegister, IsolateData::last_young_allocation_offset());
+  PushRegisterLocal(object);
+  I32Const(kHeapObjectTag);
+  emit_op(WasmByte::kI32Sub);
+  PushRegisterLocal(scratch);
+  emit_op(WasmByte::kI32Eq);
+  BrIf(ok_depth);
+
+  PushPageFlags(value, static_cast<int>(MemoryChunk::kIsInReadOnlyHeapMask));
+  BrIf(ok_depth);
+
+  PushRegisterLocal(scratch);
+  MemOp(WasmByte::kI32Load, 2,
+        PushAddress(kRootRegister,
+                    IsolateData::new_allocation_info_start_offset()));
+  emit_op(WasmByte::kI32GeU);
+  PushRegisterLocal(scratch);
+  PushRegisterLocal(object);
+  emit_op(WasmByte::kI32LtU);
+  emit_op(WasmByte::kI32And);
+  PushRegisterLocal(object);
+  MemOp(WasmByte::kI32Load, 2,
+        PushAddress(kRootRegister,
+                    IsolateData::new_allocation_info_top_offset()));
+  emit_op(WasmByte::kI32LtU);
+  emit_op(WasmByte::kI32And);
+  BrIf(ok_depth);
+}
+
+void MacroAssembler::EmitDispatchScaffold(uint32_t block_count) {
+  DCHECK_LT(0, block_count);
+  Loop();
+  for (uint32_t block = 0; block < block_count; ++block) Block();
+  LocalGet(kStateLocal);
+  std::vector<uint32_t> depths(block_count);
+  for (uint32_t block = 0; block < block_count; ++block) depths[block] = block;
+  BrTable(base::VectorOf(depths), block_count - 1);
+  End();
+}
+
+void MacroAssembler::BeginBlockBody(uint32_t block) {
+  if (block != 0) End();
+}
+
+void MacroAssembler::BranchToBlock(uint32_t block) {
+  DCHECK_LE(2, control_depth());
+  I32Const(static_cast<int32_t>(block));
+  LocalSet(kStateLocal);
+  Br(control_depth() - 2);
+}
+
+void MacroAssembler::BranchToBlockIfElse(uint32_t true_block,
+                                         uint32_t false_block) {
+  If();
+  BranchToBlock(true_block);
+  Else();
+  BranchToBlock(false_block);
+  End();
+}
+
+}  // namespace internal
+}  // namespace v8
+
+#endif

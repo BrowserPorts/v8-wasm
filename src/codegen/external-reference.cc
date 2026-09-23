@@ -61,8 +61,16 @@
 #include "src/objects/intl-objects.h"
 #endif  // V8_INTL_SUPPORT
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/builtin-abi-wasm.h"
+#endif
+
 namespace v8 {
 namespace internal {
+
+#if V8_TARGET_ARCH_WASM
+static_assert(kNumIsolateFieldIds < wasm_builtin_abi::kFunctionTableBase);
+#endif
 
 // -----------------------------------------------------------------------------
 // Common double constants.
@@ -1099,6 +1107,14 @@ ExternalReference::invoke_named_interceptor_setter_callback() {
 #elif V8_TARGET_ARCH_RISCV32 || V8_TARGET_ARCH_RISCV64
 #define re_stack_check_func \
   regexp::RegExpMacroAssemblerRISCV::CheckStackGuardState
+#elif V8_TARGET_ARCH_WASM
+namespace {
+int WasmRegExpCheckStackGuardState(Address* return_address, Address raw_code,
+                                   Address re_frame, uintptr_t extra_space) {
+  UNREACHABLE();
+}
+}  // namespace
+#define re_stack_check_func WasmRegExpCheckStackGuardState
 #else
 UNREACHABLE();
 #endif

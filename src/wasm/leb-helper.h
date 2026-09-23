@@ -5,7 +5,7 @@
 #ifndef V8_WASM_LEB_HELPER_H_
 #define V8_WASM_LEB_HELPER_H_
 
-#if !V8_ENABLE_WEBASSEMBLY
+#if !V8_ENABLE_WEBASSEMBLY && !V8_TARGET_ARCH_WASM
 #error This header should only be included if WebAssembly is enabled.
 #endif  // !V8_ENABLE_WEBASSEMBLY
 

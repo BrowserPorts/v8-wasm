@@ -23,6 +23,8 @@
 #include "src/codegen/s390/reglist-s390.h"
 #elif V8_TARGET_ARCH_RISCV32 || V8_TARGET_ARCH_RISCV64
 #include "src/codegen/riscv/reglist-riscv.h"
+#elif V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/reglist-wasm.h"
 #else
 #error Unknown architecture.
 #endif

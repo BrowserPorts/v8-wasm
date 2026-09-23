@@ -26,6 +26,8 @@
 #include "src/codegen/s390/assembler-s390-inl.h"
 #elif V8_TARGET_ARCH_RISCV32 || V8_TARGET_ARCH_RISCV64
 #include "src/codegen/riscv/assembler-riscv-inl.h"
+#elif V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/assembler-wasm-inl.h"
 #else
 #error Unknown architecture.
 #endif

@@ -241,7 +241,7 @@ WritableRelocIterator::WritableRelocIterator(
 // static
 bool RelocInfo::OffHeapTargetIsCodedSpecially() {
 #if defined(V8_TARGET_ARCH_ARM) || defined(V8_TARGET_ARCH_ARM64) || \
-    defined(V8_TARGET_ARCH_X64)
+    defined(V8_TARGET_ARCH_X64) || defined(V8_TARGET_ARCH_WASM)
   return false;
 #elif defined(V8_TARGET_ARCH_IA32) || defined(V8_TARGET_ARCH_MIPS64) ||   \
     defined(V8_TARGET_ARCH_PPC64) || defined(V8_TARGET_ARCH_S390X) ||     \

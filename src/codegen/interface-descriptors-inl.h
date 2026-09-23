@@ -34,6 +34,8 @@
 #include "src/codegen/loong64/interface-descriptors-loong64-inl.h"
 #elif V8_TARGET_ARCH_RISCV32 || V8_TARGET_ARCH_RISCV64
 #include "src/codegen/riscv/interface-descriptors-riscv-inl.h"
+#elif V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/interface-descriptors-wasm-inl.h"
 #else
 #error Unsupported target architecture.
 #endif

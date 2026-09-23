@@ -375,6 +375,9 @@ class V8_EXPORT_PRIVATE CallDescriptors : public AllStatic {
 // refactoring the calling convention of other existing stubs.
 constexpr int kMaxBuiltinRegisterParams = 4;
 constexpr int kMaxTFSBuiltinRegisterParams = 3;
+#elif defined(V8_TARGET_ARCH_WASM)
+constexpr int kMaxBuiltinRegisterParams = 4;
+constexpr int kMaxTFSBuiltinRegisterParams = 3;
 #else
 constexpr int kMaxBuiltinRegisterParams = 5;
 constexpr int kMaxTFSBuiltinRegisterParams = kMaxBuiltinRegisterParams;
@@ -2113,6 +2116,10 @@ class ConstructVarargsDescriptor
 
   DECLARE_DESCRIPTOR(ConstructVarargsDescriptor)
 
+#if V8_TARGET_ARCH_WASM
+  static constexpr int kMaxRegisterParams = 5;
+#endif
+
   static constexpr inline auto registers();
 };
 
@@ -2665,6 +2672,10 @@ class InterpreterPushArgsThenConstructDescriptor
                          MachineType::AnyTagged(),  // kNewTarget
                          MachineType::AnyTagged())  // kFeedbackElement
   DECLARE_DESCRIPTOR(InterpreterPushArgsThenConstructDescriptor)
+
+#if V8_TARGET_ARCH_WASM
+  static constexpr int kMaxRegisterParams = 5;
+#endif
 
   static constexpr inline auto registers();
 };

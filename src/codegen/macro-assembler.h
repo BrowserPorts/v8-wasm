@@ -80,6 +80,9 @@ enum class ArgumentAdaptionMode { kAdapt, kDontAdapt };
 #elif V8_TARGET_ARCH_RISCV32 || V8_TARGET_ARCH_RISCV64
 #include "src/codegen/riscv/constants-riscv.h"
 #include "src/codegen/riscv/macro-assembler-riscv.h"
+#elif V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/constants-wasm.h"
+#include "src/codegen/wasm/macro-assembler-wasm.h"
 #else
 #error Unsupported target architecture.
 #endif
