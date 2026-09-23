@@ -38,6 +38,8 @@ static constexpr bool kUnalignedReadSupported = false;
 #else
 static constexpr bool kUnalignedReadSupported = true;
 #endif  // RISCV_HAS_NO_UNALIGNED
+#elif V8_TARGET_ARCH_WASM
+static constexpr bool kUnalignedReadSupported = true;
 #else
 #error Unsupported target architecture.
 #endif

@@ -600,8 +600,7 @@ void RegExpBuiltinsAssembler::FreeRegExpResultVector(
   auto isolate_ptr = ExternalConstant(ExternalReference::isolate_address());
   CallCFunction(
       ExternalConstant(ExternalReference::free_regexp_result_vector()),
-      MachineType::Pointer() /* void */,
-      std::make_pair(MachineType::Pointer(), isolate_ptr),
+      std::nullopt, std::make_pair(MachineType::Pointer(), isolate_ptr),
       std::make_pair(MachineType::Pointer(), result_vector));
   Goto(&out);
 
@@ -1029,6 +1028,21 @@ TNode<UintPtrT> RegExpBuiltinsAssembler::RegExpExecInternal(
     TNode<IrRegExpData> arg8 =
         TrustedCast<IrRegExpData>(data, "type checked above");
 
+#if V8_TARGET_ARCH_WASM
+    TNode<Int32T> type_tag =
+        SmiToInt32(LoadObjectField<Smi>(data, offsetof(RegExpData, type_tag_)));
+    TNode<RawPtrT> code_entry = Select<RawPtrT>(
+        Word32Equal(type_tag, Int32Constant(static_cast<uint8_t>(
+                                  RegExpData::Type::EXPERIMENTAL))),
+        [=, this] {
+          return ReinterpretCast<RawPtrT>(ExternalConstant(
+              ExternalReference::re_experimental_match_for_call_from_js()));
+        },
+        [=, this] {
+          return ReinterpretCast<RawPtrT>(
+              ExternalConstant(ExternalReference::re_match_for_call_from_js()));
+        });
+#else
 #ifdef V8_ENABLE_SANDBOX
     TNode<Code> code = TrustedCast<Code>(
         ResolveIndirectPointerHandle(var_code.value(), kCodeIndirectPointerTag),
@@ -1038,6 +1052,7 @@ TNode<UintPtrT> RegExpBuiltinsAssembler::RegExpExecInternal(
 #endif
     TNode<RawPtrT> code_entry =
         LoadCodeInstructionStart(code, kRegExpEntrypointTag);
+#endif
 
     // AIX uses function descriptors on CFunction calls. code_entry in this case
     // may also point to a Regex interpreter entry trampoline which does not

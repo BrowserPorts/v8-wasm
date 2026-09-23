@@ -1009,6 +1009,12 @@ bool RegExpImpl::CompileIrregexpFromSource(
 
 namespace {
 
+#if V8_TARGET_ARCH_WASM
+std::unique_ptr<regexp::RegExpMacroAssembler> CreateNativeMacroAssembler(
+    Isolate* isolate, Zone* zone, bool is_one_byte, int output_register_count) {
+  UNREACHABLE();
+}
+#else
 // Create the correct assembler for the architecture.
 std::unique_ptr<regexp::RegExpMacroAssembler> CreateNativeMacroAssembler(
     Isolate* isolate, Zone* zone, bool is_one_byte, int output_register_count) {
@@ -1060,6 +1066,7 @@ std::unique_ptr<regexp::RegExpMacroAssembler> CreateNativeMacroAssembler(
 
   return macro_assembler;
 }
+#endif
 
 void SetBacktrackAndExperimentalFallback(
     regexp::RegExpMacroAssembler* macro_assembler,
