@@ -364,7 +364,7 @@ V8_INLINE A implicit_cast(A x) {
 #elif V8_HOST_ARCH_64_BIT
 # define V8_PTR_PREFIX    "l"
 #else
-#if V8_OS_AIX
+#if V8_OS_AIX || V8_OS_EMSCRIPTEN
 #define V8_PTR_PREFIX "l"
 #else
 # define V8_PTR_PREFIX    ""

@@ -41,7 +41,7 @@ class V8_EXPORT_PRIVATE SegmentedTableBase {
 #else
   // On 32 bit, segments are individually mapped.
   static constexpr bool kUseContiguousMemory = false;
-#ifdef V8_TARGET_OS_WIN
+#if defined(V8_TARGET_OS_WIN) || defined(V8_TARGET_OS_EMSCRIPTEN)
   // On windows the allocation granularity is 64KB.
   static constexpr size_t kSegmentSize = 64 * KB;
 #else

@@ -359,6 +359,7 @@ void OS::SetRandomMmapSeed(int64_t seed) {
   }
 }
 
+#if !V8_OS_EMSCRIPTEN
 // static
 void* OS::GetRandomMmapAddr() {
   uintptr_t raw_addr;
@@ -457,10 +458,12 @@ void* OS::GetRandomMmapAddr() {
 #endif
   return reinterpret_cast<void*>(raw_addr);
 }
+#endif
 
 // TODO(bbudge) Move Cygwin and Fuchsia stuff into platform-specific files.
 #if !V8_OS_CYGWIN && !V8_OS_FUCHSIA
 #if !V8_OS_ZOS
+#if !V8_OS_EMSCRIPTEN
 // static
 void* OS::Allocate(void* hint, size_t size, size_t alignment,
                    MemoryPermission access,
@@ -508,6 +511,7 @@ void* OS::Allocate(void* hint, size_t size, size_t alignment,
 
   return static_cast<void*>(aligned_base);
 }
+#endif
 
 // static
 void* OS::AllocateShared(size_t size, MemoryPermission access) {
@@ -515,12 +519,14 @@ void* OS::AllocateShared(size_t size, MemoryPermission access) {
   return base::Allocate(nullptr, size, access, PageType::kShared);
 }
 
+#if !V8_OS_EMSCRIPTEN
 // static
 void OS::Free(void* address, size_t size) {
   DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % AllocatePageSize());
   DCHECK_EQ(0, size % AllocatePageSize());
   CHECK_EQ(0, munmap(address, size));
 }
+#endif
 
 // Darwin specific implementation in platform-darwin.cc.
 #if !defined(V8_OS_DARWIN)
@@ -542,12 +548,14 @@ void OS::FreeShared(void* address, size_t size) {
   CHECK_EQ(0, munmap(address, size));
 }
 
+#if !V8_OS_EMSCRIPTEN
 // static
 void OS::Release(void* address, size_t size) {
   DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % CommitPageSize());
   DCHECK_EQ(0, size % CommitPageSize());
   CHECK_EQ(0, munmap(address, size));
 }
+#endif
 
 // static
 bool OS::SetPermissions(void* address, size_t size, MemoryPermission access) {
@@ -664,7 +672,7 @@ bool OS::DiscardSystemPages(void* address, size_t size) {
   return true;
 }
 
-#if !defined(_AIX)
+#if !defined(_AIX) && !V8_OS_EMSCRIPTEN
 // See AIX version for details.
 // static
 bool OS::DecommitPages(void* address, size_t size) {
@@ -835,6 +843,8 @@ void OS::DebugBreak() {
   asm("ebreak");
 #elif V8_HOST_ARCH_RISCV32
   asm("ebreak");
+#elif V8_HOST_ARCH_WASM
+  __builtin_trap();
 #else
 #error Unsupported host architecture.
 #endif
@@ -907,7 +917,11 @@ OS::MemoryMappedFile* OS::MemoryMappedFile::create(const char* name,
 
 
 PosixMemoryMappedFile::~PosixMemoryMappedFile() {
+#if V8_OS_EMSCRIPTEN
+  if (memory_) CHECK_EQ(0, munmap(memory_, size_));
+#else
   if (memory_) OS::Free(memory_, RoundUp(size_, OS::AllocatePageSize()));
+#endif
   fclose(file_);
 }
 #endif  // !V8_OS_ZOS
@@ -931,6 +945,8 @@ int OS::GetCurrentThreadIdInternal() {
   return static_cast<int>(pthread_self());
 #elif V8_OS_ZOS
   return __tcbtid();
+#elif V8_OS_EMSCRIPTEN
+  return static_cast<int>(pthread_self());
 #else
   return static_cast<int>(reinterpret_cast<intptr_t>(pthread_self()));
 #endif
