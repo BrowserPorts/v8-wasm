@@ -5507,6 +5507,7 @@ v8_header_set("v8_internal_headers") {
       "src/codegen/wasm/macro-assembler-wasm.h",
       "src/codegen/wasm/register-wasm.h",
       "src/codegen/wasm/reglist-wasm.h",
+      "src/compiler/backend/wasm/instruction-codes-wasm.h",
       "src/execution/wasm/frame-constants-wasm.h",
       "src/execution/wasm/wasm-builtin-dispatch.h",
     ]
@@ -5809,6 +5810,12 @@ if (v8_current_cpu == "x86") {
     "src/compiler/backend/riscv/code-generator-riscv.cc",
     "src/compiler/backend/riscv/instruction-scheduler-riscv.cc",
     "src/compiler/backend/riscv/instruction-selector-riscv32.cc",
+  ]
+} else if (v8_current_cpu == "wasm") {
+  v8_compiler_sources += [
+    "src/compiler/backend/wasm/code-generator-wasm.cc",
+    "src/compiler/backend/wasm/instruction-scheduler-wasm.cc",
+    "src/compiler/backend/wasm/instruction-selector-wasm.cc",
   ]
 }
 

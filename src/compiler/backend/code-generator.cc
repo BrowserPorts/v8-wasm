@@ -328,6 +328,9 @@ void CodeGenerator::AssembleCode() {
     frame_access_state()->MarkHasFrame(block->needs_frame());
 
     masm()->bind(GetLabel(current_block_));
+#if V8_TARGET_ARCH_WASM
+    AssembleBlockEntry(block);
+#endif
 
 #ifdef V8_ENABLE_CONTROL_FLOW_INTEGRITY
     if (block->IsTableSwitchTarget()) {
@@ -535,6 +538,12 @@ MaybeHandle<Code> CodeGenerator::FinalizeCode() {
     isolate_->SetBuiltinUnwindData(info_->builtin(), masm()->GetUnwindInfo());
   }
 #endif  // V8_OS_WIN64
+#if V8_TARGET_ARCH_WASM
+  if (Builtins::IsBuiltinId(info_->builtin())) {
+    isolate_->SetBuiltinWasmRelocations(info_->builtin(),
+                                        masm()->wasm_relocations());
+  }
+#endif
 
   if (unwinding_info_writer_.eh_frame_writer()) {
     unwinding_info_writer_.eh_frame_writer()->GetEhFrame(&desc);

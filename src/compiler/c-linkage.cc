@@ -115,6 +115,10 @@ namespace {
 // it)
 #define CALLEE_SAVE_REGISTERS C_CALL_CALLEE_SAVE_REGISTERS
 #define CALLEE_SAVE_FP_REGISTERS C_CALL_CALLEE_SAVE_FP_REGISTERS
+#elif V8_TARGET_ARCH_WASM
+#define PARAM_REGISTERS w0, w1, w2, w3, w4, w5, w6, w7, w8
+#define CALLEE_SAVE_REGISTERS C_CALL_CALLEE_SAVE_REGISTERS
+#define CALLEE_SAVE_FP_REGISTERS C_CALL_CALLEE_SAVE_FP_REGISTERS
 #else
 // ===========================================================================
 // == unknown ================================================================

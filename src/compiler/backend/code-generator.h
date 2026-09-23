@@ -239,6 +239,9 @@ class V8_EXPORT_PRIVATE CodeGenerator final : public GapResolver::Assembler {
 #endif  // V8_TARGET_ARCH_X64
   void AssembleArchBinarySearchSwitch(Instruction* instr);
   void AssembleArchTableSwitch(Instruction* instr);
+#if V8_TARGET_ARCH_WASM
+  void AssembleBlockEntry(const InstructionBlock* block);
+#endif
 
   // Generates code to check whether the {kJavaScriptCallCodeStartRegister}
   // contains the expected pointer to the start of the instruction stream.
