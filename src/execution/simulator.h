@@ -30,6 +30,8 @@
 #include "src/execution/s390/simulator-s390.h"
 #elif V8_TARGET_ARCH_RISCV32 || V8_TARGET_ARCH_RISCV64
 #include "src/execution/riscv/simulator-riscv.h"
+#elif V8_TARGET_ARCH_WASM
+#include "src/execution/wasm/wasm-builtin-dispatch.h"
 #else
 #error Unsupported target architecture.
 #endif
@@ -217,6 +219,9 @@ class GeneratedCode {
         : "memory", "0");
     return fn(args...);
 #endif  // V8_OS_ZOS
+#elif V8_TARGET_ARCH_WASM
+    return WasmBuiltinDispatch::Call<Return>(
+        isolate_, reinterpret_cast<Address>(fn_ptr_), args...);
 #else
     return fn_ptr_(args...);
 #endif  // ABI_USES_FUNCTION_DESCRIPTORS
