@@ -6,6 +6,10 @@
 
 #include <cstdint>
 
+#if V8_TARGET_ARCH_WASM
+#include "src/builtins/builtins.h"
+#endif
+
 extern "C" const uint8_t v8_Default_embedded_blob_code_[];
 extern "C" uint32_t v8_Default_embedded_blob_code_size_;
 extern "C" const uint8_t v8_Default_embedded_blob_data_[];
@@ -15,6 +19,12 @@ const uint8_t v8_Default_embedded_blob_code_[1] = {0};
 uint32_t v8_Default_embedded_blob_code_size_ = 0;
 const uint8_t v8_Default_embedded_blob_data_[1] = {0};
 uint32_t v8_Default_embedded_blob_data_size_ = 0;
+
+#if V8_TARGET_ARCH_WASM
+extern "C" const uint32_t v8_Default_embedded_builtin_entries_[];
+const uint32_t v8_Default_embedded_builtin_entries_
+    [v8::internal::Builtins::kBuiltinCount] = {};
+#endif
 
 #if V8_ENABLE_DRUMBRAKE
 #include "src/wasm/interpreter/instruction-handlers.h"

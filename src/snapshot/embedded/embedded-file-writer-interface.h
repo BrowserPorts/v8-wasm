@@ -9,6 +9,12 @@
 
 #include "v8config.h"  // NOLINT(build/include_directory)
 
+#if V8_TARGET_ARCH_WASM
+#include <vector>
+
+#include "src/codegen/wasm/builtin-abi-wasm.h"
+#endif
+
 namespace v8 {
 namespace internal {
 
@@ -45,6 +51,11 @@ class EmbeddedFileWriterInterface {
       Builtin builtin,
       const win64_unwindinfo::BuiltinUnwindInfo& unwinding_info) = 0;
 #endif  // V8_OS_WIN64
+
+#if V8_TARGET_ARCH_WASM
+  virtual void SetBuiltinWasmRelocations(
+      Builtin builtin, std::vector<WasmRelocation> relocations) = 0;
+#endif
 };
 
 }  // namespace internal

@@ -21,6 +21,10 @@
 #include "src/diagnostics/unwinding-info-win64.h"
 #endif  // V8_OS_WIN64
 
+#if V8_TARGET_ARCH_WASM
+#include "src/snapshot/embedded/platform-embedded-file-writer-wasm.h"
+#endif
+
 namespace v8 {
 namespace internal {
 // Generates the embedded.S file which is later compiled into the final v8
@@ -49,6 +53,14 @@ class EmbeddedFileWriter : public EmbeddedFileWriterInterface {
   }
 #endif  // V8_OS_WIN64
 
+#if V8_TARGET_ARCH_WASM
+  void SetBuiltinWasmRelocations(
+      Builtin builtin, std::vector<WasmRelocation> relocations) override {
+    DCHECK_LT(static_cast<int>(builtin), Builtins::kBuiltinCount);
+    wasm_relocations_[static_cast<int>(builtin)] = std::move(relocations);
+  }
+#endif
+
   void SetEmbeddedFile(const char* embedded_src_path) {
     embedded_src_path_ = embedded_src_path;
   }
@@ -72,6 +84,10 @@ class EmbeddedFileWriter : public EmbeddedFileWriterInterface {
 
     FILE* fp = GetFileDescriptorOrDie(embedded_src_path_);
 
+#if V8_TARGET_ARCH_WASM
+    PlatformEmbeddedFileWriterWasm(embedded_variant_, blob, wasm_relocations_)
+        .Write(fp);
+#else
     std::unique_ptr<PlatformEmbeddedFileWriterBase> writer =
         NewPlatformEmbeddedFileWriter(target_arch_, target_os_);
     writer->SetFile(fp);
@@ -82,6 +98,7 @@ class EmbeddedFileWriter : public EmbeddedFileWriterInterface {
     WriteCodeSection(writer.get(), blob);
     WriteDebugSection(writer.get(), blob);
     WriteFileEpilogue(writer.get(), blob);
+#endif
 
     base::Fclose(fp);
   }
@@ -194,6 +211,10 @@ class EmbeddedFileWriter : public EmbeddedFileWriterInterface {
 #if defined(V8_OS_WIN64)
   win64_unwindinfo::BuiltinUnwindInfo unwind_infos_[Builtins::kBuiltinCount];
 #endif  // V8_OS_WIN64
+
+#if V8_TARGET_ARCH_WASM
+  std::vector<WasmRelocation> wasm_relocations_[Builtins::kBuiltinCount];
+#endif
 
   std::map<const char*, int> external_filenames_;
   std::vector<const char*> external_filenames_by_index_;
