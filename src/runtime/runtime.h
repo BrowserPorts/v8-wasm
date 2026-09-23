@@ -322,6 +322,13 @@ constexpr bool CanTriggerGC(T... properties) {
   I(AddLhsIsStringConstantInternalize, 4, 1)               \
   I(AddRhsIsStringConstantInternalize, 4, 1)
 
+#if V8_TARGET_ARCH_WASM
+#define FOR_EACH_INTRINSIC_TARGET_ARCH_WASM(F, I) \
+  F(InterpreterFindExceptionHandler, 0, 1)
+#else
+#define FOR_EACH_INTRINSIC_TARGET_ARCH_WASM(F, I)
+#endif
+
 #define FOR_EACH_INTRINSIC_LITERALS(F, I) \
   F(CreateArrayLiteral, 4, 1)             \
   F(CreateObjectLiteral, 4, 1)            \
@@ -910,6 +917,7 @@ constexpr bool CanTriggerGC(T... properties) {
   FOR_EACH_INTRINSIC_SYMBOL(F, I)                                 \
   FOR_EACH_INTRINSIC_TEST(F, I)                                   \
   FOR_EACH_INTRINSIC_TYPEDARRAY(F, I)                             \
+  FOR_EACH_INTRINSIC_TARGET_ARCH_WASM(F, I)                       \
   IF_WASM(FOR_EACH_INTRINSIC_WASM, F, I)                          \
   IF_WASM(FOR_EACH_INTRINSIC_WASM_TEST, F, I)                     \
   IF_WASM_DRUMBRAKE(FOR_EACH_INTRINSIC_WASM_DRUMBRAKE_TEST, F, I) \

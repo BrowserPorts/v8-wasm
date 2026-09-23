@@ -183,6 +183,11 @@ path. Add it with -I<path> to the command line
 # define V8_OS_POSIX 1
 # define V8_OS_ZOS 1
 # define V8_OS_STRING "zos"
+
+#elif defined(__EMSCRIPTEN__)
+# define V8_OS_POSIX 1
+# define V8_OS_EMSCRIPTEN 1
+# define V8_OS_STRING "emscripten"
 #endif
 
 // -----------------------------------------------------------------------------
@@ -209,7 +214,8 @@ path. Add it with -I<path> to the command line
   && !defined(V8_TARGET_OS_LINUX) \
   && !defined(V8_TARGET_OS_MACOS) \
   && !defined(V8_TARGET_OS_WIN) \
-  && !defined(V8_TARGET_OS_CHROMEOS)
+  && !defined(V8_TARGET_OS_CHROMEOS) \
+  && !defined(V8_TARGET_OS_EMSCRIPTEN)
 #  error No known target OS defined.
 # endif
 
@@ -222,7 +228,8 @@ path. Add it with -I<path> to the command line
   || defined(V8_TARGET_OS_LINUX) \
   || defined(V8_TARGET_OS_MACOS) \
   || defined(V8_TARGET_OS_WIN) \
-  || defined(V8_TARGET_OS_CHROMEOS)
+  || defined(V8_TARGET_OS_CHROMEOS) \
+  || defined(V8_TARGET_OS_EMSCRIPTEN)
 #  error A target OS is defined but V8_HAVE_TARGET_OS is unset.
 # endif
 
@@ -255,6 +262,10 @@ path. Add it with -I<path> to the command line
 # define V8_TARGET_OS_WIN
 #endif
 
+#ifdef V8_OS_EMSCRIPTEN
+# define V8_TARGET_OS_EMSCRIPTEN
+#endif
+
 #endif  // V8_HAVE_TARGET_OS
 
 #if defined(V8_TARGET_OS_ANDROID)
@@ -269,6 +280,8 @@ path. Add it with -I<path> to the command line
 # define V8_TARGET_OS_STRING "macos"
 #elif defined(V8_TARGET_OS_WINDOWS)
 # define V8_TARGET_OS_STRING "windows"
+#elif defined(V8_TARGET_OS_EMSCRIPTEN)
+# define V8_TARGET_OS_STRING "emscripten"
 #else
 # define V8_TARGET_OS_STRING "unknown"
 #endif
@@ -916,6 +929,9 @@ V8 shared library set USING_V8_SHARED.
 #else
 #error "Cannot detect Riscv's bitwidth"
 #endif
+#elif defined(__wasm32__)
+#define V8_HOST_ARCH_WASM 1
+#define V8_HOST_ARCH_32_BIT 1
 #else
 #error "Host architecture was not detected as supported by v8"
 #endif
@@ -929,7 +945,7 @@ V8 shared library set USING_V8_SHARED.
     !V8_TARGET_ARCH_ARM64 && !V8_TARGET_ARCH_MIPS64 &&                    \
     !V8_TARGET_ARCH_PPC64 && !V8_TARGET_ARCH_S390X &&                     \
     !V8_TARGET_ARCH_RISCV64 && !V8_TARGET_ARCH_LOONG64 &&                 \
-    !V8_TARGET_ARCH_RISCV32
+    !V8_TARGET_ARCH_RISCV32 && !V8_TARGET_ARCH_WASM
 #if defined(_M_X64) || defined(__x86_64__)
 #define V8_TARGET_ARCH_X64 1
 #elif defined(_M_IX86) || defined(__i386__)
@@ -952,6 +968,8 @@ V8 shared library set USING_V8_SHARED.
 #elif __riscv_xlen == 32
 #define V8_TARGET_ARCH_RISCV32 1
 #endif
+#elif defined(__wasm32__)
+#define V8_TARGET_ARCH_WASM 1
 #else
 #error Target architecture was not detected as supported by v8
 #endif
@@ -983,6 +1001,8 @@ V8 shared library set USING_V8_SHARED.
 #elif V8_TARGET_ARCH_RISCV64
 #define V8_TARGET_ARCH_64_BIT 1
 #elif V8_TARGET_ARCH_RISCV32
+#define V8_TARGET_ARCH_32_BIT 1
+#elif V8_TARGET_ARCH_WASM
 #define V8_TARGET_ARCH_32_BIT 1
 #else
 #error Unknown target architecture pointer size
@@ -1019,6 +1039,9 @@ arm64 host
 #endif
 #if (V8_TARGET_ARCH_LOONG64 && !(V8_HOST_ARCH_X64 || V8_HOST_ARCH_LOONG64))
 #error Target architecture loong64 is only supported on loong64 and x64 host
+#endif
+#if (V8_TARGET_ARCH_WASM && !V8_HOST_ARCH_WASM)
+#error Target architecture wasm is only supported on wasm host
 #endif
 
 // Determine architecture endianness.

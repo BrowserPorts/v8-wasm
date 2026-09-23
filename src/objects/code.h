@@ -91,6 +91,7 @@ V8_OBJECT class Code : public ExposedTrustedObject {
   // on-heap InstructionStream object, or to the beginning of an embedded
   // builtin.
   DECL_GETTER(instruction_start, Address)
+  inline Address call_entrypoint() const;
   DECL_PRIMITIVE_ACCESSORS(instruction_size, int)
   inline Address instruction_end() const;
 

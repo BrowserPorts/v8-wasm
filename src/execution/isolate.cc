@@ -7625,6 +7625,15 @@ void Isolate::SetBuiltinUnwindData(
 }
 #endif  // V8_OS_WIN64
 
+#if V8_TARGET_ARCH_WASM
+void Isolate::SetBuiltinWasmRelocations(
+    Builtin builtin, const std::vector<WasmRelocation>& relocations) {
+  if (embedded_file_writer_ != nullptr) {
+    embedded_file_writer_->SetBuiltinWasmRelocations(builtin, relocations);
+  }
+}
+#endif
+
 void Isolate::SetPrepareStackTraceCallback(PrepareStackTraceCallback callback) {
   prepare_stack_trace_callback_ = callback;
 }
@@ -8229,6 +8238,11 @@ bool StackLimitCheck::JsHasOverflowed(uintptr_t gap) const {
   uintptr_t jssp = static_cast<uintptr_t>(jssp_address);
   if (jssp - gap < stack_guard->real_jslimit()) return true;
 #endif  // USE_SIMULATOR
+#if V8_TARGET_ARCH_WASM
+  if (v8_wasm_get_host_stack_used() > wasm_builtin_abi::kHostStackLimit) {
+    return true;
+  }
+#endif
   return GetCurrentStackPosition() - gap < stack_guard->real_climit();
 }
 

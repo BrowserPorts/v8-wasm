@@ -321,6 +321,10 @@ class Sampler::PlatformData {
   zx_handle_t profiled_thread_ = ZX_HANDLE_INVALID;
 };
 
+#elif V8_OS_EMSCRIPTEN
+
+class Sampler::PlatformData {};
+
 #endif  // USE_SIGNALS
 
 #if defined(USE_SIGNALS)
@@ -690,6 +694,10 @@ void Sampler::DoSample() {
 #if defined(ZX_THREAD_STATE_REGSET0)
 #undef ZX_THREAD_STATE_GENERAL_REGS
 #endif
+
+#elif V8_OS_EMSCRIPTEN
+
+void Sampler::DoSample() { UNIMPLEMENTED(); }
 
 #endif  // USE_SIGNALS
 

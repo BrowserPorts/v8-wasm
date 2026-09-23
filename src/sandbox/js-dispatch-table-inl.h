@@ -93,7 +93,7 @@ void JSDispatchTable::SetCodeNoWriteBarrier(JSDispatchHandle handle,
                                             Tagged<Code> new_code,
                                             Isolate* isolate) {
   SetCodeAndEntrypointNoWriteBarrier(handle, new_code,
-                                     new_code->instruction_start(), isolate);
+                                     new_code->call_entrypoint(), isolate);
 }
 
 void JSDispatchTable::SetCode(JSDispatchHandle handle, Tagged<Code> new_code,
@@ -110,7 +110,7 @@ void JSDispatchTable::SetCodeKeepTieringRequestNoWriteBarrier(
                                        isolate);
   } else {
     SetCodeAndEntrypointNoWriteBarrier(handle, new_code,
-                                       new_code->instruction_start(), isolate);
+                                       new_code->call_entrypoint(), isolate);
   }
 }
 
@@ -158,7 +158,7 @@ bool JSDispatchTable::IsTieringRequested(JSDispatchHandle handle) {
   uint32_t index = HandleToIndex(handle);
   DCHECK_GE(index, kEndOfReadOnlyIndex);
   Address entrypoint = at(index).GetEntrypoint();
-  Address code_entrypoint = at(index).GetCode()->instruction_start();
+  Address code_entrypoint = at(index).GetCode()->call_entrypoint();
   return code_entrypoint != entrypoint;
 }
 
@@ -168,17 +168,17 @@ bool JSDispatchTable::IsTieringRequested(JSDispatchHandle handle,
   uint32_t index = HandleToIndex(handle);
   DCHECK_GE(index, kEndOfReadOnlyIndex);
   Address entrypoint = at(index).GetEntrypoint();
-  Address code_entrypoint = at(index).GetCode()->instruction_start();
+  Address code_entrypoint = at(index).GetCode()->call_entrypoint();
   if (entrypoint == code_entrypoint) return false;
-  return entrypoint == EmbeddedData::FromBlob(isolate).InstructionStartOf(
-                           static_cast<Builtin>(builtin));
+  return entrypoint ==
+         Builtins::EntryOf(static_cast<Builtin>(builtin), isolate);
 }
 
 void JSDispatchTable::ResetTieringRequest(JSDispatchHandle handle) {
   uint32_t index = HandleToIndex(handle);
   DCHECK_GE(index, kEndOfReadOnlyIndex);
   CFIMetadataWriteScope write_scope("JSDispatchTable update");
-  at(index).SetEntrypointPointer(at(index).GetCode()->instruction_start());
+  at(index).SetEntrypointPointer(at(index).GetCode()->call_entrypoint());
 }
 
 JSDispatchHandle JSDispatchTable::AllocateAndInitializeEntry(
@@ -213,7 +213,7 @@ std::optional<JSDispatchHandle> JSDispatchTable::TryAllocateAndInitializeEntry(
   }
   JSDispatchEntry& entry = at(index);
   CFIMetadataWriteScope write_scope("JSDispatchTable initialize");
-  entry.MakeJSDispatchEntry(new_code.address(), new_code->instruction_start(),
+  entry.MakeJSDispatchEntry(new_code.address(), new_code->call_entrypoint(),
                             parameter_count, space->allocate_black());
   return IndexToHandle(index);
 }

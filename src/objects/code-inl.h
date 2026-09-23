@@ -778,6 +778,15 @@ DEF_GETTER(Code, instruction_start, Address) {
 #endif
 }
 
+Address Code::call_entrypoint() const {
+#if V8_TARGET_ARCH_WASM
+  DCHECK(is_builtin());
+  return Builtins::CallEntrypointOf(builtin_id());
+#else
+  return instruction_start();
+#endif
+}
+
 void Code::set_instruction_start(IsolateForSandbox isolate, Address value) {
 #ifdef V8_ENABLE_SANDBOX
   DCHECK_EQ(value >> kCodeEntrypointTagShift, 0);

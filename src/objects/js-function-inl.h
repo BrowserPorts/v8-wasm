@@ -284,9 +284,8 @@ bool JSFunction::IsLoggingRequested(Isolate* isolate) const {
 bool JSFunction::IsMaglevRequested(Isolate* isolate) const {
   JSDispatchTable& jdt = isolate->js_dispatch_table();
   Address entrypoint = jdt.GetEntrypoint(dispatch_handle());
-  const EmbeddedData& embedded_data = EmbeddedData::FromBlob(isolate);
 #define CASE(name, ...)                                                       \
-  if (entrypoint == embedded_data.InstructionStartOf(Builtin::k##name)) {     \
+  if (entrypoint == Builtins::EntryOf(Builtin::k##name, isolate)) {           \
     DCHECK(jdt.IsTieringRequested(dispatch_handle(), TieringBuiltin::k##name, \
                                   isolate));                                  \
     return TieringBuiltin::k##name !=                                         \
@@ -300,9 +299,8 @@ bool JSFunction::IsMaglevRequested(Isolate* isolate) const {
 bool JSFunction::IsTurbofanRequested(Isolate* isolate) const {
   JSDispatchTable& jdt = isolate->js_dispatch_table();
   Address entrypoint = jdt.GetEntrypoint(dispatch_handle());
-  const EmbeddedData& embedded_data = EmbeddedData::FromBlob(isolate);
 #define CASE(name, ...)                                                       \
-  if (entrypoint == embedded_data.InstructionStartOf(Builtin::k##name)) {     \
+  if (entrypoint == Builtins::EntryOf(Builtin::k##name, isolate)) {           \
     DCHECK(jdt.IsTieringRequested(dispatch_handle(), TieringBuiltin::k##name, \
                                   isolate));                                  \
     return TieringBuiltin::k##name !=                                         \
@@ -321,10 +319,9 @@ std::optional<CodeKind> JSFunction::GetRequestedOptimizationIfAny(
     Isolate* isolate, ConcurrencyMode mode) const {
   JSDispatchTable& jdt = isolate->js_dispatch_table();
   Address entrypoint = jdt.GetEntrypoint(dispatch_handle());
-  const EmbeddedData& embedded_data = EmbeddedData::FromBlob(isolate);
   auto builtin = ([&]() -> std::optional<TieringBuiltin> {
 #define CASE(name, ...)                                                       \
-  if (entrypoint == embedded_data.InstructionStartOf(Builtin::k##name)) {     \
+  if (entrypoint == Builtins::EntryOf(Builtin::k##name, isolate)) {           \
     DCHECK(jdt.IsTieringRequested(dispatch_handle(), TieringBuiltin::k##name, \
                                   isolate));                                  \
     return TieringBuiltin::k##name;                                           \

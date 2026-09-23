@@ -111,7 +111,7 @@ void Interpreter::SetBytecodeHandler(Bytecode bytecode,
   DCHECK(!handler->has_instruction_stream());
   DCHECK(handler->kind() == CodeKind::BYTECODE_HANDLER);
   size_t index = GetDispatchTableIndex(bytecode, operand_scale);
-  dispatch_table_[index] = handler->instruction_start();
+  dispatch_table_[index] = handler->call_entrypoint();
 }
 
 // static
@@ -350,7 +350,7 @@ void Interpreter::Initialize() {
   Tagged<Code> illegal_bytecode_handler =
       builtins->code(Builtin::kIllegalHandler);
   for (int i = 0; i < kDispatchTableSize; ++i) {
-    dispatch_table_[i] = illegal_bytecode_handler->instruction_start();
+    dispatch_table_[i] = illegal_bytecode_handler->call_entrypoint();
   }
 
   ForEachBytecode([=, this](Bytecode bytecode, OperandScale operand_scale) {

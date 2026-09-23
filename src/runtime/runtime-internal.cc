@@ -9,13 +9,16 @@
 #include "src/builtins/superspread.h"
 #include "src/common/message-template.h"
 #include "src/compiler-dispatcher/optimizing-compile-dispatcher.h"
+#include "src/debug/debug.h"
 #include "src/execution/arguments-inl.h"
+#include "src/execution/frames-inl.h"
 #include "src/execution/isolate-inl.h"
 #include "src/execution/messages.h"
 #include "src/execution/protectors-inl.h"
 #include "src/execution/tiering-manager.h"
 #include "src/handles/handle-scope-implementer-inl.h"
 #include "src/handles/maybe-handles.h"
+#include "src/interpreter/bytecode-register.h"
 #include "src/logging/counters.h"
 #include "src/numbers/conversions.h"
 #include "src/objects/contexts.h"
@@ -76,6 +79,42 @@ RUNTIME_FUNCTION(Runtime_ReThrowWithMessage) {
   DCHECK_EQ(2, args.length());
   return isolate->ReThrow(args[0], args[1]);
 }
+
+#if V8_TARGET_ARCH_WASM
+RUNTIME_FUNCTION(Runtime_InterpreterFindExceptionHandler) {
+  SealHandleScope shs(isolate);
+  DCHECK_EQ(0, args.length());
+  isolate->clear_topmost_script_having_context();
+  Tagged<Object> exception = isolate->exception();
+  ReadOnlyRoots roots(isolate);
+  JavaScriptStackFrameIterator it(isolate);
+  if (it.done() || !it.frame()->is_interpreted()) {
+    return roots.exception();
+  }
+  if (isolate->debug()->ShouldRestartFrame(it.frame()->id())) {
+    isolate->CancelTerminateExecution();
+    isolate->debug()->clear_restart_frame();
+    return roots.termination_exception();
+  }
+  if (!isolate->is_catchable_by_javascript(exception)) {
+    return roots.exception();
+  }
+  InterpretedFrame* frame = InterpretedFrame::cast(it.frame());
+  int context_register = 0;
+  int handler_offset =
+      frame->LookupExceptionHandlerInTable(&context_register, nullptr);
+  if (handler_offset < 0) return roots.exception();
+  Tagged<Context> context =
+      Cast<Context>(frame->ReadInterpreterRegister(context_register));
+  frame->SetExpression(UnoptimizedFrameConstants::kRegisterFileExpressionIndex +
+                           interpreter::Register::current_context().index(),
+                       context);
+  frame->PatchBytecodeOffset(handler_offset);
+  isolate->set_context(context);
+  isolate->clear_internal_exception();
+  return exception;
+}
+#endif
 
 RUNTIME_FUNCTION(Runtime_ThrowStackOverflow) {
   SealHandleScope shs(isolate);

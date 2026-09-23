@@ -157,6 +157,18 @@ constexpr Simd128RegList kLiftoffAssemblerSimd128CacheRegs = {
 // For the "WasmLiftoffFrameSetup" builtin.
 constexpr Register kLiftoffFrameSetupFunctionReg = s2;
 
+#elif V8_TARGET_ARCH_WASM
+
+constexpr RegList kLiftoffAssemblerGpCacheRegs = {w0, w1, w2, w3, w4, w5,
+                                                  w6, w7, w8, w9, w10};
+
+constexpr DoubleRegList kLiftoffAssemblerFpCacheRegs = {
+    d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14};
+
+constexpr Simd128RegList kLiftoffAssemblerSimd128CacheRegs = {};
+
+constexpr Register kLiftoffFrameSetupFunctionReg = w8;
+
 #else
 
 constexpr RegList kLiftoffAssemblerGpCacheRegs = RegList::FromBits(0xff);

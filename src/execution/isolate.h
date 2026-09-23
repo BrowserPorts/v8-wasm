@@ -62,6 +62,10 @@
 #include "src/wasm/stacks.h"
 #endif
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/builtin-abi-wasm.h"
+#endif
+
 #ifdef V8_INTL_SUPPORT
 #include "unicode/uversion.h"  // Define U_ICU_NAMESPACE.
 namespace U_ICU_NAMESPACE {
@@ -2109,6 +2113,11 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
       Builtin builtin,
       const win64_unwindinfo::BuiltinUnwindInfo& unwinding_info);
 #endif  // V8_OS_WIN64
+
+#if V8_TARGET_ARCH_WASM
+  void SetBuiltinWasmRelocations(
+      Builtin builtin, const std::vector<WasmRelocation>& relocations);
+#endif
 
   void SetPrepareStackTraceCallback(PrepareStackTraceCallback callback);
   MaybeDirectHandle<Object> RunPrepareStackTraceCallback(
