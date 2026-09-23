@@ -403,7 +403,7 @@ void TypedArrayBuiltinsAssembler::
              Word32BinaryNot(IsBigInt64ElementsKind(LoadElementsKind(dest))));
   TNode<ExternalReference> f = ExternalConstant(
       ExternalReference::copy_fast_number_jsarray_elements_to_typed_array());
-  CallCFunction(f, MachineType::AnyTagged(),
+  CallCFunction(f, std::nullopt,
                 std::make_pair(MachineType::AnyTagged(), context),
                 std::make_pair(MachineType::AnyTagged(), source),
                 std::make_pair(MachineType::AnyTagged(), dest),
@@ -416,7 +416,7 @@ void TypedArrayBuiltinsAssembler::CallCCopyTypedArrayElementsToTypedArray(
     TNode<UintPtrT> source_length, TNode<UintPtrT> offset) {
   TNode<ExternalReference> f = ExternalConstant(
       ExternalReference::copy_typed_array_elements_to_typed_array());
-  CallCFunction(f, MachineType::AnyTagged(),
+  CallCFunction(f, std::nullopt,
                 std::make_pair(MachineType::AnyTagged(), source),
                 std::make_pair(MachineType::AnyTagged(), dest),
                 std::make_pair(MachineType::UintPtr(), source_length),
@@ -428,7 +428,7 @@ void TypedArrayBuiltinsAssembler::CallCCopyTypedArrayElementsSlice(
     TNode<UintPtrT> end) {
   TNode<ExternalReference> f =
       ExternalConstant(ExternalReference::copy_typed_array_elements_slice());
-  CallCFunction(f, MachineType::AnyTagged(),
+  CallCFunction(f, std::nullopt,
                 std::make_pair(MachineType::AnyTagged(), source),
                 std::make_pair(MachineType::AnyTagged(), dest),
                 std::make_pair(MachineType::UintPtr(), start),

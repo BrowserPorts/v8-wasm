@@ -243,6 +243,9 @@ V8_NOINLINE Tagged<Code> BuildWithMacroAssembler(
 #if defined(V8_OS_WIN64)
   isolate->SetBuiltinUnwindData(builtin, masm.GetUnwindInfo());
 #endif  // V8_OS_WIN64
+#if V8_TARGET_ARCH_WASM
+  isolate->SetBuiltinWasmRelocations(builtin, masm.wasm_relocations());
+#endif
   return *code;
 }
 
@@ -265,6 +268,9 @@ Tagged<Code> BuildAdaptor(Isolate* isolate, Builtin builtin,
           .set_builtin(builtin)
           .set_parameter_count(formal_parameter_count)
           .Build();
+#if V8_TARGET_ARCH_WASM
+  isolate->SetBuiltinWasmRelocations(builtin, masm.wasm_relocations());
+#endif
   return *code;
 }
 

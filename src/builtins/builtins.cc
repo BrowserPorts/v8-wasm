@@ -25,6 +25,10 @@
 #include "src/snapshot/embedded/embedded-data-inl.h"
 #include "src/utils/ostreams.h"
 
+#if V8_TARGET_ARCH_WASM
+extern "C" const uint32_t v8_Default_embedded_builtin_entries_[];
+#endif
+
 namespace v8 {
 namespace internal {
 
@@ -379,6 +383,15 @@ Address Builtins::EmbeddedEntryOf(Builtin builtin) {
   return EmbeddedData::FromBlob().InstructionStartOf(builtin);
 }
 
+#if V8_TARGET_ARCH_WASM
+Address Builtins::CallEntrypointOf(Builtin builtin) {
+  if (!Isolate::CurrentEmbeddedBlobIsBinaryEmbedded()) {
+    return EmbeddedEntryOf(builtin);
+  }
+  return v8_Default_embedded_builtin_entries_[ToInt(builtin)];
+}
+#endif
+
 // static
 bool Builtins::IsBuiltin(const Tagged<Code> code) {
   return Builtins::IsBuiltinId(code->builtin_id());
@@ -404,7 +417,7 @@ bool Builtins::IsIsolateIndependentBuiltin(Tagged<Code> code) {
 
 // static
 void Builtins::InitializeIsolateDataTables(Isolate* isolate) {
-  EmbeddedData embedded_data = EmbeddedData::FromBlob(isolate);
+  [[maybe_unused]] EmbeddedData embedded_data = EmbeddedData::FromBlob(isolate);
   IsolateData* isolate_data = isolate->isolate_data();
 
   // The entry table.
@@ -415,8 +428,13 @@ void Builtins::InitializeIsolateDataTables(Isolate* isolate) {
 #if V8_ENABLE_GEARBOX
     builtin_id = isolate->builtins()->code(i)->builtin_id();
 #endif  // V8_ENABLE_GEARBOX
+#if V8_TARGET_ARCH_WASM
+    isolate_data->builtin_entry_table()[ToInt(i)] =
+        CallEntrypointOf(builtin_id);
+#else
     isolate_data->builtin_entry_table()[ToInt(i)] =
         embedded_data.InstructionStartOf(builtin_id);
+#endif
   }
 
   // T0 tables.

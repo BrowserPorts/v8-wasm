@@ -43,8 +43,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
         ExternalConstant(
             ExternalReference::
                 mutable_big_int_absolute_add_and_canonicalize_function());
-    CallCFunction(mutable_big_int_absolute_add_and_canonicalize,
-                  MachineType::AnyTagged(),
+    CallCFunction(mutable_big_int_absolute_add_and_canonicalize, std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -56,8 +55,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
         ExternalConstant(
             ExternalReference::
                 mutable_big_int_absolute_sub_and_canonicalize_function());
-    CallCFunction(mutable_big_int_absolute_sub_and_canonicalize,
-                  MachineType::AnyTagged(),
+    CallCFunction(mutable_big_int_absolute_sub_and_canonicalize, std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -118,7 +116,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
             ExternalReference::
                 mutable_big_int_bitwise_and_pp_and_canonicalize_function());
     CallCFunction(mutable_big_int_bitwise_and_pos_pos_and_canonicalize,
-                  MachineType::AnyTagged(),
+                  std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -131,7 +129,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
             ExternalReference::
                 mutable_big_int_bitwise_and_nn_and_canonicalize_function());
     CallCFunction(mutable_big_int_bitwise_and_neg_neg_and_canonicalize,
-                  MachineType::AnyTagged(),
+                  std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -144,7 +142,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
             ExternalReference::
                 mutable_big_int_bitwise_and_pn_and_canonicalize_function());
     CallCFunction(mutable_big_int_bitwise_and_pos_neg_and_canonicalize,
-                  MachineType::AnyTagged(),
+                  std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -157,7 +155,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
             ExternalReference::
                 mutable_big_int_bitwise_or_pp_and_canonicalize_function());
     CallCFunction(mutable_big_int_bitwise_or_pos_pos_and_canonicalize,
-                  MachineType::AnyTagged(),
+                  std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -170,7 +168,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
             ExternalReference::
                 mutable_big_int_bitwise_or_nn_and_canonicalize_function());
     CallCFunction(mutable_big_int_bitwise_or_neg_neg_and_canonicalize,
-                  MachineType::AnyTagged(),
+                  std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -183,7 +181,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
             ExternalReference::
                 mutable_big_int_bitwise_or_pn_and_canonicalize_function());
     CallCFunction(mutable_big_int_bitwise_or_pos_neg_and_canonicalize,
-                  MachineType::AnyTagged(),
+                  std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -196,7 +194,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
             ExternalReference::
                 mutable_big_int_bitwise_xor_pp_and_canonicalize_function());
     CallCFunction(mutable_big_int_bitwise_xor_pos_pos_and_canonicalize,
-                  MachineType::AnyTagged(),
+                  std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -209,7 +207,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
             ExternalReference::
                 mutable_big_int_bitwise_xor_nn_and_canonicalize_function());
     CallCFunction(mutable_big_int_bitwise_xor_neg_neg_and_canonicalize,
-                  MachineType::AnyTagged(),
+                  std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -222,7 +220,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
             ExternalReference::
                 mutable_big_int_bitwise_xor_pn_and_canonicalize_function());
     CallCFunction(mutable_big_int_bitwise_xor_pos_neg_and_canonicalize,
-                  MachineType::AnyTagged(),
+                  std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::AnyTagged(), y));
@@ -234,8 +232,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
         ExternalConstant(
             ExternalReference::
                 mutable_big_int_left_shift_and_canonicalize_function());
-    CallCFunction(mutable_big_int_left_shift_and_canonicalize,
-                  MachineType::AnyTagged(),
+    CallCFunction(mutable_big_int_left_shift_and_canonicalize, std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::IntPtr(), shift));
@@ -261,8 +258,7 @@ class BigIntBuiltinsAssembler : public CodeStubAssembler {
         ExternalConstant(
             ExternalReference::
                 mutable_big_int_right_shift_and_canonicalize_function());
-    CallCFunction(mutable_big_int_right_shift_and_canonicalize,
-                  MachineType::AnyTagged(),
+    CallCFunction(mutable_big_int_right_shift_and_canonicalize, std::nullopt,
                   std::make_pair(MachineType::AnyTagged(), result),
                   std::make_pair(MachineType::AnyTagged(), x),
                   std::make_pair(MachineType::IntPtr(), shift),

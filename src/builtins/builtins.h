@@ -370,6 +370,9 @@ class Builtins {
   // Return the builtin entry inside the embedded data. Only used for Wasm where
   // we want to use them in isolate-independent context.
   V8_EXPORT_PRIVATE static Address EmbeddedEntryOf(Builtin builtin);
+#if V8_TARGET_ARCH_WASM
+  V8_EXPORT_PRIVATE static Address CallEntrypointOf(Builtin builtin);
+#endif
 
   V8_EXPORT_PRIVATE static Kind KindOf(Builtin builtin);
   static const char* KindNameOf(Builtin builtin);
