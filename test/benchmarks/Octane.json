@@ -1,0 +1,20 @@
+{
+  "owners": ["inbox@ryanwilson.space"],
+  "name": "Octane",
+  "path": ["data", "octane"],
+  "main": "run.js",
+  "run_count": 3,
+  "timeout": 600,
+  "timeout_wasm": 3600,
+  "units": "score",
+  "tests": [
+    {
+      "dynamic": true,
+      "results_regexp": "^(?P<name>[A-Za-z0-9]+): (?P<value>[\\d\\.]+)$"
+    },
+    {
+      "name": "Score",
+      "results_regexp": "^Score \\(version \\d+\\): (.+)$"
+    }
+  ]
+}

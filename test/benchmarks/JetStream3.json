@@ -1,0 +1,21 @@
+{
+  "owners": ["inbox@ryanwilson.space"],
+  "name": "JetStream3",
+  "path": ["JetStream3"],
+  "main": "cli.js",
+  "run_count": 1,
+  "timeout": 3600,
+  "timeout_wasm": 14400,
+  "tests": [
+    {
+      "units": "score",
+      "dynamic": true,
+      "results_regexp": "^(?P<name>[\\w\\-]+(?: [\\w\\-]+)+)[\\s\\:]+(?P<value>[\\d\\.]+)\\s+pts$"
+    },
+    {
+      "units": "ms",
+      "dynamic": true,
+      "results_regexp": "^(?P<name>[\\w\\-]+(?: [\\w\\-]+)+)[\\s\\:]+(?P<value>[\\d\\.]+)\\s+ms ?$"
+    }
+  ]
+}
