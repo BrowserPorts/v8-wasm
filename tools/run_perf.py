@@ -187,11 +187,7 @@ from testrunner.local import utils
 from testrunner.objects.output import Output, NULL_OUTPUT
 
 
-SUPPORTED_ARCHS = ['arm',
-                   'ia32',
-                   'x64',
-                   'arm64',
-                   'riscv64']
+SUPPORTED_ARCHS = ['arm', 'ia32', 'x64', 'arm64', 'riscv64', 'wasm']
 
 GENERIC_RESULTS_RE = re.compile(r'^RESULT ([^:]+): ([^=]+)= ([^ ]+) ([^ ]*)$')
 RESULT_STDDEV_RE = re.compile(r'^\{([^\}]+)\}$')
@@ -705,7 +701,11 @@ class RunnableConfig(TraceConfig):
     suffix = ['--'] + self.test_flags if self.test_flags else []
     return self.flags + (extra_flags or []) + [self.main] + suffix
 
-  def GetCommand(self, cmd_prefix, shell_dir, extra_flags=None):
+  def GetCommand(self,
+                 cmd_prefix,
+                 shell_dir,
+                 extra_flags=None,
+                 shell_suffix=''):
     # TODO(machenbach): This requires +.exe if run on windows.
     extra_flags = extra_flags or []
     if self.binary != 'd8' and '--prof' in extra_flags:
@@ -719,7 +719,7 @@ class RunnableConfig(TraceConfig):
 
     return command.Command(
         cmd_prefix=cmd_prefix,
-        shell=os.path.join(shell_dir, self.binary),
+        shell=os.path.join(shell_dir, self.binary + shell_suffix),
         args=self.GetCommandFlags(extra_flags=extra_flags),
         timeout=self.timeout or 60,
         handle_sigterm=True)
@@ -872,6 +872,7 @@ def find_build_directory(base_path, arch):
     # We support d8 or node as executables. We don't support testing on
     # Windows.
     return (os.path.isfile(os.path.join(path, 'd8')) or
+            os.path.isfile(os.path.join(path, 'd8.cjs')) or
             os.path.isfile(os.path.join(path, 'node')))
   possible_paths = [
     # Location developer wrapper scripts is using.
@@ -965,6 +966,7 @@ class Platform(object):
     self.extra_flags = args.extra_flags.split()
     self.args = args
     self.warmup_manager = NullWarmupManager()
+    self.shell_suffix = ''
 
   @staticmethod
   def ReadBuildConfig(args):
@@ -976,10 +978,12 @@ class Platform(object):
 
   @staticmethod
   def GetPlatform(args):
-    if Platform.ReadBuildConfig(args).get('is_android', False):
+    build_config = Platform.ReadBuildConfig(args)
+    if build_config.get('is_android', False):
       return AndroidPlatform(args)
-    else:
-      return DesktopPlatform(args)
+    if build_config.get('is_wasm', False):
+      return WasmPlatform(args)
+    return DesktopPlatform(args)
 
   def _Run(self, runnable, count, secondary=False, post_process=True):
     raise NotImplementedError()  # pragma: no cover
@@ -1063,7 +1067,8 @@ class DesktopPlatform(Platform):
 
   def _Run(self, runnable, count, secondary=False, post_process=True):
     shell_dir = self.shell_dir_secondary if secondary else self.shell_dir
-    cmd = runnable.GetCommand(self.command_prefix, shell_dir, self.extra_flags)
+    cmd = runnable.GetCommand(self.command_prefix, shell_dir, self.extra_flags,
+                              self.shell_suffix)
     logging.debug('Running command: %s' % cmd)
     output = Output() if self.is_dry_run else cmd.execute()
 
@@ -1083,6 +1088,15 @@ class DesktopPlatform(Platform):
     if runnable.process_size:
       output.stdout += output.stderr
     return output
+
+
+class WasmPlatform(DesktopPlatform):
+
+  def __init__(self, args):
+    super().__init__(args)
+    self.command_prefix = self.command_prefix + utils.WasmHostCommand(
+        Platform.ReadBuildConfig(args))
+    self.shell_suffix = '.cjs'
 
 
 class AndroidPlatform(Platform):  # pragma: no cover

@@ -1117,6 +1117,37 @@ class PerfTest(unittest.TestCase):
       {'name': 'DeltaBlue', 'results': [10657567.0], 'stddev': ''},
     ])
 
+  def testWasm(self):
+    self._WriteTestInput(V8_JSON)
+    self._MockCommand(['.'], ['Richards: 1.234\nDeltaBlue: 10657567\n'])
+    mock.patch(
+        'run_perf.Platform.ReadBuildConfig', return_value={
+            'is_wasm': True
+        }).start()
+    host_command = mock.patch(
+        'run_perf.utils.WasmHostCommand', return_value=['node']).start()
+    self.assertEqual(0, self._CallMain('--arch', 'wasm'))
+    self._VerifyResults('test', 'score', [
+        {
+            'name': 'Richards',
+            'results': [1.234],
+            'stddev': ''
+        },
+        {
+            'name': 'DeltaBlue',
+            'results': [10657567.0],
+            'stddev': ''
+        },
+    ])
+    command.Command.assert_called_with(
+        cmd_prefix=['node'],
+        shell=os.path.join(
+            os.path.dirname(TOOLS_ROOT), 'out', 'x64.release', 'd7.cjs'),
+        args=['--flag', 'run.js'],
+        timeout=60,
+        handle_sigterm=True)
+    host_command.assert_called_with({'is_wasm': True})
+
   def testTwoRuns_Trybot(self):
     test_input = dict(V8_JSON)
     test_input['run_count'] = 2
