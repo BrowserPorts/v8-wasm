@@ -8274,6 +8274,11 @@ bool StackLimitCheck::WasmHasOverflowed(uintptr_t gap) const {
     sp = GetCurrentStackPosition();
     limit = stack_guard->real_climit();
   }
+#if V8_TARGET_ARCH_WASM
+  if (v8_wasm_get_host_stack_used() > wasm_builtin_abi::kHostStackLimit) {
+    return true;
+  }
+#endif
   return sp - gap < limit;
 }
 

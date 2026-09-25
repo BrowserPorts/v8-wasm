@@ -128,6 +128,14 @@ constexpr std::array kSimd128ParamRegisters = {v8,  v9,  v10, v11,
                                                v12, v13, v14, v15};
 constexpr std::array kSimd128ReturnRegisters = {v8};
 
+#elif V8_TARGET_ARCH_WASM
+constexpr Register kGpParamRegisters[] = {w4, w0, w1, w2, w3, w5};
+constexpr Register kGpReturnRegisters[] = {w0, w1};
+constexpr DoubleRegister kFpParamRegisters[] = {d0, d1, d2, d3, d4, d5};
+constexpr DoubleRegister kFpReturnRegisters[] = {d0, d1};
+constexpr std::array<Simd128Register, 0> kSimd128ParamRegisters{};
+constexpr std::array<Simd128Register, 0> kSimd128ReturnRegisters{};
+
 #else
 // ===========================================================================
 // == unknown ================================================================

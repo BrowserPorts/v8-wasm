@@ -2456,7 +2456,11 @@ class LiftoffCompiler {
         ExternalReferenceTable::NameOfIsolateIndependentAddress(
             ext_ref.address(), IsolateGroup::current()->external_ref_table()));
     __ SpillAllRegisters();
+#if V8_TARGET_ARCH_WASM
+    __ CallC(args, return_kind, ext_ref);
+#else
     __ CallC(args, ext_ref);
+#endif
     if (needs_gp_reg_pair(return_kind)) {
       return LiftoffRegister::ForPair(kReturnRegister0, kReturnRegister1);
     }
@@ -3073,7 +3077,7 @@ class LiftoffCompiler {
                             &LiftoffAssembler::emit_i64_shri);
       case kExprI64Rol:
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64 || V8_TARGET_ARCH_LOONG64 || \
-    V8_TARGET_ARCH_MIPS64
+    V8_TARGET_ARCH_MIPS64 || V8_TARGET_ARCH_WASM
         return EmitI64Shift(&LiftoffAssembler::emit_i64_rol,
                             &LiftoffAssembler::emit_i64_roli);
 #else
@@ -3081,7 +3085,7 @@ class LiftoffCompiler {
 #endif
       case kExprI64Ror:
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64 || V8_TARGET_ARCH_LOONG64 || \
-    V8_TARGET_ARCH_MIPS64
+    V8_TARGET_ARCH_MIPS64 || V8_TARGET_ARCH_WASM
         return EmitI64Shift(&LiftoffAssembler::emit_i64_ror,
                             &LiftoffAssembler::emit_i64_rori);
 #else

@@ -677,6 +677,10 @@ class LiftoffAssembler : public MacroAssembler {
   // Platform-specific part.        //
   ////////////////////////////////////
 
+#if V8_TARGET_ARCH_WASM
+  inline void CodeEntry();
+#endif
+
   // This function emits machine code to prepare the stack frame, before the
   // size of the stack frame is known. It returns an offset in the machine code
   // which can later be patched (via {PatchPrepareStackFrame)} when the size of
@@ -955,7 +959,7 @@ class LiftoffAssembler : public MacroAssembler {
                             int32_t amount);
 
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64 || V8_TARGET_ARCH_LOONG64 || \
-    V8_TARGET_ARCH_MIPS64
+    V8_TARGET_ARCH_MIPS64 || V8_TARGET_ARCH_WASM
   inline void emit_i64_rol(LiftoffRegister dst, LiftoffRegister src,
                            Register amount);
   inline void emit_i64_roli(LiftoffRegister dst, LiftoffRegister src,
@@ -1630,8 +1634,13 @@ class LiftoffAssembler : public MacroAssembler {
 
   // Execute a C call with arguments passed according to the C calling
   // conventions.
+#if V8_TARGET_ARCH_WASM
+  inline void CallC(const std::initializer_list<VarState> args,
+                    ValueKind return_kind, ExternalReference ext_ref);
+#else
   inline void CallC(const std::initializer_list<VarState> args,
                     ExternalReference ext_ref);
+#endif
 
   inline void CallNativeWasmCode(Address addr);
   inline void TailCallNativeWasmCode(Address addr);
