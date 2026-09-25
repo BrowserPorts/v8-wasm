@@ -32,7 +32,7 @@ class Statistics:
 
   @staticmethod
   def Variance(values, average):
-    return map(lambda x: (x - average) ** 2, values)
+    return [(x - average) ** 2 for x in values]
 
   @staticmethod
   def StandardDeviation(values, average):
@@ -143,7 +143,7 @@ class Benchmark:
     return self.runs_.get(run_name)
 
   def appendResult(self, run_name, trace):
-    values = map(float, trace['results'])
+    values = [float(value) for value in trace['results']]
     count = len(values)
     mean = Statistics.Mean(values)
     stddev = float(trace.get('stddev') or
@@ -159,8 +159,7 @@ class BenchmarkSuite:
     self.benchmarks_ = {}
 
   def SortedTestKeys(self):
-    keys = self.benchmarks_.keys()
-    keys.sort()
+    keys = sorted(self.benchmarks_)
     t = "Total"
     if t in keys:
       keys.remove(t)
@@ -438,11 +437,11 @@ def Render(args):
 
   title = args.title or "Benchmark results"
   renderer.StartTOC(title)
-  for suite_name, benchmark_suite_object in sorted(benchmark_suites.iteritems()):
+  for suite_name, benchmark_suite_object in sorted(benchmark_suites.items()):
     renderer.PrintBenchmarkLink(suite_name)
   renderer.FinishTOC()
 
-  for suite_name, benchmark_suite_object in sorted(benchmark_suites.iteritems()):
+  for suite_name, benchmark_suite_object in sorted(benchmark_suites.items()):
     renderer.StartSuite(suite_name, run_names)
     for benchmark_name in benchmark_suite_object.SortedTestKeys():
       benchmark_object = benchmark_suite_object.getBenchmark(benchmark_name)
