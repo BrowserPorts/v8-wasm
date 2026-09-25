@@ -1266,8 +1266,13 @@ void NativeModule::InitializeJumpTableForLazyCompilation(
         type_canonicalizer, module_->num_imported_functions + i);
     code_pointer_table->SetEntrypointWithWriteScope(
         code_pointer_handles_[i],
+#if V8_TARGET_ARCH_WASM
+        lazy_compile_table_->instruction_start() +
+            JumpTableAssembler::LazyCompileSlotIndexToOffset(i),
+#else
         code_space_data.jump_table->instruction_start() +
             JumpTableAssembler::JumpSlotIndexToOffset(i),
+#endif
         signature_hash, write_scope);
   }
 }
@@ -1286,12 +1291,16 @@ void NativeModule::UseLazyStubLocked(uint32_t func_index) {
   uint32_t slot_index = declared_function_index(module(), func_index);
   DCHECK_NULL(code_table_[slot_index]);
 
-  Address jump_table_target =
-      main_jump_table_->instruction_start() +
-      JumpTableAssembler::JumpSlotIndexToOffset(slot_index);
   Address lazy_compile_target =
       lazy_compile_table_->instruction_start() +
       JumpTableAssembler::LazyCompileSlotIndexToOffset(slot_index);
+#if V8_TARGET_ARCH_WASM
+  Address jump_table_target = lazy_compile_target;
+#else
+  Address jump_table_target =
+      main_jump_table_->instruction_start() +
+      JumpTableAssembler::JumpSlotIndexToOffset(slot_index);
+#endif
   uint64_t signature_hash =
       module_->signature_hash(GetTypeCanonicalizer(), func_index);
   PatchJumpTablesLocked(slot_index, lazy_compile_target, jump_table_target,
@@ -1918,12 +1927,17 @@ void NativeModule::AddCodeSpaceLocked(base::AddressRegion region) {
     far_jump_table = CreateEmptyJumpTableInRegionLocked(
         far_jump_table_size, region, JumpTableType::kFarJumpTable);
     CHECK(region.contains(far_jump_table->instruction_start()));
-    EmbeddedData embedded_data = EmbeddedData::FromBlob();
+    [[maybe_unused]] EmbeddedData embedded_data = EmbeddedData::FromBlob();
     static_assert(Builtins::kAllBuiltinsAreIsolateIndependent);
     Address builtin_addresses[BuiltinLookup::BuiltinCount()];
     for (int i = 0; i < BuiltinLookup::BuiltinCount(); ++i) {
+#if V8_TARGET_ARCH_WASM
+      builtin_addresses[i] = Builtins::CallEntrypointOf(
+          BuiltinLookup::BuiltinForJumptableIndex(i));
+#else
       builtin_addresses[i] = embedded_data.InstructionStartOf(
           BuiltinLookup::BuiltinForJumptableIndex(i));
+#endif
     }
     WritableJitAllocation jit_allocation = ThreadIsolation::LookupJitAllocation(
         far_jump_table->instruction_start(), far_jump_table->instructions_size_,

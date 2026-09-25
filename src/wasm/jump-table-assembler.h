@@ -242,6 +242,11 @@ class V8_EXPORT_PRIVATE JumpTableAssembler {
   static constexpr int kJumpTableSlotSize = 1 * kInstrSize;
   static constexpr int kFarJumpTableSlotSize = 6 * kInstrSize;
   static constexpr int kLazyCompileTableSlotSize = 3 * kInstrSize;
+#elif V8_TARGET_ARCH_WASM
+  static constexpr int kJumpTableSlotSize = kSystemPointerSize;
+  static constexpr int kJumpTableLineSize = kJumpTableSlotSize;
+  static constexpr int kFarJumpTableSlotSize = kSystemPointerSize;
+  static constexpr int kLazyCompileTableSlotSize = 96;
 #else
 #error Unknown architecture.
 #endif
@@ -273,6 +278,11 @@ class V8_EXPORT_PRIVATE JumpTableAssembler {
 
   template <typename V>
   void emit(V value, RelaxedStoreTag);
+
+#if V8_TARGET_ARCH_WASM
+  void EmitPaddedI32(int32_t value);
+  void EmitPaddedPointer(Address value);
+#endif
 };
 
 }  // namespace wasm

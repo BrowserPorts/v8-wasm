@@ -76,7 +76,11 @@ std::shared_ptr<WasmWrapperHandle> WasmImportWrapperCache::Get(
     // Check if we should use a builtin.
     std::optional<Builtin> builtin = BuiltinForWrapper(cache_key);
     if (builtin) {
+#if V8_TARGET_ARCH_WASM
+      Address call_target = Builtins::CallEntrypointOf(*builtin);
+#else
       Address call_target = Builtins::EmbeddedEntryOf(*builtin);
+#endif
       static_assert(Builtins::kAllBuiltinsAreIsolateIndependent);
       std::shared_ptr<WasmWrapperHandle> wrapper_handle =
           std::make_shared<WasmWrapperHandle>(call_target,

@@ -6,6 +6,10 @@
 
 #include "src/base/sanitizer/ubsan.h"
 #include "src/codegen/macro-assembler-inl.h"
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/builtin-abi-wasm.h"
+#include "src/wasm/leb-helper.h"
+#endif
 
 namespace v8 {
 namespace internal {
@@ -864,6 +868,75 @@ void JumpTableAssembler::SkipUntil(int offset) {
   // On this platform the jump table is not zapped with valid instructions, so
   // skipping over bytes is not allowed.
   DCHECK_EQ(offset, pc_offset());
+}
+
+#elif V8_TARGET_ARCH_WASM
+void JumpTableAssembler::EmitPaddedI32(int32_t value) {
+  uint8_t bytes[kPaddedVarInt32Size];
+  Assembler::WritePaddedI32(bytes, value);
+  for (uint8_t byte : bytes) emit<uint8_t>(byte);
+}
+
+void JumpTableAssembler::EmitPaddedPointer(Address value) {
+  uint8_t bytes[kWasmPointerOps.padded_constant_size];
+  Assembler::WritePaddedPointer(bytes, value);
+  for (uint8_t byte : bytes) emit<uint8_t>(byte);
+}
+
+void JumpTableAssembler::EmitLazyCompileJumpSlot(uint32_t func_index,
+                                                 Address lazy_compile_target) {
+  constexpr uint32_t kUniformParameterCount = 2 * kNumRegs;
+  static_assert(kUniformParameterCount < 0x80);
+  const int start = pc_offset();
+
+  emit<uint8_t>(0);
+  for (uint32_t index = 0; index < kUniformParameterCount; ++index) {
+    if (index ==
+        static_cast<uint32_t>(kWasmCompileLazyFuncIndexRegister.code())) {
+      emit<uint8_t>(static_cast<uint8_t>(WasmByte::kI32Const));
+      EmitPaddedI32(static_cast<int32_t>(func_index));
+    } else {
+      emit<uint8_t>(static_cast<uint8_t>(WasmByte::kLocalGet));
+      emit<uint8_t>(static_cast<uint8_t>(index));
+    }
+  }
+  emit<uint8_t>(static_cast<uint8_t>(kWasmPointerOps.constant));
+  EmitPaddedPointer(lazy_compile_target);
+  emit<uint8_t>(static_cast<uint8_t>(kWasmPointerOps.load));
+  emit<uint8_t>(static_cast<uint8_t>(kWasmPointerOps.align_log2));
+  emit<uint8_t>(0);
+  if constexpr (kWasmPointerOps.type == WasmValType::kI64) {
+    emit<uint8_t>(static_cast<uint8_t>(WasmByte::kI32WrapI64));
+  }
+  emit<uint8_t>(static_cast<uint8_t>(WasmByte::kReturnCallIndirect));
+  EmitPaddedI32(static_cast<int32_t>(wasm_builtin_abi::kBuiltinTypeIndex));
+  EmitPaddedI32(static_cast<int32_t>(wasm_builtin_abi::kFunctionTableIndex));
+  DCHECK_LT(pc_offset() - start, kLazyCompileTableSlotSize);
+  while (pc_offset() - start < kLazyCompileTableSlotSize - 1) {
+    emit<uint8_t>(static_cast<uint8_t>(WasmByte::kNop));
+  }
+  emit<uint8_t>(static_cast<uint8_t>(WasmByte::kEnd));
+  DCHECK_EQ(kLazyCompileTableSlotSize, pc_offset() - start);
+}
+
+bool JumpTableAssembler::EmitJumpSlot(Address target) {
+  emit<Address>(target, kRelaxedStore);
+  return true;
+}
+
+void JumpTableAssembler::EmitFarJumpSlot(Address target) {
+  static_assert(kJumpTableSlotSize == kFarJumpTableSlotSize);
+  EmitJumpSlot(target);
+}
+
+void JumpTableAssembler::PatchFarJumpSlot(WritableJitAllocation& jit_allocation,
+                                          Address slot, Address target) {
+  UNREACHABLE();
+}
+
+void JumpTableAssembler::SkipUntil(int offset) {
+  DCHECK_GE(offset, pc_offset());
+  pc_ += offset - pc_offset();
 }
 
 #else
