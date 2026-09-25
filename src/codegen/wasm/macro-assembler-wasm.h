@@ -10,6 +10,7 @@
 #endif
 
 #include "src/codegen/assembler.h"
+#include "src/codegen/bailout-reason.h"
 #include "src/codegen/macro-assembler-base.h"
 #include "src/codegen/wasm/assembler-wasm.h"
 #include "src/common/globals.h"
@@ -49,7 +50,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void MaybeEmitOutOfLineConstantPool() {}
   void InitializeRootRegister() { UNREACHABLE(); }
   void BindExceptionHandler(Label* label) { bind(label); }
-  void ExceptionHandler() {}
+  void ExceptionHandler();
   void CallForDeoptimization(Builtin target, int deopt_id, Label* exit,
                              DeoptimizeKind kind, Label* ret,
                              Label* jump_deoptimization_entry_label) {
@@ -58,6 +59,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void Trap();
   void DebugBreak();
   void Jump(const ExternalReference& reference);
+
+  void LoadAddress(Register destination, ExternalReference source);
+  void Abort(AbortReason reason);
 
   void LoadRoot(Register destination, RootIndex index) final;
   void LoadRootRelative(Register destination, int32_t offset) final;
@@ -72,6 +76,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
                                         Register interpreter_data);
   void SmiTag(Register value);
   void SmiUntag(Register value);
+  void SmiToInt32(Register value);
   void SmiUntagField(Register destination, Register object, int offset);
   void CheckSmi(Register value);
   void Push(Tagged<Smi> smi);
@@ -81,6 +86,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PopResultToRegister(Register reg, uint32_t bank = kI32Bank);
   void PopResultToDoubleRegister(DoubleRegister reg);
   void PushUniformBuiltinArgs();
+  void PushSimd128RegisterLocal(DoubleRegister reg);
+  void PopResultToSimd128Register(DoubleRegister reg);
+  bool uses_simd128_registers() const { return uses_simd128_registers_; }
 
   void Move(Register dst, Register src, uint32_t bank = kI32Bank);
   void Move(Register dst, int32_t value);
@@ -139,7 +147,24 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void CallCFunction(uint32_t type_index);
   void TailCall(Register target);
   void TailCallBuiltin(Builtin builtin);
+  void CallUniformIndirect(int return_address);
+  void TailCallUniformIndirect();
 
+  void EmitWasmCodePrologue();
+  int ReserveStackFrame();
+  void PatchStackFrame(int flag_position, int frame_size, bool needs_check);
+  Label* stack_frame_check_label() { return &stack_frame_check_; }
+  Label* stack_frame_done_label() { return &stack_frame_done_; }
+  void BeginWasmCodeDispatch();
+  void EndWasmCodeDispatch();
+  void ReenterWasmCodeDispatch();
+  void FinishWasmCodeBody();
+  void RecordCallSiteHandler();
+  void PushCallSiteHandler();
+  bool has_call_site_handlers() const { return has_call_site_handlers_; }
+
+  void CheckPageFlag(Register object, int mask, Condition cc,
+                     Label* condition_met);
   void EmitRecordWriteField(Register object, int offset, Register value);
   void EmitRecordWriteSlot(Register object, Register slot, Register value,
                            Builtin barrier);
@@ -165,12 +190,27 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   static constexpr uint32_t LocalFor(DoubleRegister reg) {
     return kRegisterLocalBase + kF64Bank + static_cast<uint32_t>(reg.code());
   }
+  static constexpr uint32_t kCallSiteHandlerLocal = kHostStackLocal + 1;
+  static constexpr uint32_t kSimd128LocalBase = kCallSiteHandlerLocal + 1;
+  static constexpr uint32_t Simd128LocalFor(DoubleRegister reg) {
+    return kSimd128LocalBase + static_cast<uint32_t>(reg.code());
+  }
 
   void PatchInHeapNumberRequest(Address pc, Handle<HeapNumber> object) final;
 
+  void CopyUniformParametersToRegisters();
   uint32_t PushAddress(Register base, int32_t offset);
   void PushPageFlags(Register object, int mask);
   void PushCommonFrame();
+
+  Label stack_frame_check_;
+  Label stack_frame_done_;
+  int stack_frame_size_position_ = -1;
+  int call_site_handler_position_ = -1;
+  bool has_call_site_handlers_ = false;
+  int simd128_local_count_position_ = -1;
+  bool uses_simd128_registers_ = false;
+  uint32_t wasm_code_reentry_depth_ = 0;
 
   DISALLOW_IMPLICIT_CONSTRUCTORS(MacroAssembler);
 };

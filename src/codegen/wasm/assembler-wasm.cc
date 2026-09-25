@@ -18,6 +18,10 @@
 #include "src/utils/memcopy.h"
 #include "src/wasm/leb-helper.h"
 
+#if V8_ENABLE_WEBASSEMBLY
+#include "src/wasm/wasm-limits.h"
+#endif
+
 namespace v8 {
 namespace internal {
 
@@ -33,11 +37,104 @@ bool RelocInfo::IsCodedSpecially() { return false; }
 
 bool RelocInfo::IsInConstantPool() { return false; }
 
-uint32_t RelocInfo::wasm_call_tag() const { UNREACHABLE(); }
+uint32_t RelocInfo::wasm_call_tag() const {
+  DCHECK(rmode_ == WASM_CALL || rmode_ == WASM_STUB_CALL);
+  return static_cast<uint32_t>(Assembler::ReadPaddedPointer(pc_));
+}
 
 Assembler::Assembler(const AssemblerOptions& options,
                      std::unique_ptr<AssemblerBuffer> buffer)
-    : AssemblerBase(options, std::move(buffer)) {}
+    : AssemblerBase(options, std::move(buffer)) {
+  reloc_info_writer.Reposition(buffer_start_ + buffer_->size(), pc_);
+}
+
+Address Assembler::target_address_at(Address pc, Address constant_pool) {
+  return ReadPaddedPointer(pc);
+}
+
+void Assembler::set_target_address_at(Address pc, Address constant_pool,
+                                      Address target,
+                                      WritableJitAllocation* jit_allocation,
+                                      ICacheFlushMode icache_flush_mode) {
+  WritePaddedPointer(jit_allocation, pc, target);
+}
+
+uint32_t Assembler::uint32_constant_at(Address pc, Address constant_pool) {
+  return static_cast<uint32_t>(ReadPaddedI32(pc));
+}
+
+void Assembler::set_uint32_constant_at(Address pc, Address constant_pool,
+                                       uint32_t new_constant,
+                                       WritableJitAllocation* jit_allocation,
+                                       ICacheFlushMode icache_flush_mode) {
+  WritePaddedI32(jit_allocation, pc, static_cast<int32_t>(new_constant));
+}
+
+int32_t Assembler::ReadPaddedI32(Address position) {
+  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(position);
+  uint32_t result = 0;
+  for (size_t i = 0; i < wasm::kPaddedVarInt32Size; ++i) {
+    DCHECK_EQ(i + 1 < wasm::kPaddedVarInt32Size, (bytes[i] & 0x80) != 0);
+    result |= static_cast<uint32_t>(bytes[i] & 0x7f) << (7 * i);
+  }
+  return static_cast<int32_t>(result);
+}
+
+void Assembler::WritePaddedI32(uint8_t* position, int32_t value) {
+  for (size_t i = 0; i < wasm::kPaddedVarInt32Size - 1; ++i) {
+    position[i] = static_cast<uint8_t>(((value >> (7 * i)) & 0x7f) | 0x80);
+  }
+  position[wasm::kPaddedVarInt32Size - 1] = static_cast<uint8_t>(
+      (value >> (7 * (wasm::kPaddedVarInt32Size - 1))) & 0x7f);
+}
+
+void Assembler::WritePaddedI32(WritableJitAllocation* jit_allocation,
+                               Address position, int32_t value) {
+  uint8_t bytes[wasm::kPaddedVarInt32Size];
+  WritePaddedI32(bytes, value);
+  for (size_t i = 0; i < wasm::kPaddedVarInt32Size; ++i) {
+    if (jit_allocation) {
+      jit_allocation->WriteUnalignedValue(position + i, bytes[i]);
+    } else {
+      base::WriteUnalignedValue(position + i, bytes[i]);
+    }
+  }
+}
+
+Address Assembler::ReadPaddedPointer(Address position) {
+  constexpr size_t kSize = kWasmPointerOps.padded_constant_size;
+  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(position);
+  uint64_t result = 0;
+  for (size_t i = 0; i < kSize; ++i) {
+    DCHECK_EQ(i + 1 < kSize, (bytes[i] & 0x80) != 0);
+    result |= static_cast<uint64_t>(bytes[i] & 0x7f) << (7 * i);
+  }
+  return static_cast<Address>(result);
+}
+
+void Assembler::WritePaddedPointer(uint8_t* position, Address value) {
+  constexpr size_t kSize = kWasmPointerOps.padded_constant_size;
+  const int64_t signed_value = static_cast<intptr_t>(value);
+  for (size_t i = 0; i < kSize - 1; ++i) {
+    position[i] =
+        static_cast<uint8_t>(((signed_value >> (7 * i)) & 0x7f) | 0x80);
+  }
+  position[kSize - 1] =
+      static_cast<uint8_t>((signed_value >> (7 * (kSize - 1))) & 0x7f);
+}
+
+void Assembler::WritePaddedPointer(WritableJitAllocation* jit_allocation,
+                                   Address position, Address value) {
+  uint8_t bytes[kWasmPointerOps.padded_constant_size];
+  WritePaddedPointer(bytes, value);
+  for (size_t i = 0; i < kWasmPointerOps.padded_constant_size; ++i) {
+    if (jit_allocation) {
+      jit_allocation->WriteUnalignedValue(position + i, bytes[i]);
+    } else {
+      base::WriteUnalignedValue(position + i, bytes[i]);
+    }
+  }
+}
 
 void Assembler::GetCode(Isolate* isolate, CodeDesc* desc) {
   GetCode(isolate->main_thread_local_isolate(), desc);
@@ -64,10 +161,13 @@ void Assembler::GetCode(LocalIsolate* isolate, CodeDesc* desc,
       (safepoint_table_builder == kNoSafepointTable)
           ? handler_table_offset2
           : safepoint_table_builder->safepoint_table_offset();
+  DCHECK_LE(pc_, reloc_info_writer.pos());
+  const int reloc_info_offset =
+      static_cast<int>(reloc_info_writer.pos() - buffer_->start());
   CodeDesc::Initialize(desc, this, safepoint_table_offset,
                        handler_table_offset2, constant_pool_offset,
                        code_comments_offset, jump_table_info_offset,
-                       buffer_->size());
+                       reloc_info_offset);
 }
 
 void Assembler::Align(int m) {
@@ -89,6 +189,144 @@ void Assembler::BeginFunctionBody() {
   control_depth_ = 1;
 }
 
+void Assembler::bind(Label* label) {
+  if (!label_dispatch_active_) {
+    label->bind_to(pc_offset());
+    return;
+  }
+  uint32_t segment;
+  if (pc_offset() == dispatch_segment_positions_.back()) {
+    segment = current_dispatch_segment();
+  } else {
+    segment = static_cast<uint32_t>(dispatch_segment_positions_.size());
+    const DispatchChunk chunk = dispatch_chunks_.back();
+    DCHECK_EQ(control_depth_, chunk.loop_depth + chunk.capacity -
+                                  (segment - 1 - chunk.first_segment));
+    if (segment < chunk.first_segment + chunk.capacity) {
+      End();
+    } else {
+      I32Const(static_cast<int32_t>(segment));
+      LocalSet(dispatch_state_local_);
+      End();
+      OpenDispatchChunk(segment);
+    }
+    dispatch_segment_positions_.push_back(pc_offset());
+  }
+  ResolveDispatchLinks(label, segment);
+  label->bind_to(pc_offset());
+}
+
+void Assembler::jmp(Label* label) {
+  CHECK(label_dispatch_active_);
+  const uint32_t loop_depth = EmitDispatchTarget(label);
+  Br(control_depth_ - loop_depth);
+}
+
+void Assembler::BranchIf(Label* label) {
+  CHECK(label_dispatch_active_);
+  const uint32_t loop_depth = EmitDispatchTarget(label);
+  BrIf(control_depth_ - loop_depth);
+}
+
+void Assembler::BeginLabelDispatch(uint32_t state_local) {
+  DCHECK(!label_dispatch_active_);
+  label_dispatch_active_ = true;
+  dispatch_state_local_ = state_local;
+  dispatch_chunks_.clear();
+  dispatch_segment_positions_.clear();
+  OpenDispatchChunk(0);
+  dispatch_segment_positions_.push_back(pc_offset());
+}
+
+void Assembler::EndLabelDispatch() {
+  DCHECK(label_dispatch_active_);
+  const DispatchChunk chunk = dispatch_chunks_.back();
+  const uint32_t end_segment = chunk.first_segment + chunk.capacity;
+  for (uint32_t segment = current_dispatch_segment() + 1; segment < end_segment;
+       ++segment) {
+    End();
+  }
+  End();
+  for (size_t i = 0; i < dispatch_chunks_.size(); ++i) End();
+  label_dispatch_active_ = false;
+}
+
+uint32_t Assembler::current_dispatch_segment() const {
+  DCHECK(label_dispatch_active_);
+  return static_cast<uint32_t>(dispatch_segment_positions_.size() - 1);
+}
+
+void Assembler::OpenDispatchChunk(uint32_t first_segment) {
+#if V8_ENABLE_WEBASSEMBLY
+  static_assert(
+      (kFirstDispatchChunkCapacity << kMaxDispatchChunkCapacityShift) <=
+      wasm::kV8MaxWasmFunctionBrTableSize);
+#endif
+  const uint32_t shift =
+      std::min<uint32_t>(static_cast<uint32_t>(dispatch_chunks_.size()),
+                         kMaxDispatchChunkCapacityShift);
+  const uint32_t capacity = kFirstDispatchChunkCapacity << shift;
+  Loop();
+  const uint32_t loop_depth = control_depth_;
+  Block();
+  for (uint32_t i = 0; i < capacity; ++i) Block();
+  LocalGet(dispatch_state_local_);
+  if (first_segment != 0) {
+    I32Const(static_cast<int32_t>(first_segment));
+    emit_op(WasmByte::kI32Sub);
+  }
+  std::vector<uint32_t> depths(capacity);
+  for (uint32_t i = 0; i < capacity; ++i) depths[i] = i;
+  BrTable(base::VectorOf(depths), capacity);
+  End();
+  dispatch_chunks_.push_back({first_segment, capacity, loop_depth});
+}
+
+uint32_t Assembler::EmitDispatchTarget(Label* label) {
+  uint32_t loop_depth;
+  if (label->is_bound()) {
+    const uint32_t segment = DispatchSegmentAt(label->pos());
+    I32Const(static_cast<int32_t>(segment));
+    loop_depth = DispatchLoopDepthFor(segment);
+  } else {
+    const int previous = label->is_linked() ? label->pos() : 0;
+    const int position = I32ConstPadded(previous);
+    label->link_to(position);
+    loop_depth = dispatch_chunks_.back().loop_depth;
+  }
+  LocalSet(dispatch_state_local_);
+  return loop_depth;
+}
+
+void Assembler::ResolveDispatchLinks(Label* label, uint32_t segment) {
+  if (!label->is_linked()) return;
+  int position = label->pos();
+  while (true) {
+    const int32_t previous = PaddedI32At(position);
+    PatchI32ConstPadded(position, static_cast<int32_t>(segment));
+    if (previous == 0) break;
+    position = previous;
+  }
+}
+
+uint32_t Assembler::DispatchSegmentAt(int position) const {
+  auto it = std::lower_bound(dispatch_segment_positions_.begin(),
+                             dispatch_segment_positions_.end(), position);
+  DCHECK(it != dispatch_segment_positions_.end());
+  DCHECK_EQ(position, *it);
+  return static_cast<uint32_t>(it - dispatch_segment_positions_.begin());
+}
+
+uint32_t Assembler::DispatchLoopDepthFor(uint32_t segment) const {
+  auto it =
+      std::upper_bound(dispatch_chunks_.begin(), dispatch_chunks_.end(),
+                       segment, [](uint32_t value, const DispatchChunk& chunk) {
+                         return value < chunk.first_segment;
+                       });
+  DCHECK(it != dispatch_chunks_.begin());
+  return (it - 1)->loop_depth;
+}
+
 void Assembler::nop() {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kNop);
@@ -106,7 +344,9 @@ void Assembler::dd(uint32_t data) {
 }
 
 void Assembler::RecordRelocInfo(RelocInfo::Mode rmode, intptr_t data) {
-  UNREACHABLE();
+  if (!ShouldRecordRelocInfo(rmode)) return;
+  RelocInfo rinfo(reinterpret_cast<Address>(pc_), rmode, data);
+  reloc_info_writer.Write(&rinfo);
 }
 
 void Assembler::emit_op(WasmByte opcode) {
@@ -118,6 +358,65 @@ void Assembler::emit_op(WasmNumericOpcode opcode) {
   EnsureSpace ensure_space(this);
   emit_u8(0xfc);
   emit_u32v(static_cast<uint8_t>(opcode));
+}
+
+void Assembler::MemoryCopy() {
+  emit_op(WasmNumericOpcode::kMemoryCopy);
+  EnsureSpace ensure_space(this);
+  emit_u8(0);
+  emit_u8(0);
+}
+
+void Assembler::MemoryFill() {
+  emit_op(WasmNumericOpcode::kMemoryFill);
+  EnsureSpace ensure_space(this);
+  emit_u8(0);
+}
+
+void Assembler::AtomicFence() {
+  EnsureSpace ensure_space(this);
+  emit_u8(0xfe);
+  emit_u8(0x03);
+  emit_u8(0);
+}
+
+void Assembler::SimdOp(uint32_t opcode) {
+  EnsureSpace ensure_space(this);
+  emit_u8(0xfd);
+  emit_u32v(opcode);
+}
+
+void Assembler::SimdLaneOp(uint32_t opcode, uint8_t lane) {
+  SimdOp(opcode);
+  EnsureSpace ensure_space(this);
+  emit_u8(lane);
+}
+
+void Assembler::SimdMemOp(uint32_t opcode, uint32_t align_log2,
+                          uint32_t offset) {
+  SimdOp(opcode);
+  EnsureSpace ensure_space(this);
+  emit_u32v(align_log2);
+  emit_u32v(offset);
+}
+
+void Assembler::SimdMemLaneOp(uint32_t opcode, uint32_t align_log2,
+                              uint32_t offset, uint8_t lane) {
+  SimdMemOp(opcode, align_log2, offset);
+  EnsureSpace ensure_space(this);
+  emit_u8(lane);
+}
+
+void Assembler::SimdShuffle(const uint8_t lanes[kSimd128Size]) {
+  SimdOp(0x0d);
+  EnsureSpace ensure_space(this);
+  for (int i = 0; i < kSimd128Size; ++i) emit_u8(lanes[i]);
+}
+
+void Assembler::V128Const(const uint8_t bytes[kSimd128Size]) {
+  SimdOp(0x0c);
+  EnsureSpace ensure_space(this);
+  for (int i = 0; i < kSimd128Size; ++i) emit_u8(bytes[i]);
 }
 
 void Assembler::emit_u32v(uint32_t value) {
@@ -203,6 +502,81 @@ int Assembler::I32ConstCodeAddress(int target_offset) {
   emit_relocatable_u32v(WasmRelocation::Kind::kCodeAddress,
                         static_cast<uint32_t>(target_offset));
   return position;
+}
+
+int Assembler::I32ConstPadded(int32_t value) {
+  EnsureSpace ensure_space(this);
+  emit(WasmByte::kI32Const);
+  const int position = pc_offset();
+  WritePaddedI32(pc_, value);
+  pc_ += wasm::kPaddedVarInt32Size;
+  return position;
+}
+
+void Assembler::PatchI32ConstPadded(int position, int32_t value) {
+  DCHECK_LE(0, position);
+  DCHECK_LE(position + static_cast<int>(wasm::kPaddedVarInt32Size),
+            pc_offset());
+  WritePaddedI32(buffer_start_ + position, value);
+}
+
+int32_t Assembler::PaddedI32At(int position) const {
+  DCHECK_LE(0, position);
+  DCHECK_LE(position + static_cast<int>(wasm::kPaddedVarInt32Size),
+            pc_offset());
+  return ReadPaddedI32(reinterpret_cast<Address>(buffer_start_ + position));
+}
+
+void Assembler::PointerConst(Address value) {
+  if constexpr (kWasmPointerOps.type == WasmValType::kI64) {
+    I64Const(static_cast<int64_t>(value));
+  } else {
+    I32Const(static_cast<int32_t>(value));
+  }
+}
+
+int Assembler::PointerConstPadded(Address value) {
+  EnsureSpace ensure_space(this);
+  emit(kWasmPointerOps.constant);
+  const int position = pc_offset();
+  WritePaddedPointer(pc_, value);
+  pc_ += kWasmPointerOps.padded_constant_size;
+  return position;
+}
+
+void Assembler::PatchPointerConstPadded(int position, Address value) {
+  DCHECK_LE(0, position);
+  DCHECK_LE(position + static_cast<int>(kWasmPointerOps.padded_constant_size),
+            pc_offset());
+  WritePaddedPointer(buffer_start_ + position, value);
+}
+
+void Assembler::PointerConstRelocated(Address value, RelocInfo::Mode rmode) {
+  EnsureSpace ensure_space(this);
+  emit(kWasmPointerOps.constant);
+  RecordRelocInfo(rmode);
+  WritePaddedPointer(pc_, value);
+  pc_ += kWasmPointerOps.padded_constant_size;
+}
+
+void Assembler::PointerLoad(uint32_t offset) {
+  MemOp(kWasmPointerOps.load, kWasmPointerOps.align_log2, offset);
+}
+
+void Assembler::PointerStore(uint32_t offset) {
+  MemOp(kWasmPointerOps.store, kWasmPointerOps.align_log2, offset);
+}
+
+void Assembler::PointerToI32() {
+  if constexpr (kWasmPointerOps.type == WasmValType::kI64) {
+    emit_op(WasmByte::kI32WrapI64);
+  }
+}
+
+void Assembler::PointerFromI32() {
+  if constexpr (kWasmPointerOps.type == WasmValType::kI64) {
+    emit_op(WasmByte::kI64ExtendI32U);
+  }
 }
 
 void Assembler::PatchCodeAddress(int position, int target_offset) {
@@ -366,11 +740,21 @@ void Assembler::GrowBuffer() {
   DCHECK_EQ(new_size, new_buffer->size());
   uint8_t* new_start = new_buffer->start();
 
+  const int old_size = buffer_->size();
   const int code_size = pc_offset();
+  const intptr_t pc_delta = new_start - buffer_start_;
+  const intptr_t reloc_delta =
+      (new_start + new_size) - (buffer_start_ + old_size);
+  const size_t reloc_size =
+      (buffer_start_ + old_size) - reloc_info_writer.pos();
   MemMove(new_start, buffer_start_, code_size);
+  MemMove(reloc_info_writer.pos() + reloc_delta, reloc_info_writer.pos(),
+          reloc_size);
   buffer_ = std::move(new_buffer);
   buffer_start_ = new_start;
   pc_ = new_start + code_size;
+  reloc_info_writer.Reposition(reloc_info_writer.pos() + reloc_delta,
+                               reloc_info_writer.last_pc() + pc_delta);
 
   DCHECK(!buffer_overflow());
 }

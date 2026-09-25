@@ -14,6 +14,26 @@ constexpr int kRootRegisterBias = 0;
 
 constexpr size_t kMaxPCRelativeCodeRangeInMB = 0;
 
+enum Condition : int {
+  kEqual = 0,
+  kNotEqual = 1,
+  kLessThan = 2,
+  kGreaterThanEqual = 3,
+  kLessThanEqual = 4,
+  kGreaterThan = 5,
+  kUnsignedLessThan = 6,
+  kUnsignedGreaterThanEqual = 7,
+  kUnsignedLessThanEqual = 8,
+  kUnsignedGreaterThan = 9,
+
+  kZero = kEqual,
+  kNotZero = kNotEqual,
+};
+
+constexpr Condition NegateCondition(Condition cond) {
+  return static_cast<Condition>(cond ^ 1);
+}
+
 }  // namespace internal
 }  // namespace v8
 

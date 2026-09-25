@@ -13,6 +13,7 @@
 #include "src/codegen/label.h"
 #include "src/codegen/reloc-info.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
+#include "src/wasm/leb-helper.h"
 
 namespace v8 {
 namespace internal {
@@ -198,9 +199,16 @@ enum class WasmByte : uint8_t {
 };
 
 enum class WasmNumericOpcode : uint8_t {
+  kI32TruncSatF32S = 0x00,
+  kI32TruncSatF32U = 0x01,
   kI32TruncSatF64S = 0x02,
   kI32TruncSatF64U = 0x03,
+  kI64TruncSatF32S = 0x04,
+  kI64TruncSatF32U = 0x05,
   kI64TruncSatF64S = 0x06,
+  kI64TruncSatF64U = 0x07,
+  kMemoryCopy = 0x0a,
+  kMemoryFill = 0x0b,
 };
 
 enum class WasmAtomicOpcode : uint8_t {
@@ -246,8 +254,59 @@ enum class WasmValType : uint8_t {
   kI32 = 0x7f,
   kI64 = 0x7e,
   kF64 = 0x7c,
+  kV128 = 0x7b,
   kExnRef = 0x69,
   kVoid = 0x40,
+};
+
+struct WasmPointerOps {
+  WasmValType type;
+  WasmByte constant;
+  WasmByte load;
+  WasmByte store;
+  WasmByte add;
+  WasmByte sub;
+  WasmByte bit_and;
+  WasmByte shl;
+  WasmByte less_equal_unsigned;
+  WasmByte greater_equal_unsigned;
+  uint32_t align_log2;
+  size_t padded_constant_size;
+};
+
+static_assert(kSystemPointerSize == kInt32Size ||
+              kSystemPointerSize == kInt64Size);
+
+inline constexpr WasmPointerOps kWasmPointerOps =
+    kSystemPointerSize == kInt64Size
+        ? WasmPointerOps{WasmValType::kI64,      WasmByte::kI64Const,
+                         WasmByte::kI64Load,     WasmByte::kI64Store,
+                         WasmByte::kI64Add,      WasmByte::kI64Sub,
+                         WasmByte::kI64And,      WasmByte::kI64Shl,
+                         WasmByte::kI64LeU,      WasmByte::kI64GeU,
+                         kSystemPointerSizeLog2, wasm::kMaxVarInt64Size}
+        : WasmPointerOps{WasmValType::kI32,      WasmByte::kI32Const,
+                         WasmByte::kI32Load,     WasmByte::kI32Store,
+                         WasmByte::kI32Add,      WasmByte::kI32Sub,
+                         WasmByte::kI32And,      WasmByte::kI32Shl,
+                         WasmByte::kI32LeU,      WasmByte::kI32GeU,
+                         kSystemPointerSizeLog2, wasm::kPaddedVarInt32Size};
+
+class Operand {
+ public:
+  constexpr Operand(Register base, int32_t offset)
+      : base_(base), index_(no_reg), offset_(offset) {}
+  constexpr Operand(Register base, Register index, int32_t offset)
+      : base_(base), index_(index), offset_(offset) {}
+
+  constexpr Register base() const { return base_; }
+  constexpr Register index() const { return index_; }
+  constexpr int32_t offset() const { return offset_; }
+
+ private:
+  Register base_;
+  Register index_;
+  int32_t offset_;
 };
 
 class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
@@ -285,9 +344,15 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void SwitchTargetAlign() {}
   void BranchTargetAlign() {}
 
-  void bind(Label* label) { label->bind_to(pc_offset()); }
-  void jmp(Label* label) { UNREACHABLE(); }
+  void bind(Label* label);
+  void jmp(Label* label);
+  void BranchIf(Label* label);
   void nop();
+
+  void BeginLabelDispatch(uint32_t state_local);
+  void EndLabelDispatch();
+  bool label_dispatch_active() const { return label_dispatch_active_; }
+  uint32_t current_dispatch_segment() const;
 
   void db(uint8_t data);
   void dd(uint32_t data);
@@ -297,24 +362,25 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void RecordRelocInfo(RelocInfo::Mode rmode, intptr_t data = 0);
   int WriteCodeComments();
 
-  static Address target_address_at(Address pc, Address constant_pool) {
-    UNREACHABLE();
-  }
+  static Address target_address_at(Address pc, Address constant_pool);
   static void set_target_address_at(
       Address pc, Address constant_pool, Address target,
       WritableJitAllocation* jit_allocation,
-      ICacheFlushMode icache_flush_mode = FLUSH_ICACHE_IF_NEEDED) {
-    UNREACHABLE();
-  }
-  static uint32_t uint32_constant_at(Address pc, Address constant_pool) {
-    UNREACHABLE();
-  }
+      ICacheFlushMode icache_flush_mode = FLUSH_ICACHE_IF_NEEDED);
+  static uint32_t uint32_constant_at(Address pc, Address constant_pool);
   static void set_uint32_constant_at(
       Address pc, Address constant_pool, uint32_t new_constant,
       WritableJitAllocation* jit_allocation,
-      ICacheFlushMode icache_flush_mode = FLUSH_ICACHE_IF_NEEDED) {
-    UNREACHABLE();
-  }
+      ICacheFlushMode icache_flush_mode = FLUSH_ICACHE_IF_NEEDED);
+
+  static int32_t ReadPaddedI32(Address position);
+  static void WritePaddedI32(uint8_t* position, int32_t value);
+  static void WritePaddedI32(WritableJitAllocation* jit_allocation,
+                             Address position, int32_t value);
+  static Address ReadPaddedPointer(Address position);
+  static void WritePaddedPointer(uint8_t* position, Address value);
+  static void WritePaddedPointer(WritableJitAllocation* jit_allocation,
+                                 Address position, Address value);
 
   static void deserialization_set_target_internal_reference_at(
       Address pc, Address target, WritableJitAllocation& jit_allocation,
@@ -328,6 +394,16 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
 
   void emit_op(WasmByte opcode);
   void emit_op(WasmNumericOpcode opcode);
+  void MemoryCopy();
+  void MemoryFill();
+  void AtomicFence();
+  void SimdOp(uint32_t opcode);
+  void SimdLaneOp(uint32_t opcode, uint8_t lane);
+  void SimdMemOp(uint32_t opcode, uint32_t align_log2, uint32_t offset);
+  void SimdMemLaneOp(uint32_t opcode, uint32_t align_log2, uint32_t offset,
+                     uint8_t lane);
+  void SimdShuffle(const uint8_t lanes[kSimd128Size]);
+  void V128Const(const uint8_t bytes[kSimd128Size]);
 
   void LocalGet(uint32_t index);
   void LocalSet(uint32_t index);
@@ -340,6 +416,17 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void F64Const(double value);
   int I32ConstCodeAddress(int target_offset);
   void PatchCodeAddress(int position, int target_offset);
+  int I32ConstPadded(int32_t value);
+  void PatchI32ConstPadded(int position, int32_t value);
+  int32_t PaddedI32At(int position) const;
+  void PointerConst(Address value);
+  int PointerConstPadded(Address value);
+  void PatchPointerConstPadded(int position, Address value);
+  void PointerConstRelocated(Address value, RelocInfo::Mode rmode);
+  void PointerLoad(uint32_t offset);
+  void PointerStore(uint32_t offset);
+  void PointerToI32();
+  void PointerFromI32();
 
   void MemOp(WasmByte opcode, uint32_t align_log2, uint32_t offset);
   void AtomicMemOp(WasmAtomicOpcode opcode, uint32_t align_log2,
@@ -380,7 +467,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
 
   bool buffer_overflow() const { return available_space() <= kGap; }
   int available_space() const {
-    return static_cast<int>(buffer_start_ + buffer_->size() - pc_);
+    return static_cast<int>(reloc_info_writer.pos() - pc_);
   }
   void GrowBuffer();
 
@@ -389,8 +476,28 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
     UNREACHABLE();
   }
 
+  struct DispatchChunk {
+    uint32_t first_segment;
+    uint32_t capacity;
+    uint32_t loop_depth;
+  };
+
+  static constexpr uint32_t kFirstDispatchChunkCapacity = 16;
+  static constexpr uint32_t kMaxDispatchChunkCapacityShift = 11;
+
+  void OpenDispatchChunk(uint32_t first_segment);
+  uint32_t EmitDispatchTarget(Label* label);
+  void ResolveDispatchLinks(Label* label, uint32_t segment);
+  uint32_t DispatchSegmentAt(int position) const;
+  uint32_t DispatchLoopDepthFor(uint32_t segment) const;
+
   uint32_t control_depth_ = 0;
   std::vector<WasmRelocation> wasm_relocations_;
+  RelocInfoWriter reloc_info_writer;
+  bool label_dispatch_active_ = false;
+  uint32_t dispatch_state_local_ = 0;
+  std::vector<DispatchChunk> dispatch_chunks_;
+  std::vector<int> dispatch_segment_positions_;
 };
 
 class EnsureSpace {
