@@ -142,6 +142,15 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PopWord(Register dst);
   void PushImm32(int32_t value);
 
+  void LoadSystemPointer(Register dst, Register base, int32_t offset);
+  void StoreSystemPointer(Register base, int32_t offset, Register value);
+  void PushSystemPointer(Register value);
+  void PopSystemPointer(Register dst);
+  void AddPointerImm(Register dst, Register src, intptr_t imm);
+  void CalcScaledAddress(Register dst, Register base, Register index,
+                         int shift);
+  void Claim(Register count, int unit_size = kSystemPointerSize);
+
   void Call(Register target);
   void CallBuiltin(Builtin builtin);
   void CallCFunction(uint32_t type_index);
@@ -200,6 +209,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void CopyUniformParametersToRegisters();
   uint32_t PushAddress(Register base, int32_t offset);
+  void PushPointerRegister(Register reg);
+  void PopPointerToRegister(Register reg);
+  uint32_t PushPointerAddress(Register base, int32_t offset);
   void PushPageFlags(Register object, int mask);
   void PushCommonFrame();
 

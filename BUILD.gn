@@ -3484,6 +3484,8 @@ v8_cluster_source_set("v8_initializers") {
       } else if (v8_current_cpu == "riscv64") {
         sources +=
             [ "src/wasm/interpreter/riscv/interpreter-builtins-riscv.cc" ]
+      } else if (v8_current_cpu == "wasm") {
+        sources += [ "src/wasm/interpreter/wasm/interpreter-builtins-wasm.cc" ]
       }
     }
   }

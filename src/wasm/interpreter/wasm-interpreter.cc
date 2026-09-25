@@ -700,10 +700,10 @@ void InitInstructionTableOnce(Isolate* isolate) {
 #define V(name)                                                                \
   if (v8_flags.drumbrake_compact_bytecode) {                                   \
     kInstructionTable[index] = reinterpret_cast<PWasmOp*>(                     \
-        isolate->builtins()->code(Builtin::k##name##_s)->instruction_start()); \
+        isolate->builtins()->code(Builtin::k##name##_s)->call_entrypoint());   \
   }                                                                            \
   kInstructionTable[kInstructionCount + index++] = reinterpret_cast<PWasmOp*>( \
-      isolate->builtins()->code(Builtin::k##name##_l)->instruction_start());
+      isolate->builtins()->code(Builtin::k##name##_l)->call_entrypoint());
 
 #ifdef __clang__
 #pragma clang diagnostic push
@@ -1012,8 +1012,8 @@ class Handlers : public HandlersBase {
                    WasmInterpreterRuntime* wasm_runtime, WasmRef ref) {
     slot_offset_t offset = Read<slot_offset_t>(code);
     uint32_t ref_stack_index = Read<int32_t>(code);
-    base::WriteUnalignedValue<uint64_t>(reinterpret_cast<Address>(sp + offset),
-                                        kSlotsZapValue);
+    base::WriteUnalignedValue<Address>(reinterpret_cast<Address>(sp + offset),
+                                       static_cast<Address>(kSlotsZapValue));
     wasm_runtime->StoreWasmRef(ref_stack_index, ref);
 #ifdef V8_ENABLE_DRUMBRAKE_TRACING
     if (v8_flags.trace_drumbrake_execution)
@@ -6012,9 +6012,13 @@ class Handlers : public HandlersBase {
                                  WriteBarrierMode mode) {
     DCHECK_EQ(dst_addr, host.ptr() + offset - kHeapObjectTag);
 
+#if V8_TARGET_ARCH_WASM
+    TaggedField<Object>::store(host, static_cast<int>(offset), value);
+#else
     // Only stores the lower 32-bit.
     base::WriteUnalignedValue<Tagged_t>(
         dst_addr, V8HeapCompressionScheme::CompressObject(value.ptr()));
+#endif
 
     // Need to generate a GC write barrier.
     CONDITIONAL_WRITE_BARRIER(host, offset, value, mode);
@@ -6192,11 +6196,16 @@ class Handlers : public HandlersBase {
     DCHECK(IsWasmStruct(*struct_obj));
     int offset = Read<int32_t>(code);
     Address field_addr = (*struct_obj).ptr() + offset;
+#if V8_TARGET_ARCH_WASM
+    Isolate* isolate = Isolate::Current();
+    Tagged<Object> ref_uncompressed = ObjectSlot(field_addr).load();
+#else
     // DrumBrake expects pointer compression.
     Tagged_t ref_tagged = base::ReadUnalignedValue<uint32_t>(field_addr);
     Isolate* isolate = Isolate::Current();
     Tagged<Object> ref_uncompressed(
         V8HeapCompressionScheme::DecompressTagged(ref_tagged));
+#endif
     WasmRef ref_handle = handle(ref_uncompressed, isolate);
     push<WasmRef>(sp, code, wasm_runtime, ref_handle);
 
@@ -6797,7 +6806,11 @@ class Handlers : public HandlersBase {
       const uint8_t* code, uint32_t* sp, WasmInterpreterRuntime* wasm_runtime,
       int64_t r0, double fp0) {
     // DrumBrake currently only works with pointer compression.
+#if V8_TARGET_ARCH_WASM
+    static_assert(kTaggedSize == kInt32Size);
+#else
     static_assert(COMPRESS_POINTERS_BOOL);
+#endif
 
     uint32_t size = pop<uint32_t>(sp, code, wasm_runtime);
     WasmRef value = pop<WasmRef>(sp, code, wasm_runtime);
@@ -7538,7 +7551,11 @@ WasmBytecodeGenerator::WasmBytecodeGenerator(uint32_t function_index,
 
 size_t WasmBytecodeGenerator::Simd128Hash::operator()(
     const Simd128& s128) const {
+#if V8_TARGET_ARCH_WASM
+  static_assert(sizeof(size_t) == sizeof(uint32_t));
+#else
   static_assert(sizeof(size_t) == sizeof(uint64_t));
+#endif
   const int64x2 s = s128.to_i64x2();
   return s[0] ^ s[1];
 }

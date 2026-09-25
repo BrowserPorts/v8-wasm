@@ -158,7 +158,7 @@ RUNTIME_FUNCTION(Runtime_WasmRunInterpreter) {
               sizeof(ctype));                                          \
     wasm_args[i] =                                                     \
         wasm::WasmValue(base::ReadUnalignedValue<ctype>(arg_buf_ptr)); \
-    arg_buf_ptr += kTqStackSlotSize;                                   \
+    arg_buf_ptr += RoundUp(sizeof(ctype), kTqStackSlotSize);           \
     break;
 
       wasm::ValueType value_type = sig->GetParam(i);
@@ -227,7 +227,7 @@ RUNTIME_FUNCTION(Runtime_WasmRunInterpreter) {
     DCHECK_EQ(wasm::ValueTypes::ElementSizeInBytes(sig->GetReturn(i)),       \
               sizeof(ctype));                                                \
     base::WriteUnalignedValue<ctype>(arg_buf_ptr, wasm_rets[i].to<ctype>()); \
-    arg_buf_ptr += kTqStackSlotSize;                                         \
+    arg_buf_ptr += RoundUp(sizeof(ctype), kTqStackSlotSize);                 \
     break;
 
       switch (sig->GetReturn(i).kind()) {
@@ -409,11 +409,17 @@ WasmInterpreterRuntime::WasmInterpreterRuntime(
   InitIndirectFunctionTables();
 
   // Initialize address of GenericWasmToJSInterpreterWrapper builtin.
+#if V8_TARGET_ARCH_WASM
+  Address wasm_to_js_code_addr = isolate->builtins()
+                                     ->code(Builtin::kWasmInterpreterCWasmEntry)
+                                     ->instruction_start();
+#else
   Address wasm_to_js_code_addr_addr =
       isolate->isolate_root() +
       IsolateData::BuiltinEntrySlotOffset(Builtin::kWasmInterpreterCWasmEntry);
   Address wasm_to_js_code_addr =
       *reinterpret_cast<Address*>(wasm_to_js_code_addr_addr);
+#endif
   generic_wasm_to_js_interpreter_wrapper_fn_ =
       GeneratedCode<WasmToJSCallSig>::FromAddress(isolate,
                                                   wasm_to_js_code_addr);
@@ -1096,8 +1102,9 @@ void WasmInterpreterRuntime::BeginExecution(
         case kRef:
         case kRefNull:
           ref_args.push_back(value.to_ref());
-          base::WriteUnalignedValue<uint64_t>(reinterpret_cast<Address>(p),
-                                              kSlotsZapValue);
+          base::WriteUnalignedValue<Address>(
+              reinterpret_cast<Address>(p),
+              static_cast<Address>(kSlotsZapValue));
           p += sizeof(WasmRef);
           break;
         case kS128:
@@ -1484,8 +1491,9 @@ void WasmInterpreterRuntime::StoreRefResultsIntoRefStack(
       case kRefNull:
         StoreWasmRef(ref_stack_fp_offset++, base::ReadUnalignedValue<WasmRef>(
                                                 reinterpret_cast<Address>(sp)));
-        base::WriteUnalignedValue<uint64_t>(reinterpret_cast<Address>(sp),
-                                            kSlotsZapValue);
+        base::WriteUnalignedValue<Address>(
+            reinterpret_cast<Address>(sp),
+            static_cast<Address>(kSlotsZapValue));
         sp += sizeof(WasmRef);
         break;
       default:
@@ -2628,7 +2636,7 @@ ExternalCallResult WasmInterpreterRuntime::CallExternalJSFunction(
             break;
           case kRef:
           case kRefNull: {
-#ifdef V8_COMPRESS_POINTERS
+#if defined(V8_COMPRESS_POINTERS) || V8_TARGET_ARCH_WASM
             Address address = packer.Pop<Address>();
             ref_returns.push_back(
                 DirectHandle<Object>(Tagged<Object>(address), isolate_));

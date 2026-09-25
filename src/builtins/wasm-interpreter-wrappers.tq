@@ -111,6 +111,11 @@ transitioning javascript builtin JSToWasmInterpreterWrapper(
       if (retType == kWasmI32Type || retType == kWasmI64Type ||
           retType == kWasmF32Type || retType == kWasmF64Type) {
         allocator.AllocStack();
+        if constexpr (!Is64()) {
+          if (retType == kWasmI64Type || retType == kWasmF64Type) {
+            allocator.AllocStack();
+          }
+        }
       } else {
         check((retType & kValueTypeIsRefBit) != 0);
         // Reference return values will be processed later.
@@ -215,6 +220,9 @@ transitioning javascript builtin JSToWasmInterpreterWrapper(
       }
     } else if (paramType == kWasmF64Type) {
       let toRef = locationAllocator.GetStackSlot();
+      if constexpr (!Is64()) {
+        locationAllocator.GetStackSlot();
+      }
       *RefCast<float64>(toRef) = ChangeTaggedToFloat64(param);
       // TODO(nicohartmann,385155404): When passing a NaN to Wasm, every single
       // bit can be observable when the float64 is reinterpret casted to an
@@ -230,9 +238,18 @@ transitioning javascript builtin JSToWasmInterpreterWrapper(
         }
       }
     } else if (paramType == kWasmI64Type) {
-      let toRef = locationAllocator.GetStackSlot();
-      const v = TruncateBigIntToI64(context, param);
-      *toRef = v;
+      if constexpr (Is64()) {
+        let toRef = locationAllocator.GetStackSlot();
+        const v = TruncateBigIntToI64(context, param);
+        *toRef = v;
+      } else {
+        let toLowRef = locationAllocator.GetStackSlot();
+        let toHighRef = locationAllocator.GetStackSlot();
+        const bigIntVal = ToBigInt(context, param);
+        const pair = BigIntToRawBytes(bigIntVal);
+        *toLowRef = Signed(pair.low);
+        *toHighRef = Signed(pair.high);
+      }
     } else if (paramType == kWasmS128Type) {
       tail runtime::WasmThrowJSTypeError(LoadContextFromWasmOrJsFrame());
     } else {
@@ -372,6 +389,11 @@ builtin JSToWasmInterpreterHandleReturns(
     for (let k: intptr = 0; k < Convert<intptr>(returnCount); k++) {
       const retType = *retTypes.UncheckedAtIndex(k);
       const slot = locationAllocator.GetStackSlot();
+      if constexpr (!Is64()) {
+        if (retType == kWasmI64Type || retType == kWasmF64Type) {
+          locationAllocator.GetStackSlot();
+        }
+      }
       if ((retType & kValueTypeIsRefBit) != 0) {
         dcheck((retType & kValueTypeIsRefBit) != 0);
         const rawRef = *slot;
@@ -400,9 +422,19 @@ builtin JSToWasmInterpreterHandleReturns(
       val = *RefCast<float32>(slot);
       fixedArray.objects[k] = Convert<Number>(val);
     } else if (retType == kWasmI64Type) {
-      const val = *slot;
-      fixedArray.objects[k] = I64ToBigInt(val);
+      if constexpr (Is64()) {
+        const val = *slot;
+        fixedArray.objects[k] = I64ToBigInt(val);
+      } else {
+        const highWordSlot = locationAllocator.GetStackSlot();
+        const lowWord = *slot;
+        const highWord = *highWordSlot;
+        fixedArray.objects[k] = I32PairToBigInt(lowWord, highWord);
+      }
     } else if (retType == kWasmF64Type) {
+      if constexpr (!Is64()) {
+        locationAllocator.GetStackSlot();
+      }
       const val = *RefCast<float64>(slot);
       fixedArray.objects[k] = Convert<Number>(val);
     } else {

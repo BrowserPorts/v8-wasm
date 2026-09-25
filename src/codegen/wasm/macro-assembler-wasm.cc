@@ -7,6 +7,7 @@
 #include <limits>
 #include <vector>
 
+#include "src/base/bits.h"
 #include "src/builtins/builtins.h"
 #include "src/builtins/constants-table-builder.h"
 #include "src/codegen/interface-descriptors-inl.h"
@@ -599,6 +600,80 @@ void MacroAssembler::StoreFp(Register base, int32_t offset,
   PushDoubleRegisterLocal(value);
   if (is_f32) emit_op(WasmByte::kF32DemoteF64);
   MemOp(op, align_log2, memarg_offset);
+}
+
+void MacroAssembler::PushPointerRegister(Register reg) {
+  PushRegisterLocal(reg);
+  if (reg != kStackPointerRegister) PointerFromI32();
+}
+
+void MacroAssembler::PopPointerToRegister(Register reg) {
+  if (reg != kStackPointerRegister) PointerToI32();
+  PopResultToRegister(reg);
+}
+
+uint32_t MacroAssembler::PushPointerAddress(Register base, int32_t offset) {
+  PushPointerRegister(base);
+  if (offset >= 0) return static_cast<uint32_t>(offset);
+  PointerConst(static_cast<Address>(static_cast<intptr_t>(offset)));
+  emit_op(kWasmPointerOps.add);
+  return 0;
+}
+
+void MacroAssembler::LoadSystemPointer(Register dst, Register base,
+                                       int32_t offset) {
+  PointerLoad(PushPointerAddress(base, offset));
+  PopPointerToRegister(dst);
+}
+
+void MacroAssembler::StoreSystemPointer(Register base, int32_t offset,
+                                        Register value) {
+  const uint32_t memarg_offset = PushPointerAddress(base, offset);
+  PushPointerRegister(value);
+  PointerStore(memarg_offset);
+}
+
+void MacroAssembler::PushSystemPointer(Register value) {
+  DCHECK_NE(value, kStackPointerRegister);
+  AddPointerImm(kStackPointerRegister, kStackPointerRegister,
+                -kSystemPointerSize);
+  StoreSystemPointer(kStackPointerRegister, 0, value);
+}
+
+void MacroAssembler::PopSystemPointer(Register dst) {
+  DCHECK_NE(dst, kStackPointerRegister);
+  LoadSystemPointer(dst, kStackPointerRegister, 0);
+  AddPointerImm(kStackPointerRegister, kStackPointerRegister,
+                kSystemPointerSize);
+}
+
+void MacroAssembler::AddPointerImm(Register dst, Register src, intptr_t imm) {
+  PushPointerRegister(src);
+  PointerConst(static_cast<Address>(imm));
+  emit_op(kWasmPointerOps.add);
+  PopPointerToRegister(dst);
+}
+
+void MacroAssembler::CalcScaledAddress(Register dst, Register base,
+                                       Register index, int shift) {
+  PushPointerRegister(base);
+  PushPointerRegister(index);
+  if (shift != 0) {
+    PointerConst(static_cast<Address>(shift));
+    emit_op(kWasmPointerOps.shl);
+  }
+  emit_op(kWasmPointerOps.add);
+  PopPointerToRegister(dst);
+}
+
+void MacroAssembler::Claim(Register count, int unit_size) {
+  DCHECK(base::bits::IsPowerOfTwo(unit_size));
+  PushPointerRegister(kStackPointerRegister);
+  PushPointerRegister(count);
+  PointerConst(static_cast<Address>(base::bits::WhichPowerOfTwo(unit_size)));
+  emit_op(kWasmPointerOps.shl);
+  emit_op(kWasmPointerOps.sub);
+  PopPointerToRegister(kStackPointerRegister);
 }
 
 void MacroAssembler::PushWord(Register value) {

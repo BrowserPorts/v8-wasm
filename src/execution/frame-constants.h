@@ -408,7 +408,8 @@ class WasmInterpreterWrapperConstants : public JSToWasmWrapperFrameConstants {
   // FixedArray of converted reference parameters (or Undefined if none).
   // Aliases kWrapperBufferGPReturnRegister2, which is unused by the
   // interpreter path.
-  static constexpr size_t kWrapperBufferRefParamsArray = 48;
+  static constexpr size_t kWrapperBufferRefParamsArray =
+      kWrapperBufferGPReturnRegister2;
 };
 #endif  // V8_ENABLE_DRUMBRAKE
 #endif  // V8_ENABLE_WEBASSEMBLY
