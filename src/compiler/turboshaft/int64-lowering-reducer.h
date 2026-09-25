@@ -919,10 +919,12 @@ class Int64LoweringReducer : public Next {
     // Transform the BigIntToI64 call descriptor into BigIntToI32Pair (this is
     // the only use case currently, it may be extended in the future).
     // The correct target is already set during graph building.
+#ifdef V8_ENABLE_TURBOFAN
     CallDescriptor* maybe_special_replacement =
         wasm::GetWasmEngine()->call_descriptors()->GetLoweredCallDescriptor(
             call_descriptor);
     if (maybe_special_replacement) call_descriptor = maybe_special_replacement;
+#endif
     // Create descriptor with 2 i32s for every i64.
     const CallDescriptor* lowered_descriptor =
         GetI32WasmCallDescriptor(__ graph_zone(), call_descriptor);

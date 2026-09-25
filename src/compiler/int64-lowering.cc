@@ -1067,10 +1067,12 @@ bool Int64Lowering::DefaultLowering(Node* node, bool low_word_only) {
 
 const CallDescriptor* Int64Lowering::LowerCallDescriptor(
     const CallDescriptor* call_descriptor) {
+#ifdef V8_ENABLE_TURBOFAN
   CallDescriptor* maybe_special_replacement =
       wasm::GetWasmEngine()->call_descriptors()->GetLoweredCallDescriptor(
           call_descriptor);
   if (maybe_special_replacement) return maybe_special_replacement;
+#endif
   return GetI32WasmCallDescriptor(zone(), call_descriptor);
 }
 
