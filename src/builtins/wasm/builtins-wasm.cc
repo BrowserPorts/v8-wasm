@@ -333,7 +333,73 @@ void ThrowIfException(MacroAssembler* masm) {
   __ End();
 }
 
-void CallCBuiltinAndLeaveExitFrame(MacroAssembler* masm, int result_size) {
+#if V8_ENABLE_WEBASSEMBLY
+
+constexpr Register kOldSPRegister = w8;
+constexpr Register kSwitchFlagRegister = w9;
+
+void SwitchToTheCentralStackIfNeeded(MacroAssembler* masm, Register argc_input,
+                                     Register target_input,
+                                     Register argv_input) {
+  using ER = ExternalReference;
+
+  __ Move(kSwitchFlagRegister, 0);
+  __ Move(kOldSPRegister, kStackPointerRegister);
+
+  Register on_central_stack_flag = w2;
+  __ Load(on_central_stack_flag, kRootRegister,
+          IsolateData::GetOffset(IsolateFieldId::kIsOnCentralStackFlag),
+          WasmByte::kI32Load8U, 0);
+  __ PushRegisterLocal(on_central_stack_flag);
+  __ emit_op(WasmByte::kI32Eqz);
+  __ If(WasmValType::kVoid);
+
+  Register central_stack_sp = w6;
+  Register switch_function = w15;
+  DCHECK(!AreAliased(central_stack_sp, switch_function, argc_input, argv_input,
+                     target_input, kOldSPRegister, kSwitchFlagRegister));
+  __ PushWord(argc_input);
+  __ PushWord(target_input);
+  __ PushWord(argv_input);
+  __ IndirectLoadExternalReference(kCArgRegs[0], ER::isolate_address());
+  __ Move(kCArgRegs[1], kOldSPRegister);
+  __ IndirectLoadExternalReference(switch_function,
+                                   ER::wasm_switch_to_the_central_stack());
+  CallCFunction(masm, switch_function, 2, MachineType::Pointer());
+  __ Move(central_stack_sp, kReturnRegister0);
+  __ PopWord(argv_input);
+  __ PopWord(target_input);
+  __ PopWord(argc_input);
+
+  __ StoreWord(kFramePointerRegister, ExitFrameConstants::kSPOffset,
+               central_stack_sp);
+  __ SubImm(kStackPointerRegister, central_stack_sp, kPCOnStackSize);
+  __ Move(kSwitchFlagRegister, 1);
+  __ End();
+}
+
+void SwitchFromTheCentralStackIfNeeded(MacroAssembler* masm) {
+  using ER = ExternalReference;
+
+  __ PushRegisterLocal(kSwitchFlagRegister);
+  __ If(WasmValType::kVoid);
+  Register switch_function = w15;
+  __ PushWord(kReturnRegister0);
+  __ PushWord(kReturnRegister1);
+  __ IndirectLoadExternalReference(kCArgRegs[0], ER::isolate_address());
+  __ IndirectLoadExternalReference(switch_function,
+                                   ER::wasm_switch_from_the_central_stack());
+  CallCFunction(masm, switch_function, 1, std::nullopt);
+  __ PopWord(kReturnRegister1);
+  __ PopWord(kReturnRegister0);
+  __ Move(kStackPointerRegister, kOldSPRegister);
+  __ End();
+}
+
+#endif
+
+void CallCBuiltinAndLeaveExitFrame(MacroAssembler* masm, int result_size,
+                                   bool switch_to_central_stack = false) {
   static_assert(kCArgRegs[0] == kRuntimeCallArgCountRegister);
   __ Move(kCArgRegs[1], kRuntimeCallArgvRegister);
   __ IndirectLoadExternalReference(kCArgRegs[2],
@@ -341,12 +407,16 @@ void CallCBuiltinAndLeaveExitFrame(MacroAssembler* masm, int result_size) {
   if (result_size == 1) {
     CallCFunctionFromExitFrame(masm, kRuntimeCallFunctionRegister, 3,
                                MachineType::Pointer());
-    ThrowIfException(masm);
   } else {
     DCHECK_EQ(2, result_size);
     CallCFunctionFromExitFrame(masm, kRuntimeCallFunctionRegister, 3,
                                MachineType::Int64());
-    ThrowIfException(masm);
+  }
+  ThrowIfException(masm);
+#if V8_ENABLE_WEBASSEMBLY
+  if (switch_to_central_stack) SwitchFromTheCentralStackIfNeeded(masm);
+#endif
+  if (result_size == 2) {
     __ PushRegisterLocal(kReturnRegister1);
     __ GlobalSet(wasm_builtin_abi::kPairReturnGlobalIndex);
   }
@@ -1779,10 +1849,6 @@ void Builtins::Generate_WasmHandleStackOverflow(MacroAssembler* masm) {
 void Builtins::Generate_CEntry(MacroAssembler* masm, int result_size,
                                ArgvMode argv_mode, bool builtin_exit_frame,
                                bool switch_to_central_stack) {
-  if (switch_to_central_stack) {
-    __ Trap();
-    return;
-  }
   if (argv_mode == ArgvMode::kStack) {
     __ Move(w7, kRuntimeCallArgCountRegister);
     CalcScaledAddress(masm, kRuntimeCallArgvRegister, kStackPointerRegister,
@@ -1792,7 +1858,14 @@ void Builtins::Generate_CEntry(MacroAssembler* masm, int result_size,
   }
   EnterExitFrame(
       masm, builtin_exit_frame ? StackFrame::BUILTIN_EXIT : StackFrame::EXIT);
-  CallCBuiltinAndLeaveExitFrame(masm, result_size);
+#if V8_ENABLE_WEBASSEMBLY
+  if (switch_to_central_stack) {
+    SwitchToTheCentralStackIfNeeded(masm, kRuntimeCallArgCountRegister,
+                                    kRuntimeCallFunctionRegister,
+                                    kRuntimeCallArgvRegister);
+  }
+#endif
+  CallCBuiltinAndLeaveExitFrame(masm, result_size, switch_to_central_stack);
   if (argv_mode == ArgvMode::kStack) DropArguments(masm, w7);
   __ PushRegisterLocal(kReturnRegister0);
 }
