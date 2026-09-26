@@ -191,8 +191,9 @@ declare_args() {
   }
 
   if (v8_current_cpu == "wasm") {
+    v8_enable_drumbrake = true
+    v8_enable_webassembly = true
     v8_enable_turbofan = false
-    v8_enable_webassembly = false
   }
 
   v8_wasm_host_node = ""
@@ -357,11 +358,12 @@ if (v8_enable_pointer_compression == "") {
 # The Wasm interpreter is currently supported only on arm64 and x64, on
 # Windows, Linux, MacOS and tvOS.
 is_drumbrake_supported =
-    v8_enable_webassembly && v8_enable_pointer_compression &&
-    (v8_current_cpu == "x64" || v8_current_cpu == "arm64" ||
-     v8_current_cpu == "riscv64") &&
-    (target_os == "win" || target_os == "linux" || target_os == "mac" ||
-     target_os == "ios")
+    v8_enable_webassembly &&
+    ((v8_enable_pointer_compression &&
+      (v8_current_cpu == "x64" || v8_current_cpu == "arm64" ||
+       v8_current_cpu == "riscv64") &&
+      (target_os == "win" || target_os == "linux" || target_os == "mac" ||
+       target_os == "ios")) || v8_current_cpu == "wasm")
 
 # Turbofan is enabled by default, except in lite mode.
 if (v8_enable_turbofan == "") {
