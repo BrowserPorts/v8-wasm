@@ -852,6 +852,10 @@ void InstructionSelector::VisitSetStackPointer(OpIndex node) {
   Emit(kArchSetStackPointer, 0, nullptr, 1, &input);
 }
 
+void InstructionSelector::VisitSimd128ReverseBytes(OpIndex node) {
+  UNREACHABLE();
+}
+
 #define SIMD_UNIMPLEMENTED_LIST(V) \
   V(F16x8Abs)                      \
   V(F16x8Add)                      \
