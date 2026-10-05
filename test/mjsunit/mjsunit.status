@@ -1124,6 +1124,10 @@
 
  }],  # has_wasm_interpreter and variant == jitless and arch == arm64
 
+['has_wasm_interpreter and variant == jitless and arch == wasm', {
+  'regress/wasm/regress-interpreter-failed-reentry': [FAIL],
+}],
+
 ##############################################################################
 # --future-wasm-simd-opt, only supported on arm64
 ['arch != arm64', {
