@@ -995,6 +995,8 @@ void GenerateInterpreterDispatch(MacroAssembler* masm) {
   __ SubImm(kStackPointerRegister, kStackPointerRegister,
             InterpreterFrameConstants::kFixedFrameSizeFromFp);
   __ RestoreHostStackUsed();
+  __ LoadWord(kContextRegister, kFramePointerRegister,
+              StandardFrameConstants::kContextOffset);
   CallRuntime(masm, Runtime::kInterpreterFindExceptionHandler, 0);
   TestRoot(masm, kReturnRegister0, RootIndex::kTerminationException);
   __ If(WasmValType::kVoid);
