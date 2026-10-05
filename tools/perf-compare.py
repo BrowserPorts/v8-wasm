@@ -39,6 +39,12 @@ class Statistics:
     return math.sqrt(Statistics.Mean(Statistics.Variance(values, average)))
 
   @staticmethod
+  def PercentChange(value, base):
+    if base == 0:
+      return 0.0 if value == 0 else math.copysign(float('inf'), value)
+    return 100 * value / base - 100
+
+  @staticmethod
   def ComputeZ(baseline_avg, baseline_sigma, mean, n):
     if baseline_sigma == 0:
       return 1000.0;
@@ -108,9 +114,9 @@ class BenchmarkResult:
     percentage_string = ""
     # compute notability and significance.
     if self.units_ == "score":
-      compare_num = 100*self.result_/other.result_ - 100
+      compare_num = Statistics.PercentChange(self.result_, other.result_)
     else:
-      compare_num = 100*other.result_/self.result_ - 100
+      compare_num = Statistics.PercentChange(other.result_, self.result_)
     if abs(compare_num) > 0.1:
       percentage_string = "%3.1f" % (compare_num)
       z = Statistics.ComputeZ(other.result_, other.sigma_,
