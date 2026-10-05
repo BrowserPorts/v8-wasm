@@ -356,7 +356,7 @@ void TypedArrayBuiltinsAssembler::CallCRelaxedMemmove(
     TNode<UintPtrT> byte_length) {
   TNode<ExternalReference> memmove =
       ExternalConstant(ExternalReference::relaxed_memmove_function());
-  CallCFunction(memmove, MachineType::AnyTagged(),
+  CallCFunction(memmove, std::nullopt,
                 std::make_pair(MachineType::Pointer(), dest_ptr),
                 std::make_pair(MachineType::Pointer(), src_ptr),
                 std::make_pair(MachineType::UintPtr(), byte_length));
@@ -378,7 +378,7 @@ void TypedArrayBuiltinsAssembler::CallCRelaxedMemcpy(
     TNode<UintPtrT> byte_length) {
   TNode<ExternalReference> relaxed_memcpy =
       ExternalConstant(ExternalReference::relaxed_memcpy_function());
-  CallCFunction(relaxed_memcpy, MachineType::AnyTagged(),
+  CallCFunction(relaxed_memcpy, std::nullopt,
                 std::make_pair(MachineType::Pointer(), dest_ptr),
                 std::make_pair(MachineType::Pointer(), src_ptr),
                 std::make_pair(MachineType::UintPtr(), byte_length));
