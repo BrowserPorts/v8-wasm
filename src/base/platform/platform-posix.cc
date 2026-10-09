@@ -112,9 +112,11 @@ const pthread_t kNoThread = static_cast<pthread_t>(0);
 
 const char* g_gc_fake_mmap = nullptr;
 
+#if !V8_OS_EMSCRIPTEN
 DEFINE_LAZY_LEAKY_OBJECT_GETTER(RandomNumberGenerator,
                                 GetPlatformRandomNumberGenerator)
 static LazyMutex rng_mutex = LAZY_MUTEX_INITIALIZER;
+#endif
 
 #if !V8_OS_FUCHSIA && !V8_OS_ZOS
 #if defined(V8_TARGET_OS_MACOS) && V8_HOST_ARCH_ARM64
@@ -351,6 +353,7 @@ size_t OS::CommitPageSize() {
   return OS::AllocatePageSize();
 }
 
+#if !V8_OS_EMSCRIPTEN
 // static
 void OS::SetRandomMmapSeed(int64_t seed) {
   if (seed) {
@@ -359,7 +362,6 @@ void OS::SetRandomMmapSeed(int64_t seed) {
   }
 }
 
-#if !V8_OS_EMSCRIPTEN
 // static
 void* OS::GetRandomMmapAddr() {
   uintptr_t raw_addr;
@@ -557,6 +559,7 @@ void OS::Release(void* address, size_t size) {
 }
 #endif
 
+#if !V8_OS_EMSCRIPTEN
 // static
 bool OS::SetPermissions(void* address, size_t size, MemoryPermission access) {
   DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % CommitPageSize());
@@ -599,6 +602,7 @@ bool OS::SetPermissions(void* address, size_t size, MemoryPermission access) {
 
   return ret == 0;
 }
+#endif
 
 // static
 void OS::SetDataReadOnly(void* address, size_t size) {
@@ -625,6 +629,7 @@ bool OS::SetMemoryRegionName(const void* address, size_t size,
 #endif
 }
 
+#if !V8_OS_EMSCRIPTEN
 // static
 bool OS::RecommitPages(void* address, size_t size, MemoryPermission access) {
   DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % CommitPageSize());
@@ -671,6 +676,7 @@ bool OS::DiscardSystemPages(void* address, size_t size) {
   CHECK_EQ(0, ret);
   return true;
 }
+#endif
 
 #if !defined(_AIX) && !V8_OS_EMSCRIPTEN
 // See AIX version for details.
@@ -865,6 +871,17 @@ class PosixMemoryMappedFile final : public OS::MemoryMappedFile {
   size_t const size_;
 };
 
+namespace {
+
+void* MemoryMappedFileHint() {
+#if V8_OS_EMSCRIPTEN
+  return nullptr;
+#else
+  return OS::GetRandomMmapAddr();
+#endif
+}
+
+}  // namespace
 
 // static
 OS::MemoryMappedFile* OS::MemoryMappedFile::open(const char* name,
@@ -885,7 +902,7 @@ OS::MemoryMappedFile* OS::MemoryMappedFile::open(const char* name,
             flags = MAP_SHARED;
           }
           void* const memory =
-              mmap(OS::GetRandomMmapAddr(), size, prot, flags, fileno(file), 0);
+              mmap(MemoryMappedFileHint(), size, prot, flags, fileno(file), 0);
           if (memory != MAP_FAILED) {
             return new PosixMemoryMappedFile(file, memory, size);
           }
@@ -904,7 +921,7 @@ OS::MemoryMappedFile* OS::MemoryMappedFile::create(const char* name,
     if (size == 0) return new PosixMemoryMappedFile(file, nullptr, 0);
     size_t result = fwrite(initial, 1, size, file);
     if (result == size && !ferror(file)) {
-      void* memory = mmap(OS::GetRandomMmapAddr(), result,
+      void* memory = mmap(MemoryMappedFileHint(), result,
                           PROT_READ | PROT_WRITE, MAP_SHARED, fileno(file), 0);
       if (memory != MAP_FAILED) {
         return new PosixMemoryMappedFile(file, memory, result);

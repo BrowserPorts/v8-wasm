@@ -2652,6 +2652,18 @@ group("zoslib") {
   visibility = [ "./*" ]
 }
 
+group("v8_partition_alloc") {
+  if (is_wasm) {
+    if (build_with_chromium) {
+      public_deps = [ "//base/allocator/partition_allocator:partition_alloc" ]
+    } else {
+      public_deps = [ "//third_party/partition_alloc" ]
+    }
+  }
+
+  visibility = [ "./*" ]
+}
+
 v8_header_set("torque_runtime_support") {
   visibility = [ ":*" ]
 
@@ -7565,6 +7577,7 @@ v8_component("v8_libbase") {
       "src/base/debug/stack_trace_emscripten.cc",
       "src/base/platform/platform-emscripten.cc",
     ]
+    deps += [ ":v8_partition_alloc" ]
   }
 
   if (v8_current_cpu == "mips64") {
