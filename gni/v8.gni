@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//build/config/chrome_build.gni")
+import("//build/config/compiler/compiler.gni")
 import("//build/config/compiler/pgo/pgo.gni")
 import("//build/config/features.gni")
 import("//build/config/gclient_args.gni")
@@ -196,7 +197,11 @@ declare_args() {
     v8_enable_turbofan = false
   }
 
-  v8_wasm_host_node = ""
+  if (build_with_chromium) {
+    v8_wasm_host_node = wasm_host_node
+  } else {
+    v8_wasm_host_node = ""
+  }
 
   # Enable runtime call stats.
   v8_enable_runtime_call_stats = false
