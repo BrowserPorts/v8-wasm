@@ -406,7 +406,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void I64Const(int64_t value);
   void F32Const(float value);
   void F64Const(double value);
-  int I32ConstCodeAddress(int target_offset);
+  int PushCodeAddress(int target_offset);
   void PatchCodeAddress(int position, int target_offset);
   int I32ConstPadded(int32_t value);
   void PatchI32ConstPadded(int position, int32_t value);
@@ -467,6 +467,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void GrowBuffer();
   void EmitCodeHeader();
   void PatchCodeBodySize();
+  int PushEntryRelativeCodeAddress(int target_offset);
 
   void PatchInHeapNumberRequest(Address pc,
                                 Handle<HeapNumber> object) override {

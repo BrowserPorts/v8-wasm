@@ -208,6 +208,29 @@ std::vector<WasmRelocation> GeneratedCodeRelocations(
   return relocations;
 }
 
+void ResolveCodeOffset(std::vector<uint8_t>* code,
+                       const WasmRelocation& relocation, Address start,
+                       CodeDispatch::Mobility mobility) {
+  constexpr size_t kEntryLoadSize = 2;
+  constexpr size_t kConstantSize = kWasmPointerOps.padded_constant_size;
+  CHECK_LT(relocation.value, code->size());
+  CHECK_GE(relocation.offset, kCodeHeaderSize + kEntryLoadSize + 1);
+  CHECK_LT(relocation.offset + kConstantSize, code->size());
+  uint8_t* const constant = code->data() + relocation.offset;
+  uint8_t* const entry_load = constant - 1 - kEntryLoadSize;
+  uint8_t* const add = constant + kConstantSize;
+  CHECK_EQ(entry_load[0], static_cast<uint8_t>(WasmByte::kLocalGet));
+  CHECK_EQ(entry_load[1],
+           static_cast<uint8_t>(wasm_builtin_abi::kCodeEntryParameter));
+  CHECK_EQ(constant[-1], static_cast<uint8_t>(kWasmPointerOps.constant));
+  CHECK_EQ(*add, static_cast<uint8_t>(kWasmPointerOps.add));
+  if (mobility == CodeDispatch::Mobility::kMovable) return;
+  entry_load[0] = static_cast<uint8_t>(WasmByte::kNop);
+  entry_load[1] = static_cast<uint8_t>(WasmByte::kNop);
+  Assembler::WritePaddedPointer(constant, start + relocation.value);
+  *add = static_cast<uint8_t>(WasmByte::kNop);
+}
+
 struct CodeRecord {
   CodeRecord(Address start, size_t size, CodeDispatch::Mobility mobility,
              std::vector<WasmRelocation> relocations)
@@ -326,13 +349,10 @@ std::vector<uint8_t> BuildModule(Address start, const CodeRecord& record) {
         Assembler::WritePaddedI32(field, static_cast<int32_t>(entry));
         break;
       }
-      case WasmRelocation::Kind::kCodeAddress:
-        if constexpr (kSystemPointerSize != kInt32Size) UNIMPLEMENTED();
-        CHECK_EQ(record.mobility, CodeDispatch::Mobility::kFixed);
-        CHECK_LT(relocation.value, code.size());
-        Assembler::WritePaddedI32(
-            field, static_cast<int32_t>(start + relocation.value));
+      case WasmRelocation::Kind::kCodeOffset:
+        ResolveCodeOffset(&code, relocation, start, record.mobility);
         break;
+      case WasmRelocation::Kind::kCodeAddress:
       case WasmRelocation::Kind::kTypeIndex:
       case WasmRelocation::Kind::kTableNumber:
       case WasmRelocation::Kind::kGlobalIndex:

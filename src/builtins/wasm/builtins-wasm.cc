@@ -317,7 +317,7 @@ void CallCFunction(MacroAssembler* masm, Register function, int num_arguments,
 void CallCFunctionFromExitFrame(MacroAssembler* masm, Register function,
                                 int num_arguments,
                                 std::optional<MachineType> return_type) {
-  const int return_address = __ I32ConstCodeAddress(0);
+  const int return_address = __ PushCodeAddress(0);
   __ PopResultToRegister(w15);
   __ StoreWord(kStackPointerRegister, 0, w15);
   CallCFunction(masm, function, num_arguments, return_type, return_address);

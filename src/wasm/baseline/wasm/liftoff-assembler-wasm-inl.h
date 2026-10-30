@@ -582,8 +582,7 @@ inline void PrepareCCall(LiftoffAssembler* assm, SetIsolateDataSlots set_slots,
                          int* fast_c_call_pc) {
   if (set_slots == SetIsolateDataSlots::kYes) {
     assm->PushRegisterLocal(kRootRegister);
-    *fast_c_call_pc = assm->I32ConstCodeAddress(0);
-    assm->PointerFromI32();
+    *fast_c_call_pc = assm->PushCodeAddress(0);
     assm->PointerStore(
         static_cast<uint32_t>(IsolateData::fast_c_call_caller_pc_offset()));
     assm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_fp_offset(),
@@ -651,7 +650,7 @@ void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
   static_assert(wasm::kGpParamRegisters[0] == kWasmImplicitArgRegister);
 
   EnterFrame(StackFrame::WASM_LIFTOFF_SETUP);
-  const int calling_pc = I32ConstCodeAddress(0);
+  const int calling_pc = PushCodeAddress(0);
   PopResultToRegister(liftoff::kScratchGp);
   PushWord(liftoff::kScratchGp);
   for (Register reg : wasm::kGpParamRegisters) PushWord(reg);

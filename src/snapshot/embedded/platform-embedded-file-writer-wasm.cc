@@ -383,6 +383,8 @@ void PlatformEmbeddedFileWriterWasm::EmitCodeSection() {
           code_relocations_.push_back(
               {kTagIndexLeb, offset, kExceptionTagSymbol, 0});
           break;
+        case WasmRelocation::Kind::kCodeOffset:
+          UNREACHABLE();
         case WasmRelocation::Kind::kCodeAddress: {
           CHECK_LT(relocation.value, size);
           uint32_t addend = blob_offset + relocation.value;

@@ -551,7 +551,7 @@ int AssembleCallCFunction(MacroAssembler* masm, Register function,
                           MachineRepresentation return_rep) {
   const uint32_t type_index =
       CCallTypeIndex(static_cast<int>(gp_arguments.size()), num_fp, return_rep);
-  const int caller_pc = masm->I32ConstCodeAddress(0);
+  const int caller_pc = masm->PushCodeAddress(0);
   masm->PopResultToRegister(w14);
   masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_pc_offset(),
                   w14);

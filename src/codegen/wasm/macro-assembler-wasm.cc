@@ -149,7 +149,7 @@ void MacroAssembler::PushHostStackAvailable() {
 }
 
 int MacroAssembler::PublishReturnAddress() {
-  const int return_address = I32ConstCodeAddress(pc_offset());
+  const int return_address = PushCodeAddress(pc_offset());
   GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   return return_address;
 }

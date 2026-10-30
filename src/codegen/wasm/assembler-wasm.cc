@@ -7,6 +7,7 @@
 #if V8_TARGET_ARCH_WASM
 
 #include <algorithm>
+#include <limits>
 
 #include "src/base/bits.h"
 #include "src/base/memory.h"
@@ -32,9 +33,10 @@ bool IsRewrittenAtInstall(WasmRelocation::Kind kind) {
   switch (kind) {
     case WasmRelocation::Kind::kFunctionIndex:
     case WasmRelocation::Kind::kFunctionPointer:
-    case WasmRelocation::Kind::kCodeAddress:
     case WasmRelocation::Kind::kCallEntryFunctionIndex:
+    case WasmRelocation::Kind::kCodeOffset:
       return true;
+    case WasmRelocation::Kind::kCodeAddress:
     case WasmRelocation::Kind::kTypeIndex:
     case WasmRelocation::Kind::kTableNumber:
     case WasmRelocation::Kind::kGlobalIndex:
@@ -216,13 +218,21 @@ std::vector<WasmRelocation> Assembler::ReadWasmRelocations(
     const RelocInfo* reference = it.rinfo();
     const Address offset =
         reference->pc() - reinterpret_cast<Address>(instructions.begin());
-    CHECK_LE(offset + wasm::kPaddedVarInt32Size, instructions.size());
     CHECK_LT(reference->data(),
              static_cast<intptr_t>(WasmRelocation::kKindCount));
+    const WasmRelocation::Kind kind =
+        static_cast<WasmRelocation::Kind>(reference->data());
+    const bool is_code_offset = kind == WasmRelocation::Kind::kCodeOffset;
+    CHECK_LE(offset + (is_code_offset ? kWasmPointerOps.padded_constant_size
+                                      : wasm::kPaddedVarInt32Size),
+             instructions.size());
+    const Address value = is_code_offset
+                              ? ReadPaddedPointer(reference->pc())
+                              : static_cast<Address>(static_cast<uint32_t>(
+                                    ReadPaddedI32(reference->pc())));
+    CHECK_LE(value, std::numeric_limits<uint32_t>::max());
     relocations.push_back(
-        {static_cast<WasmRelocation::Kind>(reference->data()),
-         static_cast<uint32_t>(offset),
-         static_cast<uint32_t>(ReadPaddedI32(reference->pc()))});
+        {kind, static_cast<uint32_t>(offset), static_cast<uint32_t>(value)});
   }
   return relocations;
 }
@@ -571,14 +581,29 @@ void Assembler::F64Const(double value) {
   pc_ += sizeof(value);
 }
 
-int Assembler::I32ConstCodeAddress(int target_offset) {
+int Assembler::PushCodeAddress(int target_offset) {
   DCHECK_LE(0, target_offset);
   DCHECK_LE(target_offset, pc_offset());
+  if (has_code_header_) return PushEntryRelativeCodeAddress(target_offset);
   EnsureSpace ensure_space(this);
   emit(WasmByte::kI32Const);
   const int position = pc_offset();
   emit_relocatable_u32v(WasmRelocation::Kind::kCodeAddress,
                         static_cast<uint32_t>(target_offset));
+  return position;
+}
+
+int Assembler::PushEntryRelativeCodeAddress(int target_offset) {
+  static_assert(wasm_builtin_abi::kCodeEntryParameter < 0x80);
+  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
+  emit(kWasmPointerOps.constant);
+  const int position = pc_offset();
+  RecordRelocInfo(RelocInfo::WASM_ABI_REFERENCE,
+                  static_cast<intptr_t>(WasmRelocation::Kind::kCodeOffset));
+  WritePaddedPointer(pc_, static_cast<Address>(target_offset));
+  pc_ += kWasmPointerOps.padded_constant_size;
+  emit_op(kWasmPointerOps.add);
   return position;
 }
 
@@ -658,6 +683,12 @@ void Assembler::PointerFromI32() {
 }
 
 void Assembler::PatchCodeAddress(int position, int target_offset) {
+  if (has_code_header_) {
+    DCHECK_LE(0, target_offset);
+    DCHECK_LE(target_offset, pc_offset());
+    PatchPointerConstPadded(position, static_cast<Address>(target_offset));
+    return;
+  }
   DCHECK_LT(0, position);
   DCHECK_LE(position + static_cast<int>(wasm::kPaddedVarInt32Size),
             pc_offset());
