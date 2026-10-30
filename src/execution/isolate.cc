@@ -2326,6 +2326,13 @@ class MinimalStackPrinter {
       PrintWasmFrame(wasm_inlined_summary.function_index(),
                      wasm_inlined_summary.script(),
                      wasm_inlined_summary.SourcePosition());
+#if V8_ENABLE_DRUMBRAKE
+    } else if (summary.IsWasmInterpreted()) {
+      const FrameSummary::WasmInterpretedFrameSummary& wasm_summary =
+          summary.AsWasmInterpreted();
+      PrintWasmFrame(wasm_summary.function_index(), wasm_summary.script(),
+                     wasm_summary.SourcePosition());
+#endif
 #endif  // V8_ENABLE_WEBASSEMBLY
     }
 
