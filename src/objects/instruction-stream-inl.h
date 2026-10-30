@@ -16,6 +16,10 @@
 #include "src/objects/code.h"
 #include "src/objects/objects-inl.h"  // For HeapObject::IsInstructionStream.
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
+
 // Has to be the last include (doesn't have include guards):
 #include "src/objects/object-macros.h"
 
@@ -178,6 +182,11 @@ void InstructionStream::Finalize(Tagged<Code> code,
       heap->isolate(), Tagged<InstructionStream>(this));
   code->Publish(heap->isolate());
   code->wrapper()->set_code(code);
+#if V8_TARGET_ARCH_WASM
+  if (!code->is_builtin()) {
+    CodeDispatch::RegisterHeapCode(desc, code->instruction_start());
+  }
+#endif
   code->FlushICache();
 }
 

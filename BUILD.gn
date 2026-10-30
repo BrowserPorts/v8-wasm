@@ -1855,6 +1855,14 @@ config("toolchain") {
       "-sSTACK_SIZE=2MB",
       "-sTABLE_BASE=1024",
       "-sWASM_LEGACY_EXCEPTIONS=0",
+      "-Wl,--export-if-defined=__stack_pointer",
+      "-Wl,--export-if-defined=v8_Default_embedded_exception_tag_",
+      "-Wl,--export-if-defined=v8_Default_embedded_fp_return0_",
+      "-Wl,--export-if-defined=v8_Default_embedded_fp_return1_",
+      "-Wl,--export-if-defined=v8_Default_embedded_pair_return_",
+      "-Wl,--export-if-defined=v8_Default_embedded_published_caller_pc_",
+      "-Wl,--export-if-defined=v8_wasm_generated_code_table",
+      "-Wl,--export-if-defined=v8_wasm_host_stack_used",
     ]
   }
   if (is_android && v8_android_log_stdout) {
@@ -5522,6 +5530,7 @@ v8_header_set("v8_internal_headers") {
       "src/codegen/wasm/assembler-wasm-inl.h",
       "src/codegen/wasm/assembler-wasm.h",
       "src/codegen/wasm/builtin-abi-wasm.h",
+      "src/codegen/wasm/code-dispatch-wasm.h",
       "src/codegen/wasm/constants-wasm.h",
       "src/codegen/wasm/interface-descriptors-wasm-inl.h",
       "src/codegen/wasm/macro-assembler-wasm.h",
@@ -6972,6 +6981,8 @@ v8_cluster_source_set("v8_base_without_compiler") {
   } else if (v8_current_cpu == "wasm") {
     sources += [
       "src/codegen/wasm/assembler-wasm.cc",
+      "src/codegen/wasm/call-entry-wasm.S",
+      "src/codegen/wasm/code-dispatch-wasm.cc",
       "src/codegen/wasm/cpu-wasm.cc",
       "src/codegen/wasm/host-stack-wasm.S",
       "src/codegen/wasm/macro-assembler-wasm.cc",

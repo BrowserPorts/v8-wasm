@@ -441,8 +441,11 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void CallIndirect(uint32_t type_index, uint32_t table_index);
   void ReturnCall(uint32_t function_index);
   void ReturnCallIndirect(uint32_t type_index, uint32_t table_index);
+  void CallCallEntry();
+  void ReturnCallCallEntry();
 
   uint32_t control_depth() const { return control_depth_; }
+  bool has_code_header() const { return has_code_header_; }
 
  protected:
   void BeginFunctionBody();
@@ -462,6 +465,8 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
     return static_cast<int>(reloc_info_writer.pos() - pc_);
   }
   void GrowBuffer();
+  void EmitCodeHeader();
+  void PatchCodeBodySize();
 
   void PatchInHeapNumberRequest(Address pc,
                                 Handle<HeapNumber> object) override {
@@ -485,6 +490,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   base::Vector<const uint8_t> relocation_info() const;
 
   uint32_t control_depth_ = 0;
+  bool has_code_header_ = false;
   RelocInfoWriter reloc_info_writer;
   bool label_dispatch_active_ = false;
   uint32_t dispatch_state_local_ = 0;

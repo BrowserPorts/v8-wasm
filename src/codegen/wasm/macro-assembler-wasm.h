@@ -60,6 +60,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void Ret();
   void DebugBreak();
   void Jump(const ExternalReference& reference);
+  void Jump(Address target, RelocInfo::Mode rmode);
 
   void LoadAddress(Register destination, ExternalReference source);
   void Abort(AbortReason reason);
@@ -97,6 +98,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void Move(Register dst, int32_t value);
   void Move(Register dst, int64_t value);
   void Move(Register dst, Tagged<Smi> smi);
+  void Move(Register dst, Address value, RelocInfo::Mode rmode);
   void Move(DoubleRegister dst, DoubleRegister src);
   void MoveNumber(Register dst, double value);
   void MoveDouble(DoubleRegister dst, double value);
@@ -155,6 +157,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void Claim(Register count, int unit_size = kSystemPointerSize);
 
   void Call(Register target);
+  void CallBuiltinEntry(Register entry);
   void CallBuiltin(Builtin builtin);
   void CallCFunction(uint32_t type_index);
   void TailCall(Register target);

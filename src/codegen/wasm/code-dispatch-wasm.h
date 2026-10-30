@@ -1,0 +1,40 @@
+// Copyright 2026 the V8 project authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef V8_CODEGEN_WASM_CODE_DISPATCH_WASM_H_
+#define V8_CODEGEN_WASM_CODE_DISPATCH_WASM_H_
+
+#include <cstddef>
+#include <cstdint>
+
+#include "src/base/vector.h"
+#include "src/common/globals.h"
+
+namespace v8 {
+namespace internal {
+
+class CodeDesc;
+
+class V8_EXPORT_PRIVATE CodeDispatch : public AllStatic {
+ public:
+  enum class Mobility : uint8_t { kFixed, kMovable };
+
+  static void RegisterInPlaceCode(const CodeDesc& desc);
+  static void RegisterHeapCode(const CodeDesc& desc, Address start);
+  static void RegisterInstalledCode(Address start, size_t instruction_size,
+                                    base::Vector<const uint8_t> relocation_info,
+                                    Mobility mobility);
+  static void MoveCode(Address from, Address to);
+  static void Release(Address start, size_t size);
+
+  static void EnterThread();
+  static Address Call(Address entry, size_t argc, const intptr_t* argv);
+  static Address CallEntryAddress();
+  static void CheckCallEntryTargetRange();
+};
+
+}  // namespace internal
+}  // namespace v8
+
+#endif  // V8_CODEGEN_WASM_CODE_DISPATCH_WASM_H_

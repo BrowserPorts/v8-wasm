@@ -979,7 +979,7 @@ void GenerateInterpreterDispatch(MacroAssembler* masm) {
   __ TryTable(WasmValType::kVoid, Assembler::CatchKind::kCatch,
               wasm_builtin_abi::kExceptionTagIndex, 0);
   __ PushUniformBuiltinArgs();
-  __ Call(kJavaScriptCallCodeStartRegister);
+  __ CallBuiltinEntry(kJavaScriptCallCodeStartRegister);
   __ PopResultToRegister(kReturnRegister0);
   __ End();
   __ Move(kInterpreterAccumulatorRegister, kReturnRegister0);

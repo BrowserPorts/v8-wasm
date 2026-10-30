@@ -12,11 +12,18 @@
 #include "src/objects/instruction-stream-inl.h"
 #include "src/objects/objects.h"
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
+
 namespace v8 {
 namespace internal {
 
 void InstructionStream::Relocate(WritableJitAllocation& jit_allocation,
                                  intptr_t delta) {
+#if V8_TARGET_ARCH_WASM
+  CodeDispatch::MoveCode(instruction_start() - delta, instruction_start());
+#endif
   Tagged<Code> code;
   if (!TryGetCodeUnchecked(&code, kAcquireLoad)) return;
   // This is called during evacuation and code.instruction_stream() will point

@@ -62,6 +62,7 @@ class PlatformEmbeddedFileWriterWasm {
   const char* const embedded_variant_;
   const EmbeddedData* const blob_;
   const std::vector<WasmRelocation> (&relocations_)[Builtins::kBuiltinCount];
+  const uint32_t function_import_count_;
 
   std::vector<Segment> segments_;
   std::vector<uint8_t> module_;

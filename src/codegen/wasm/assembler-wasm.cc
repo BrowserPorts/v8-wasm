@@ -13,6 +13,7 @@
 #include "src/codegen/assembler-inl.h"
 #include "src/codegen/code-desc.h"
 #include "src/codegen/safepoint-table-base.h"
+#include "src/codegen/wasm/code-dispatch-wasm.h"
 #include "src/execution/isolate.h"
 #include "src/objects/instruction-stream.h"
 #include "src/utils/memcopy.h"
@@ -25,9 +26,31 @@
 namespace v8 {
 namespace internal {
 
+namespace {
+
+bool IsRewrittenAtInstall(WasmRelocation::Kind kind) {
+  switch (kind) {
+    case WasmRelocation::Kind::kFunctionIndex:
+    case WasmRelocation::Kind::kFunctionPointer:
+    case WasmRelocation::Kind::kCodeAddress:
+    case WasmRelocation::Kind::kCallEntryFunctionIndex:
+      return true;
+    case WasmRelocation::Kind::kTypeIndex:
+    case WasmRelocation::Kind::kTableNumber:
+    case WasmRelocation::Kind::kGlobalIndex:
+    case WasmRelocation::Kind::kTagIndex:
+      return false;
+  }
+  UNREACHABLE();
+}
+
+}  // namespace
+
 bool CpuFeatures::SupportsSimd128() { return false; }
 
-void CpuFeatures::ProbeImpl(bool cross_compile) {}
+void CpuFeatures::ProbeImpl(bool cross_compile) {
+  CodeDispatch::CheckCallEntryTargetRange();
+}
 
 void CpuFeatures::PrintInformation() {}
 
@@ -168,6 +191,9 @@ void Assembler::GetCode(LocalIsolate* isolate, CodeDesc* desc,
                        handler_table_offset2, constant_pool_offset,
                        code_comments_offset, jump_table_info_offset,
                        reloc_info_offset);
+  if (has_code_header_ && buffer_->IsExternal()) {
+    CodeDispatch::RegisterInPlaceCode(*desc);
+  }
 }
 
 base::Vector<const uint8_t> Assembler::relocation_info() const {
@@ -191,8 +217,8 @@ std::vector<WasmRelocation> Assembler::ReadWasmRelocations(
     const Address offset =
         reference->pc() - reinterpret_cast<Address>(instructions.begin());
     CHECK_LE(offset + wasm::kPaddedVarInt32Size, instructions.size());
-    CHECK_LE(reference->data(),
-             static_cast<intptr_t>(WasmRelocation::Kind::kCodeAddress));
+    CHECK_LT(reference->data(),
+             static_cast<intptr_t>(WasmRelocation::kKindCount));
     relocations.push_back(
         {static_cast<WasmRelocation::Kind>(reference->data()),
          static_cast<uint32_t>(offset),
@@ -217,7 +243,27 @@ void Assembler::DataAlign(int m) {
 
 void Assembler::BeginFunctionBody() {
   DCHECK_EQ(0, control_depth_);
+  if (!options().generating_embedded_builtin) EmitCodeHeader();
   control_depth_ = 1;
+}
+
+void Assembler::EmitCodeHeader() {
+  DCHECK_EQ(0, pc_offset());
+  DCHECK(!has_code_header_);
+  static_assert(wasm_builtin_abi::kCodeIdOffset == 0);
+  static_assert(wasm_builtin_abi::kCodeBodySizeOffset == kUInt32Size);
+  dd(wasm_builtin_abi::kUnregisteredCodeId);
+  dd(0);
+  has_code_header_ = true;
+}
+
+void Assembler::PatchCodeBodySize() {
+  DCHECK(has_code_header_);
+  DCHECK_EQ(0, control_depth_);
+  base::WriteUnalignedValue<uint32_t>(
+      reinterpret_cast<Address>(buffer_start_ +
+                                wasm_builtin_abi::kCodeBodySizeOffset),
+      static_cast<uint32_t>(pc_offset()) - wasm_builtin_abi::kCodeHeaderSize);
 }
 
 void Assembler::bind(Label* label) {
@@ -469,7 +515,9 @@ void Assembler::emit_u32v_padded(uint32_t value) {
 
 void Assembler::emit_relocatable_u32v(WasmRelocation::Kind kind,
                                       uint32_t value) {
-  RecordRelocInfo(RelocInfo::WASM_ABI_REFERENCE, static_cast<intptr_t>(kind));
+  if (options().generating_embedded_builtin || IsRewrittenAtInstall(kind)) {
+    RecordRelocInfo(RelocInfo::WASM_ABI_REFERENCE, static_cast<intptr_t>(kind));
+  }
   emit_u32v_padded(value);
 }
 
@@ -674,6 +722,7 @@ void Assembler::End() {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kEnd);
   --control_depth_;
+  if (control_depth_ == 0 && has_code_header_) PatchCodeBodySize();
 }
 
 void Assembler::TryTable(WasmValType type, CatchKind kind, uint32_t tag,
@@ -757,6 +806,18 @@ void Assembler::ReturnCallIndirect(uint32_t type_index, uint32_t table_index) {
   emit(WasmByte::kReturnCallIndirect);
   emit_relocatable_u32v(WasmRelocation::Kind::kTypeIndex, type_index);
   emit_relocatable_u32v(WasmRelocation::Kind::kTableNumber, table_index);
+}
+
+void Assembler::CallCallEntry() {
+  if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
+  emit(WasmByte::kCall);
+  emit_relocatable_u32v(WasmRelocation::Kind::kCallEntryFunctionIndex, 0);
+}
+
+void Assembler::ReturnCallCallEntry() {
+  if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
+  emit(WasmByte::kReturnCall);
+  emit_relocatable_u32v(WasmRelocation::Kind::kCallEntryFunctionIndex, 0);
 }
 
 void Assembler::GrowBuffer() {

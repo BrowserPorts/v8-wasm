@@ -8,6 +8,7 @@
 
 #include "src/builtins/builtins-inl.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
+#include "src/codegen/wasm/code-dispatch-wasm.h"
 #include "src/execution/isolate.h"
 #include "src/snapshot/embedded/embedded-data.h"
 
@@ -38,7 +39,12 @@ Address WasmBuiltinDispatch::CallImpl(Isolate* isolate, Address entry,
   DCHECK_LE(argc, static_cast<size_t>(V8_WASM_STACK_POINTER_PARAMETER));
   const Builtin builtin =
       OffHeapInstructionStream::TryLookupCode(isolate, entry);
-  CHECK(Builtins::IsBuiltinId(builtin));
+  if (!Builtins::IsBuiltinId(builtin)) {
+    return CodeDispatch::Call(entry, argc, argv);
+  }
+#ifndef V8_JITLESS
+  CodeDispatch::EnterThread();
+#endif
   std::array<intptr_t, kNumRegs> gp{};
   for (size_t index = 0; index < argc; ++index) gp[index] = argv[index];
   const intptr_t result =

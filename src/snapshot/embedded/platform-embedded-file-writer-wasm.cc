@@ -33,6 +33,7 @@ enum SectionId : uint8_t {
 };
 
 enum ImportKind : uint8_t {
+  kFunctionImport = 0,
   kTableImport = 1,
   kMemoryImport = 2,
   kGlobalImport = 3,
@@ -116,6 +117,20 @@ constexpr uint32_t kFirstGlobalSymbol = kFirstSegmentSymbol + kSegmentCount;
 constexpr uint32_t kExceptionTagSymbol = kFirstGlobalSymbol + kAbiGlobalCount;
 constexpr uint32_t kFunctionTableSymbol = kExceptionTagSymbol + 1;
 constexpr uint32_t kSymbolCount = kFunctionTableSymbol + 1;
+constexpr uint32_t kCallEntrySymbol = kSymbolCount;
+constexpr char kCallEntryName[] = "v8_wasm_call_entry";
+
+bool UsesCallEntry(
+    const std::vector<WasmRelocation> (&relocations)[Builtins::kBuiltinCount]) {
+  for (const std::vector<WasmRelocation>& builtin_relocations : relocations) {
+    for (const WasmRelocation& relocation : builtin_relocations) {
+      if (relocation.kind == WasmRelocation::Kind::kCallEntryFunctionIndex) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 void EmitU32V(std::vector<uint8_t>* bytes, uint32_t value) {
   size_t offset = bytes->size();
@@ -151,7 +166,8 @@ PlatformEmbeddedFileWriterWasm::PlatformEmbeddedFileWriterWasm(
     const std::vector<WasmRelocation> (&relocations)[Builtins::kBuiltinCount])
     : embedded_variant_(embedded_variant),
       blob_(blob),
-      relocations_(relocations) {
+      relocations_(relocations),
+      function_import_count_(UsesCallEntry(relocations) ? 1 : 0) {
   uint32_t code_size = blob->code_size();
   uint32_t data_size = blob->data_size();
   AddSegment("embedded_blob_code_", kCodeAlignment,
@@ -226,7 +242,13 @@ void PlatformEmbeddedFileWriterWasm::EmitTypeSection() {
 
 void PlatformEmbeddedFileWriterWasm::EmitImportSection() {
   std::vector<uint8_t> payload;
-  EmitU32V(&payload, 2 + ImportedGlobalCount());
+  EmitU32V(&payload, 2 + ImportedGlobalCount() + function_import_count_);
+  if (function_import_count_ != 0) {
+    EmitName(&payload, "env");
+    EmitName(&payload, kCallEntryName);
+    payload.push_back(kFunctionImport);
+    EmitU32V(&payload, wasm_builtin_abi::kCallEntryTypeIndex);
+  }
   EmitName(&payload, "env");
   EmitName(&payload, "__linear_memory");
   payload.push_back(kMemoryImport);
@@ -321,9 +343,15 @@ void PlatformEmbeddedFileWriterWasm::EmitCodeSection() {
       switch (relocation.kind) {
         case WasmRelocation::Kind::kFunctionIndex:
           CHECK_LT(relocation.value, kBuiltinCount);
-          PatchPaddedLeb(field, relocation.value);
+          PatchPaddedLeb(field, function_import_count_ + relocation.value);
           code_relocations_.push_back(
               {kFunctionIndexLeb, offset, relocation.value, 0});
+          break;
+        case WasmRelocation::Kind::kCallEntryFunctionIndex:
+          CHECK_EQ(function_import_count_, 1u);
+          PatchPaddedLeb(field, 0);
+          code_relocations_.push_back(
+              {kFunctionIndexLeb, offset, kCallEntrySymbol, 0});
           break;
         case WasmRelocation::Kind::kFunctionPointer:
           CHECK_LT(relocation.value, kBuiltinCount);
@@ -403,12 +431,13 @@ void PlatformEmbeddedFileWriterWasm::EmitLinkingSection() {
   }
 
   std::vector<uint8_t> symbols;
-  EmitU32V(&symbols, kSymbolCount);
+  EmitU32V(&symbols, kSymbolCount + function_import_count_);
   for (Builtin builtin = Builtins::kFirst; builtin <= Builtins::kLast;
        ++builtin) {
     symbols.push_back(kFunctionSymbolKind);
     EmitU32V(&symbols, kVisibilityHidden);
-    EmitU32V(&symbols, Builtins::ToInt(builtin));
+    EmitU32V(&symbols, function_import_count_ +
+                           static_cast<uint32_t>(Builtins::ToInt(builtin)));
     EmitName(&symbols, BuiltinSymbolName(builtin));
   }
   for (uint32_t index = 0; index < kSegmentCount; ++index) {
@@ -433,10 +462,15 @@ void PlatformEmbeddedFileWriterWasm::EmitLinkingSection() {
   symbols.push_back(kTagSymbolKind);
   EmitU32V(&symbols, kVisibilityHidden);
   EmitU32V(&symbols, 0);
-  EmitName(&symbols, SymbolName("embedded_exception_tag_"));
+  EmitName(&symbols, SymbolName(wasm_builtin_abi::kExceptionTagEmbeddedName));
   symbols.push_back(kTableSymbolKind);
   EmitU32V(&symbols, kUndefined);
   EmitU32V(&symbols, 0);
+  if (function_import_count_ != 0) {
+    symbols.push_back(kFunctionSymbolKind);
+    EmitU32V(&symbols, kUndefined);
+    EmitU32V(&symbols, 0);
+  }
 
   std::vector<uint8_t> payload;
   EmitName(&payload, "linking");

@@ -28,9 +28,10 @@ namespace v8 {
 namespace internal {
 
 void MacroAssembler::CodeEntry() {
-  if (!Builtins::IsBuiltinId(builtin())) return;
-  const Builtins::Kind kind = Builtins::KindOf(builtin());
-  if (kind != Builtins::ASM && kind != Builtins::CPP) return;
+  if (Builtins::IsBuiltinId(builtin())) {
+    const Builtins::Kind kind = Builtins::KindOf(builtin());
+    if (kind != Builtins::ASM && kind != Builtins::CPP) return;
+  }
   EmitUniformPrologue();
 }
 
@@ -183,6 +184,14 @@ void MacroAssembler::Ret() {
 void MacroAssembler::DebugBreak() { emit_op(WasmByte::kUnreachable); }
 
 void MacroAssembler::Jump(const ExternalReference& reference) { Trap(); }
+
+void MacroAssembler::Jump(Address target, RelocInfo::Mode rmode) {
+  DCHECK(RelocInfo::IsNoInfo(rmode));
+  DCHECK(!options().isolate_independent_code);
+  PushUniformBuiltinArgs();
+  PointerConst(target);
+  ReturnCallCallEntry();
+}
 
 void MacroAssembler::LoadAddress(Register destination,
                                  ExternalReference source) {
@@ -380,6 +389,15 @@ void MacroAssembler::Move(Register dst, int64_t value) {
 
 void MacroAssembler::Move(Register dst, Tagged<Smi> smi) {
   Move(dst, static_cast<int32_t>(smi.ptr()));
+}
+
+void MacroAssembler::Move(Register dst, Address value, RelocInfo::Mode rmode) {
+  if (RelocInfo::IsNoInfo(rmode)) {
+    PointerConst(value);
+  } else {
+    PointerConstRelocated(value, rmode);
+  }
+  PopPointerToRegister(dst);
 }
 
 void MacroAssembler::Move(DoubleRegister dst, DoubleRegister src) {
@@ -715,8 +733,19 @@ void MacroAssembler::PushImm32(int32_t value) {
 }
 
 void MacroAssembler::Call(Register target) {
+#ifdef V8_JITLESS
+  CallBuiltinEntry(target);
+#else
   const int return_address = PublishReturnAddress();
   PushRegisterLocal(target);
+  CallCallEntry();
+  BindReturnAddress(return_address);
+#endif
+}
+
+void MacroAssembler::CallBuiltinEntry(Register entry) {
+  const int return_address = PublishReturnAddress();
+  PushRegisterLocal(entry);
   CallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
                wasm_builtin_abi::kFunctionTableIndex);
   BindReturnAddress(return_address);
@@ -736,8 +765,12 @@ void MacroAssembler::CallCFunction(uint32_t type_index) {
 
 void MacroAssembler::TailCall(Register target) {
   PushRegisterLocal(target);
+#ifdef V8_JITLESS
   ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
                      wasm_builtin_abi::kFunctionTableIndex);
+#else
+  ReturnCallCallEntry();
+#endif
 }
 
 void MacroAssembler::TailCallBuiltin(Builtin builtin) {

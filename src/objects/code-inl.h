@@ -780,7 +780,7 @@ DEF_GETTER(Code, instruction_start, Address) {
 
 Address Code::call_entrypoint() const {
 #if V8_TARGET_ARCH_WASM
-  DCHECK(is_builtin());
+  if (!is_builtin()) return instruction_start();
   return Builtins::CallEntrypointOf(builtin_id());
 #else
   return instruction_start();

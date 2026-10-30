@@ -23,6 +23,10 @@
 #include "src/sandbox/sandbox.h"
 #include "src/utils/memcopy.h"
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
+
 #if V8_LIBC_BIONIC
 #include <malloc.h>
 #endif
@@ -288,6 +292,9 @@ size_t VirtualMemory::Release(Address free_start) {
   const size_t old_size = region_.size();
   const size_t free_size = old_size - (free_start - region_.begin());
   CHECK(InVM(free_start, free_size));
+#if V8_TARGET_ARCH_WASM
+  CodeDispatch::Release(free_start, free_size);
+#endif
   region_.set_size(old_size - free_size);
   ReleasePages(page_allocator_, reinterpret_cast<void*>(region_.begin()),
                old_size, region_.size());
@@ -300,6 +307,9 @@ void VirtualMemory::Free() {
   // inside the allocated region.
   v8::PageAllocator* page_allocator = page_allocator_;
   base::AddressRegion region = region_;
+#if V8_TARGET_ARCH_WASM
+  CodeDispatch::Release(region.begin(), region.size());
+#endif
   Reset();
   // FreePages expects size to be aligned to allocation granularity however
   // ReleasePages may leave size at only commit granularity. Align it here.

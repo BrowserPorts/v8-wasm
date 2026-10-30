@@ -759,7 +759,7 @@ void CodeGenerator::AssembleBlockEntry(const InstructionBlock* block) {
     for (const InstructionBlock* b : instructions()->ao_blocks()) {
       if (!b->omitted_by_jump_threading()) ++block_count;
     }
-    __ EmitUniformPrologue();
+    if (__ control_depth() == 0) __ EmitUniformPrologue();
     __ EmitDispatchScaffold(block_count);
   }
   if (!block->omitted_by_jump_threading()) {
@@ -843,7 +843,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RpoNumber handler = begin_call();
       LoadEntryFromBuiltinIndex(masm(), i.InputRegister(0), w15);
       __ PushUniformBuiltinArgs();
-      __ Call(w15);
+      __ CallBuiltinEntry(w15);
       RecordCallPosition(instr);
       AssembleCallResults(masm(), instr);
       end_call(handler);

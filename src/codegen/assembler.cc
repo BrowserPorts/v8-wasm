@@ -128,6 +128,10 @@ class ExternalAssemblerBufferImpl : public AssemblerBuffer {
     FATAL("Cannot grow external assembler buffer");
   }
 
+#if V8_TARGET_ARCH_WASM
+  bool IsExternal() const override { return true; }
+#endif
+
   void* operator new(std::size_t count);
   void operator delete(void* ptr) noexcept;
 

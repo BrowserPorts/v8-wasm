@@ -7,6 +7,10 @@
 
 #define V8_WASM_UNIFORM_PARAMETER_COUNT 32
 #define V8_WASM_STACK_POINTER_PARAMETER 12
+#define V8_WASM_CALL_ENTRY_TARGET_PARAMETER 32
+#define V8_WASM_CALL_ENTRY_ID_LOCAL 33
+#define V8_WASM_INSTALLER_ID_LOCAL 32
+#define V8_WASM_REDISPATCH_CODE_ID 1
 
 #define V8_WASM_UNIFORM_PARAMETERS(FIRST_GP, GP, SP, FP) \
   FIRST_GP(0)                                            \
@@ -75,7 +79,10 @@ struct WasmRelocation {
     kGlobalIndex,
     kTagIndex,
     kCodeAddress,
+    kCallEntryFunctionIndex,
   };
+  static constexpr uint8_t kKindCount =
+      static_cast<uint8_t>(Kind::kCallEntryFunctionIndex) + 1;
 
   Kind kind;
   uint32_t offset;
@@ -85,6 +92,7 @@ struct WasmRelocation {
 namespace wasm_builtin_abi {
 
 inline constexpr uint32_t kFunctionTableIndex = 0;
+inline constexpr uint32_t kGeneratedCodeTableIndex = 1;
 inline constexpr uint32_t kFunctionTableBase = 1024;
 inline constexpr uint32_t kExceptionTagIndex = 0;
 
@@ -114,7 +122,16 @@ inline constexpr uint32_t kFirstF64CallTypeIndex =
 inline constexpr uint32_t kRuntimePairCallTypeIndex =
     kFirstF64CallTypeIndex + kMaxCCallArity + 1;
 inline constexpr uint32_t kWideI32CallTypeIndex = kRuntimePairCallTypeIndex + 1;
-inline constexpr uint32_t kTypeCount = kWideI32CallTypeIndex + 1;
+inline constexpr uint32_t kCallEntryTypeIndex = kWideI32CallTypeIndex + 1;
+inline constexpr uint32_t kTypeCount = kCallEntryTypeIndex + 1;
+
+inline constexpr uint32_t kCodeIdOffset = 0;
+inline constexpr uint32_t kCodeBodySizeOffset = kCodeIdOffset + kUInt32Size;
+inline constexpr uint32_t kCodeHeaderSize = kCodeBodySizeOffset + kUInt32Size;
+inline constexpr uint32_t kInvalidCodeId = 0;
+inline constexpr uint32_t kRedispatchCodeId = V8_WASM_REDISPATCH_CODE_ID;
+inline constexpr uint32_t kFirstAssignedCodeId = kRedispatchCodeId + 1;
+inline constexpr uint32_t kUnregisteredCodeId = 0xffffffff;
 
 constexpr uint32_t I32CallTypeIndex(uint32_t arity) {
   return kFirstI32CallTypeIndex + arity;
@@ -128,10 +145,19 @@ constexpr uint32_t F64CallTypeIndex(uint32_t arity) {
 
 static_assert(V8_WASM_UNIFORM_PARAMETER_COUNT == 2 * kNumRegs);
 static_assert(V8_WASM_STACK_POINTER_PARAMETER == kStackPointerRegister.code());
+static_assert(V8_WASM_CALL_ENTRY_TARGET_PARAMETER ==
+              V8_WASM_UNIFORM_PARAMETER_COUNT);
+static_assert(V8_WASM_CALL_ENTRY_ID_LOCAL ==
+              V8_WASM_CALL_ENTRY_TARGET_PARAMETER + 1);
+static_assert(V8_WASM_INSTALLER_ID_LOCAL == V8_WASM_UNIFORM_PARAMETER_COUNT);
+
+inline constexpr uint32_t kCodeEntryParameter = V8_WASM_STACK_POINTER_PARAMETER;
 
 inline constexpr WasmValType kPointerType =
     kSystemPointerSize == kInt64Size ? WasmValType::kI64 : WasmValType::kI32;
 inline constexpr WasmValType kGeneralRegisterType = kPointerType;
+inline constexpr WasmValType kFunctionTableIndexType = kPointerType;
+inline constexpr WasmValType kGeneratedCodeTableIndexType = WasmValType::kI32;
 
 struct AbiGlobal {
   WasmValType type;
@@ -148,6 +174,7 @@ inline constexpr AbiGlobal kAbiGlobals[] = {
     {WasmValType::kI32, nullptr, "v8_wasm_host_stack_used"},
 };
 inline constexpr uint32_t kAbiGlobalCount = std::size(kAbiGlobals);
+inline constexpr char kExceptionTagEmbeddedName[] = "embedded_exception_tag_";
 
 static_assert(kAbiGlobals[kStackPointerGlobalIndex].imported_name != nullptr);
 static_assert(kAbiGlobals[kHostStackUsedGlobalIndex].imported_name != nullptr);
@@ -175,6 +202,13 @@ inline void ForEachType(EmitType emit_type) {
   static_assert(std::size(kUniformParameters) ==
                 V8_WASM_UNIFORM_PARAMETER_COUNT);
   static constexpr uint8_t kUniformResults[] = {kGeneral};
+#define V8_WASM_GENERAL_TYPE(index) kGeneral,
+#define V8_WASM_FLOAT_TYPE(index) kF64,
+  static constexpr uint8_t kCallEntryParameters[] = {V8_WASM_UNIFORM_PARAMETERS(
+      V8_WASM_GENERAL_TYPE, V8_WASM_GENERAL_TYPE, V8_WASM_GENERAL_TYPE,
+      V8_WASM_FLOAT_TYPE) kPointer};
+#undef V8_WASM_GENERAL_TYPE
+#undef V8_WASM_FLOAT_TYPE
   static constexpr uint8_t kRuntimeCallParameters[] = {kI32, kPointer,
                                                        kPointer};
   static constexpr uint8_t kRuntimeCallResults[] = {kPointer};
@@ -214,6 +248,8 @@ inline void ForEachType(EmitType emit_type) {
   emit_type(base::VectorOf(kRuntimeCallParameters),
             base::VectorOf(kRuntimePairCallResults));
   emit_type(i32_parameters, base::VectorOf(kI32Results));
+  emit_type(base::VectorOf(kCallEntryParameters),
+            base::VectorOf(kUniformResults));
 }
 
 inline void EmitTypeSection(std::vector<uint8_t>* bytes) {

@@ -276,6 +276,9 @@ class AssemblerBuffer {
   // destructed), but not written.
   virtual std::unique_ptr<AssemblerBuffer> Grow(int new_size)
       V8_WARN_UNUSED_RESULT = 0;
+#if V8_TARGET_ARCH_WASM
+  virtual bool IsExternal() const { return false; }
+#endif
 };
 
 // Describes a HeapObject slot containing a pointer to another HeapObject. Such
