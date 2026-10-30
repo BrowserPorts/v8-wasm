@@ -603,7 +603,7 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
         UncheckedParameter<Object>(WriteBarrierDescriptor::kObject));
 
     CallCFunctionWithCallerSavedRegisters(
-        function, MachineTypeOf<Int32T>::value, fp_mode,
+        function, std::nullopt, fp_mode,
         std::make_pair(MachineTypeOf<IntPtrT>::value, object),
         std::make_pair(MachineTypeOf<IntPtrT>::value, address),
         std::make_pair(MachineTypeOf<ExternalReference>::value,

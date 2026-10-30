@@ -1077,10 +1077,9 @@ class V8_EXPORT_PRIVATE RawMachineAssembler {
 
   // Call to a C function, while saving/restoring caller registers.
   template <class... CArgs>
-  Node* CallCFunctionWithCallerSavedRegisters(Node* function,
-                                              MachineType return_type,
-                                              SaveFPRegsMode mode,
-                                              CArgs... cargs) {
+  Node* CallCFunctionWithCallerSavedRegisters(
+      Node* function, std::optional<MachineType> return_type,
+      SaveFPRegsMode mode, CArgs... cargs) {
     static_assert(
         std::conjunction_v<std::is_convertible<CArgs, CFunctionArg>...>,
         "invalid argument types");
@@ -1089,8 +1088,8 @@ class V8_EXPORT_PRIVATE RawMachineAssembler {
   }
 
   Node* CallCFunctionWithCallerSavedRegisters(
-      Node* function, MachineType return_type, SaveFPRegsMode mode,
-      std::initializer_list<CFunctionArg> args);
+      Node* function, std::optional<MachineType> return_type,
+      SaveFPRegsMode mode, std::initializer_list<CFunctionArg> args);
 
   // ===========================================================================
   // The following utility methods deal with control flow, hence might switch

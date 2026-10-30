@@ -1596,9 +1596,9 @@ Node* CodeAssembler::CallCFunctionWithoutFunctionDescriptor(
 }
 
 Node* CodeAssembler::CallCFunctionWithCallerSavedRegisters(
-    Node* function, MachineType return_type, SaveFPRegsMode mode,
+    Node* function, std::optional<MachineType> return_type, SaveFPRegsMode mode,
     std::initializer_list<CodeAssembler::CFunctionArg> args) {
-  DCHECK(return_type.LessThanOrEqualPointerSize());
+  DCHECK(!return_type || return_type->LessThanOrEqualPointerSize());
   return raw_assembler()->CallCFunctionWithCallerSavedRegisters(
       function, return_type, mode, args);
 }

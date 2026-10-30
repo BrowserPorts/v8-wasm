@@ -1642,10 +1642,9 @@ class V8_EXPORT_PRIVATE CodeAssembler {
 
   // Call to a C function, while saving/restoring caller registers.
   template <class... CArgs>
-  Node* CallCFunctionWithCallerSavedRegisters(Node* function,
-                                              MachineType return_type,
-                                              SaveFPRegsMode mode,
-                                              CArgs... cargs) {
+  Node* CallCFunctionWithCallerSavedRegisters(
+      Node* function, std::optional<MachineType> return_type,
+      SaveFPRegsMode mode, CArgs... cargs) {
     static_assert(
         std::conjunction_v<std::is_convertible<CArgs, CFunctionArg>...>,
         "invalid argument types");
@@ -1688,8 +1687,8 @@ class V8_EXPORT_PRIVATE CodeAssembler {
       std::initializer_list<CFunctionArg> args);
 
   Node* CallCFunctionWithCallerSavedRegisters(
-      Node* function, MachineType return_type, SaveFPRegsMode mode,
-      std::initializer_list<CFunctionArg> args);
+      Node* function, std::optional<MachineType> return_type,
+      SaveFPRegsMode mode, std::initializer_list<CFunctionArg> args);
 
   Node* CallRuntimeImpl(Runtime::FunctionId function, TNode<Object> context,
                         std::initializer_list<TNode<Object>> args);

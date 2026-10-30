@@ -789,7 +789,7 @@ Node* RawMachineAssembler::CallCFunctionWithoutFunctionDescriptor(
 }
 
 Node* RawMachineAssembler::CallCFunctionWithCallerSavedRegisters(
-    Node* function, MachineType return_type, SaveFPRegsMode mode,
+    Node* function, std::optional<MachineType> return_type, SaveFPRegsMode mode,
     std::initializer_list<RawMachineAssembler::CFunctionArg> args) {
   return CallCFunctionImpl(this, function, return_type, args, true, mode,
                            kHasFunctionDescriptor);
