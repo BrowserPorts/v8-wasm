@@ -731,21 +731,6 @@ void WasmEngine::AsyncCompile(
   int compilation_id = next_compilation_id_.fetch_add(1);
   TRACE_EVENT("v8.wasm", "wasm.AsyncCompile", "id", compilation_id);
 
-  if (v8_flags.wasm_jitless) {
-    // Asynchronous compilation disabled; fall back on synchronous compilation.
-    ErrorThrower thrower(isolate, api_method_name_for_errors);
-    MaybeDirectHandle<WasmModuleObject> module_object;
-    module_object = SyncCompile(isolate, enabled, std::move(compile_imports),
-                                &thrower, std::move(bytes));
-    if (thrower.error()) {
-      resolver->OnCompilationFailed(thrower.Reify());
-      return;
-    }
-    DirectHandle<WasmModuleObject> module = module_object.ToHandleChecked();
-    resolver->OnCompilationSucceeded(module);
-    return;
-  }
-
   // If the --wasm-test-streaming flag is set, we use the streaming compilation
   // path even for non-streaming compilation (e.g. {WebAssembly.compile}).
   // This allows testing the streaming pipeline (which normally depends on the
