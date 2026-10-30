@@ -34,17 +34,24 @@ void MacroAssembler::CodeEntry() {
   EmitUniformPrologue();
 }
 
+void MacroAssembler::EmitRegisterLocalDeclarations(uint32_t group_count) {
+  static_assert(kI64Bank == kI32Bank + kNumRegs);
+  static_assert(kF64Bank == kI64Bank + kNumRegs);
+  emit_u32v(group_count);
+  emit_u32v(kNumRegs);
+  emit_valtype(wasm_builtin_abi::kGeneralRegisterType);
+  emit_u32v(kNumRegs);
+  emit_valtype(WasmValType::kI64);
+  emit_u32v(kNumRegs);
+  emit_valtype(WasmValType::kF64);
+}
+
 void MacroAssembler::EmitUniformPrologue() {
+  static_assert(kHostStackLocal == kStateLocal + 1);
   BeginFunctionBody();
   {
     EnsureSpace ensure_space(this);
-    emit_u32v(4);
-    emit_u32v(kNumRegs);
-    emit_valtype(WasmValType::kI32);
-    emit_u32v(kNumRegs);
-    emit_valtype(WasmValType::kI64);
-    emit_u32v(kNumRegs);
-    emit_valtype(WasmValType::kF64);
+    EmitRegisterLocalDeclarations(4);
     emit_u32v(2);
     emit_valtype(WasmValType::kI32);
   }
@@ -58,13 +65,7 @@ void MacroAssembler::EmitWasmCodePrologue() {
   BeginFunctionBody();
   {
     EnsureSpace ensure_space(this);
-    emit_u32v(5);
-    emit_u32v(kNumRegs);
-    emit_valtype(WasmValType::kI32);
-    emit_u32v(kNumRegs);
-    emit_valtype(WasmValType::kI64);
-    emit_u32v(kNumRegs);
-    emit_valtype(WasmValType::kF64);
+    EmitRegisterLocalDeclarations(5);
     emit_u32v(3);
     emit_valtype(WasmValType::kI32);
     simd128_local_count_position_ = pc_offset();

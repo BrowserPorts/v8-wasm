@@ -250,15 +250,6 @@ enum class WasmAtomicOpcode : uint8_t {
   kI32AtomicCompareExchange16U = 0x4b,
 };
 
-enum class WasmValType : uint8_t {
-  kI32 = 0x7f,
-  kI64 = 0x7e,
-  kF64 = 0x7c,
-  kV128 = 0x7b,
-  kExnRef = 0x69,
-  kVoid = 0x40,
-};
-
 struct WasmPointerOps {
   WasmValType type;
   WasmByte constant;

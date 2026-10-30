@@ -192,7 +192,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   using Assembler::Call;
   using Assembler::CallIndirect;
 
-  static constexpr uint32_t kRegisterLocalBase = 2 * kNumRegs;
+  static constexpr uint32_t kRegisterLocalBase =
+      V8_WASM_UNIFORM_PARAMETER_COUNT;
   static constexpr uint32_t kStateLocal = kRegisterLocalBase + 3 * kNumRegs;
   static constexpr uint32_t kHostStackLocal = kStateLocal + 1;
 
@@ -210,6 +211,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void PatchInHeapNumberRequest(Address pc, Handle<HeapNumber> object) final;
 
+  void EmitRegisterLocalDeclarations(uint32_t group_count);
   void CopyUniformParametersToRegisters();
   uint32_t PushAddress(Register base, int32_t offset);
   void PushPointerRegister(Register reg);

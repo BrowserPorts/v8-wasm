@@ -69,54 +69,42 @@ enum RelocationType : uint8_t {
 
 constexpr uint32_t kLinkingVersion = 2;
 constexpr uint8_t kFuncRefType = 0x70;
-constexpr uint8_t kI32Type = 0x7f;
-constexpr uint8_t kF64Type = 0x7c;
 constexpr uint8_t kMutableGlobal = 0x01;
 constexpr uint8_t kLimitsNoMaximum = 0x00;
 constexpr uint8_t kExceptionAttribute = 0x00;
 constexpr uint8_t kActiveDataSegment = 0x00;
 constexpr uint8_t kI32ConstOpcode = 0x41;
+constexpr uint8_t kI64ConstOpcode = 0x42;
 constexpr uint8_t kF64ConstOpcode = 0x44;
 constexpr uint8_t kEndOpcode = 0x0b;
 
 constexpr uint32_t kBuiltinCount = Builtins::kBuiltinCount;
 
-struct AbiGlobal {
-  uint8_t type;
-  const char* name;
-};
-
-constexpr AbiGlobal kAbiGlobals[] = {
-    {kI32Type, "embedded_pair_return_"},
-    {kI32Type, "embedded_published_caller_pc_"},
-    {kI32Type, nullptr},
-    {kF64Type, "embedded_fp_return0_"},
-    {kF64Type, "embedded_fp_return1_"},
-    {kI32Type, nullptr},
-};
-constexpr uint32_t kGlobalCount = std::size(kAbiGlobals);
-constexpr uint32_t kImportedGlobalCount = 2;
-
-static_assert(wasm_builtin_abi::kPairReturnGlobalIndex == 0);
-static_assert(wasm_builtin_abi::kPublishedCallerPcGlobalIndex == 1);
-static_assert(wasm_builtin_abi::kStackPointerGlobalIndex == 2);
-static_assert(wasm_builtin_abi::kFPReturn0GlobalIndex == 3);
-static_assert(wasm_builtin_abi::kFPReturn1GlobalIndex == 4);
-static_assert(wasm_builtin_abi::kHostStackUsedGlobalIndex == 5);
+using wasm_builtin_abi::kAbiGlobalCount;
+using wasm_builtin_abi::kAbiGlobals;
 
 constexpr bool IsImportedGlobal(uint32_t abi_index) {
-  return abi_index == wasm_builtin_abi::kStackPointerGlobalIndex ||
-         abi_index == wasm_builtin_abi::kHostStackUsedGlobalIndex;
+  return kAbiGlobals[abi_index].imported_name != nullptr;
+}
+
+constexpr uint32_t ImportedGlobalCount() {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < kAbiGlobalCount; ++i) {
+    if (IsImportedGlobal(i)) ++count;
+  }
+  return count;
 }
 
 constexpr uint32_t ObjectGlobalIndex(uint32_t abi_index) {
-  if (abi_index == wasm_builtin_abi::kStackPointerGlobalIndex) return 0;
-  if (abi_index == wasm_builtin_abi::kHostStackUsedGlobalIndex) return 1;
-  uint32_t index = kImportedGlobalCount;
+  uint32_t index = IsImportedGlobal(abi_index) ? 0 : ImportedGlobalCount();
   for (uint32_t i = 0; i < abi_index; ++i) {
-    if (!IsImportedGlobal(i)) ++index;
+    if (IsImportedGlobal(i) == IsImportedGlobal(abi_index)) ++index;
   }
   return index;
+}
+
+constexpr uint8_t ValueTypeByte(WasmValType type) {
+  return static_cast<uint8_t>(type);
 }
 
 constexpr uint32_t kCodeSegment = 0;
@@ -125,7 +113,7 @@ constexpr uint32_t kSegmentCount = 5;
 
 constexpr uint32_t kFirstSegmentSymbol = kBuiltinCount;
 constexpr uint32_t kFirstGlobalSymbol = kFirstSegmentSymbol + kSegmentCount;
-constexpr uint32_t kExceptionTagSymbol = kFirstGlobalSymbol + kGlobalCount;
+constexpr uint32_t kExceptionTagSymbol = kFirstGlobalSymbol + kAbiGlobalCount;
 constexpr uint32_t kFunctionTableSymbol = kExceptionTagSymbol + 1;
 constexpr uint32_t kSymbolCount = kFunctionTableSymbol + 1;
 
@@ -238,7 +226,7 @@ void PlatformEmbeddedFileWriterWasm::EmitTypeSection() {
 
 void PlatformEmbeddedFileWriterWasm::EmitImportSection() {
   std::vector<uint8_t> payload;
-  EmitU32V(&payload, 4);
+  EmitU32V(&payload, 2 + ImportedGlobalCount());
   EmitName(&payload, "env");
   EmitName(&payload, "__linear_memory");
   payload.push_back(kMemoryImport);
@@ -250,16 +238,14 @@ void PlatformEmbeddedFileWriterWasm::EmitImportSection() {
   payload.push_back(kFuncRefType);
   payload.push_back(kLimitsNoMaximum);
   EmitU32V(&payload, 0);
-  EmitName(&payload, "env");
-  EmitName(&payload, "__stack_pointer");
-  payload.push_back(kGlobalImport);
-  payload.push_back(kI32Type);
-  payload.push_back(kMutableGlobal);
-  EmitName(&payload, "env");
-  EmitName(&payload, "v8_wasm_host_stack_used");
-  payload.push_back(kGlobalImport);
-  payload.push_back(kI32Type);
-  payload.push_back(kMutableGlobal);
+  for (uint32_t index = 0; index < kAbiGlobalCount; ++index) {
+    if (!IsImportedGlobal(index)) continue;
+    EmitName(&payload, "env");
+    EmitName(&payload, kAbiGlobals[index].imported_name);
+    payload.push_back(kGlobalImport);
+    payload.push_back(ValueTypeByte(kAbiGlobals[index].type));
+    payload.push_back(kMutableGlobal);
+  }
   EmitSection(kImportSectionId, payload);
 }
 
@@ -282,17 +268,27 @@ void PlatformEmbeddedFileWriterWasm::EmitTagSection() {
 
 void PlatformEmbeddedFileWriterWasm::EmitGlobalSection() {
   std::vector<uint8_t> payload;
-  EmitU32V(&payload, kGlobalCount - kImportedGlobalCount);
-  for (uint32_t index = 0; index < kGlobalCount; ++index) {
+  EmitU32V(&payload, kAbiGlobalCount - ImportedGlobalCount());
+  for (uint32_t index = 0; index < kAbiGlobalCount; ++index) {
     if (IsImportedGlobal(index)) continue;
-    payload.push_back(kAbiGlobals[index].type);
+    const WasmValType type = kAbiGlobals[index].type;
+    payload.push_back(ValueTypeByte(type));
     payload.push_back(kMutableGlobal);
-    if (kAbiGlobals[index].type == kF64Type) {
-      payload.push_back(kF64ConstOpcode);
-      payload.insert(payload.end(), sizeof(double), 0);
-    } else {
-      payload.push_back(kI32ConstOpcode);
-      EmitI32V(&payload, 0);
+    switch (type) {
+      case WasmValType::kF64:
+        payload.push_back(kF64ConstOpcode);
+        payload.insert(payload.end(), sizeof(double), 0);
+        break;
+      case WasmValType::kI64:
+        payload.push_back(kI64ConstOpcode);
+        EmitI32V(&payload, 0);
+        break;
+      case WasmValType::kI32:
+        payload.push_back(kI32ConstOpcode);
+        EmitI32V(&payload, 0);
+        break;
+      default:
+        UNREACHABLE();
     }
     payload.push_back(kEndOpcode);
   }
@@ -347,7 +343,7 @@ void PlatformEmbeddedFileWriterWasm::EmitCodeSection() {
               {kTableNumberLeb, offset, kFunctionTableSymbol, 0});
           break;
         case WasmRelocation::Kind::kGlobalIndex:
-          CHECK_LT(relocation.value, kGlobalCount);
+          CHECK_LT(relocation.value, kAbiGlobalCount);
           PatchPaddedLeb(field, ObjectGlobalIndex(relocation.value));
           code_relocations_.push_back({kGlobalIndexLeb, offset,
                                        kFirstGlobalSymbol + relocation.value,
@@ -423,7 +419,7 @@ void PlatformEmbeddedFileWriterWasm::EmitLinkingSection() {
     EmitU32V(&symbols, 0);
     EmitU32V(&symbols, static_cast<uint32_t>(segments_[index].bytes.size()));
   }
-  for (uint32_t index = 0; index < kGlobalCount; ++index) {
+  for (uint32_t index = 0; index < kAbiGlobalCount; ++index) {
     symbols.push_back(kGlobalSymbolKind);
     if (IsImportedGlobal(index)) {
       EmitU32V(&symbols, kUndefined);
@@ -432,7 +428,7 @@ void PlatformEmbeddedFileWriterWasm::EmitLinkingSection() {
     }
     EmitU32V(&symbols, kVisibilityHidden);
     EmitU32V(&symbols, ObjectGlobalIndex(index));
-    EmitName(&symbols, SymbolName(kAbiGlobals[index].name));
+    EmitName(&symbols, SymbolName(kAbiGlobals[index].embedded_name));
   }
   symbols.push_back(kTagSymbolKind);
   EmitU32V(&symbols, kVisibilityHidden);

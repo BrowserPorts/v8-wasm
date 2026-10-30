@@ -5,14 +5,66 @@
 #ifndef V8_CODEGEN_WASM_BUILTIN_ABI_WASM_H_
 #define V8_CODEGEN_WASM_BUILTIN_ABI_WASM_H_
 
+#define V8_WASM_UNIFORM_PARAMETER_COUNT 32
+#define V8_WASM_STACK_POINTER_PARAMETER 12
+
+#define V8_WASM_UNIFORM_PARAMETERS(FIRST_GP, GP, SP, FP) \
+  FIRST_GP(0)                                            \
+  GP(1)                                                  \
+  GP(2)                                                  \
+  GP(3)                                                  \
+  GP(4)                                                  \
+  GP(5)                                                  \
+  GP(6)                                                  \
+  GP(7)                                                  \
+  GP(8)                                                  \
+  GP(9)                                                  \
+  GP(10)                                                 \
+  GP(11)                                                 \
+  SP(12)                                                 \
+  GP(13)                                                 \
+  GP(14)                                                 \
+  GP(15)                                                 \
+  FP(16)                                                 \
+  FP(17)                                                 \
+  FP(18)                                                 \
+  FP(19)                                                 \
+  FP(20)                                                 \
+  FP(21)                                                 \
+  FP(22)                                                 \
+  FP(23)                                                 \
+  FP(24)                                                 \
+  FP(25)                                                 \
+  FP(26)                                                 \
+  FP(27)                                                 \
+  FP(28)                                                 \
+  FP(29)                                                 \
+  FP(30)                                                 \
+  FP(31)
+
+#if !defined(__ASSEMBLER__)
+
+#include <array>
 #include <cstdint>
+#include <iterator>
 #include <vector>
 
+#include "src/base/vector.h"
 #include "src/codegen/register-arch.h"
+#include "src/common/globals.h"
 #include "src/wasm/leb-helper.h"
 
 namespace v8 {
 namespace internal {
+
+enum class WasmValType : uint8_t {
+  kI32 = 0x7f,
+  kI64 = 0x7e,
+  kF64 = 0x7c,
+  kV128 = 0x7b,
+  kExnRef = 0x69,
+  kVoid = 0x40,
+};
 
 struct WasmRelocation {
   enum class Kind : uint8_t {
@@ -74,11 +126,98 @@ constexpr uint32_t F64CallTypeIndex(uint32_t arity) {
   return kFirstF64CallTypeIndex + arity;
 }
 
+static_assert(V8_WASM_UNIFORM_PARAMETER_COUNT == 2 * kNumRegs);
+static_assert(V8_WASM_STACK_POINTER_PARAMETER == kStackPointerRegister.code());
+
+inline constexpr WasmValType kPointerType =
+    kSystemPointerSize == kInt64Size ? WasmValType::kI64 : WasmValType::kI32;
+inline constexpr WasmValType kGeneralRegisterType = kPointerType;
+
+struct AbiGlobal {
+  WasmValType type;
+  const char* embedded_name;
+  const char* imported_name;
+};
+
+inline constexpr AbiGlobal kAbiGlobals[] = {
+    {kPointerType, "embedded_pair_return_", nullptr},
+    {kPointerType, "embedded_published_caller_pc_", nullptr},
+    {kPointerType, nullptr, "__stack_pointer"},
+    {WasmValType::kF64, "embedded_fp_return0_", nullptr},
+    {WasmValType::kF64, "embedded_fp_return1_", nullptr},
+    {WasmValType::kI32, nullptr, "v8_wasm_host_stack_used"},
+};
+inline constexpr uint32_t kAbiGlobalCount = std::size(kAbiGlobals);
+
+static_assert(kAbiGlobals[kStackPointerGlobalIndex].imported_name != nullptr);
+static_assert(kAbiGlobals[kHostStackUsedGlobalIndex].imported_name != nullptr);
+static_assert(kAbiGlobals[kPairReturnGlobalIndex].type == kPointerType);
+static_assert(kAbiGlobals[kPublishedCallerPcGlobalIndex].type == kPointerType);
+static_assert(kAbiGlobals[kFPReturn0GlobalIndex].type == WasmValType::kF64);
+static_assert(kAbiGlobals[kFPReturn1GlobalIndex].type == WasmValType::kF64);
+
+template <typename EmitType>
+inline void ForEachType(EmitType emit_type) {
+  static constexpr uint8_t kI32 = static_cast<uint8_t>(WasmValType::kI32);
+  static constexpr uint8_t kI64 = static_cast<uint8_t>(WasmValType::kI64);
+  static constexpr uint8_t kF64 = static_cast<uint8_t>(WasmValType::kF64);
+  static constexpr uint8_t kPointer = static_cast<uint8_t>(kPointerType);
+  static constexpr uint8_t kGeneral =
+      static_cast<uint8_t>(kGeneralRegisterType);
+
+#define V8_WASM_GENERAL_TYPE(index) kGeneral,
+#define V8_WASM_FLOAT_TYPE(index) kF64,
+  static constexpr uint8_t kUniformParameters[] = {
+      V8_WASM_UNIFORM_PARAMETERS(V8_WASM_GENERAL_TYPE, V8_WASM_GENERAL_TYPE,
+                                 V8_WASM_GENERAL_TYPE, V8_WASM_FLOAT_TYPE)};
+#undef V8_WASM_GENERAL_TYPE
+#undef V8_WASM_FLOAT_TYPE
+  static_assert(std::size(kUniformParameters) ==
+                V8_WASM_UNIFORM_PARAMETER_COUNT);
+  static constexpr uint8_t kUniformResults[] = {kGeneral};
+  static constexpr uint8_t kRuntimeCallParameters[] = {kI32, kPointer,
+                                                       kPointer};
+  static constexpr uint8_t kRuntimeCallResults[] = {kPointer};
+  static constexpr uint8_t kRuntimePairCallResults[] = {kI64};
+  static constexpr uint8_t kI32Results[] = {kI32};
+  static constexpr uint8_t kF64Results[] = {kF64};
+  static constexpr std::array<uint8_t, kMaxCCallArity + 1> kI32Parameters = [] {
+    std::array<uint8_t, kMaxCCallArity + 1> parameters{};
+    parameters.fill(kI32);
+    return parameters;
+  }();
+  static constexpr std::array<uint8_t, kMaxCCallArity> kF64Parameters = [] {
+    std::array<uint8_t, kMaxCCallArity> parameters{};
+    parameters.fill(kF64);
+    return parameters;
+  }();
+
+  const base::Vector<const uint8_t> i32_parameters =
+      base::VectorOf(kI32Parameters);
+  const base::Vector<const uint8_t> f64_parameters =
+      base::VectorOf(kF64Parameters);
+
+  emit_type(base::VectorOf(kUniformParameters),
+            base::VectorOf(kUniformResults));
+  emit_type(base::VectorOf(kRuntimeCallParameters),
+            base::VectorOf(kRuntimeCallResults));
+  emit_type({}, {});
+  for (uint32_t arity = 0; arity <= kMaxCCallArity; ++arity) {
+    emit_type(i32_parameters.SubVector(0, arity), base::VectorOf(kI32Results));
+  }
+  for (uint32_t arity = 0; arity <= kMaxCCallArity; ++arity) {
+    emit_type(i32_parameters.SubVector(0, arity), {});
+  }
+  for (uint32_t arity = 0; arity <= kMaxCCallArity; ++arity) {
+    emit_type(f64_parameters.SubVector(0, arity), base::VectorOf(kF64Results));
+  }
+  emit_type(base::VectorOf(kRuntimeCallParameters),
+            base::VectorOf(kRuntimePairCallResults));
+  emit_type(i32_parameters, base::VectorOf(kI32Results));
+}
+
 inline void EmitTypeSection(std::vector<uint8_t>* bytes) {
   static constexpr uint8_t kFunctionTypeForm = 0x60;
-  static constexpr uint8_t kI32 = 0x7f;
-  static constexpr uint8_t kI64 = 0x7e;
-  static constexpr uint8_t kF64 = 0x7c;
 
   auto emit_u32v = [bytes](uint32_t value) {
     size_t offset = bytes->size();
@@ -86,8 +225,8 @@ inline void EmitTypeSection(std::vector<uint8_t>* bytes) {
     uint8_t* cursor = bytes->data() + offset;
     wasm::LEBHelper::write_u32v(&cursor, value);
   };
-  auto emit_type = [bytes, &emit_u32v](const std::vector<uint8_t>& params,
-                                       const std::vector<uint8_t>& results) {
+  auto emit_type = [bytes, &emit_u32v](base::Vector<const uint8_t> params,
+                                       base::Vector<const uint8_t> results) {
     bytes->push_back(kFunctionTypeForm);
     emit_u32v(static_cast<uint32_t>(params.size()));
     bytes->insert(bytes->end(), params.begin(), params.end());
@@ -95,24 +234,8 @@ inline void EmitTypeSection(std::vector<uint8_t>* bytes) {
     bytes->insert(bytes->end(), results.begin(), results.end());
   };
 
-  std::vector<uint8_t> uniform(kNumRegs, kI32);
-  uniform.insert(uniform.end(), kNumRegs, kF64);
-
   emit_u32v(kTypeCount);
-  emit_type(uniform, {kI32});
-  emit_type({kI32, kI32, kI32}, {kI32});
-  emit_type({}, {});
-  for (uint32_t arity = 0; arity <= kMaxCCallArity; ++arity) {
-    emit_type(std::vector<uint8_t>(arity, kI32), {kI32});
-  }
-  for (uint32_t arity = 0; arity <= kMaxCCallArity; ++arity) {
-    emit_type(std::vector<uint8_t>(arity, kI32), {});
-  }
-  for (uint32_t arity = 0; arity <= kMaxCCallArity; ++arity) {
-    emit_type(std::vector<uint8_t>(arity, kF64), {kF64});
-  }
-  emit_type({kI32, kI32, kI32}, {kI64});
-  emit_type(std::vector<uint8_t>(kMaxCCallArity + 1, kI32), {kI32});
+  ForEachType(emit_type);
 }
 
 }  // namespace wasm_builtin_abi
@@ -120,5 +243,7 @@ inline void EmitTypeSection(std::vector<uint8_t>* bytes) {
 }  // namespace v8
 
 extern "C" uint32_t v8_wasm_get_host_stack_used();
+
+#endif
 
 #endif  // V8_CODEGEN_WASM_BUILTIN_ABI_WASM_H_
