@@ -63,17 +63,22 @@ class CppGCManagedWrapper final
         shared_ptr_ptr_(shared_ptr_ptr),
         destructor_(destructor),
         isolate_(isolate),
-        isolate_alive_token_(std::move(isolate_alive_token)) {
-    if (estimated_size_ > 0 && isolate_) {
-      external_memory_accounter_.Increase(isolate_, estimated_size_);
-    }
-  }
+        isolate_alive_token_(std::move(isolate_alive_token)) {}
 
   ~CppGCManagedWrapper() {
-    if (estimated_size_ > 0 && *isolate_alive_token_) {
+    if (external_memory_accounted_ && estimated_size_ > 0 &&
+        *isolate_alive_token_) {
       external_memory_accounter_.Decrease(isolate_, estimated_size_);
     }
     if (destructor_) destructor_(shared_ptr_ptr_);
+  }
+
+  void AccountExternalMemory() {
+    if (external_memory_accounted_) return;
+    external_memory_accounted_ = true;
+    if (estimated_size_ > 0 && isolate_) {
+      external_memory_accounter_.Increase(isolate_, estimated_size_);
+    }
   }
 
   void Trace(cppgc::Visitor*) const {}
@@ -94,6 +99,7 @@ class CppGCManagedWrapper final
   void (*destructor_)(void* shared_ptr) = nullptr;
   v8::Isolate* isolate_ = nullptr;
   std::shared_ptr<bool> isolate_alive_token_;
+  bool external_memory_accounted_ = false;
   V8_NO_UNIQUE_ADDRESS ExternalMemoryAccounter external_memory_accounter_;
 };
 

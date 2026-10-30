@@ -10,6 +10,7 @@
 
 #include "include/cppgc/allocation.h"
 #include "include/cppgc/heap.h"
+#include "include/cppgc/persistent.h"
 #include "include/v8-isolate.h"
 #include "include/v8-sandbox.h"
 #include "src/execution/isolate.h"
@@ -105,6 +106,7 @@ Handle<CppGCManaged<CppType>> CppGCManaged<CppType>::Create(
       TypeIdForManaged<CppType>::value, estimated_size, shared_ptr_ptr,
       detail::Destructor<CppType>, reinterpret_cast<v8::Isolate*>(isolate),
       isolate->cpp_heap_isolate_alive_token());
+  cppgc::Persistent<CppGCManagedWrapper> destructor_root(destructor);
   Tagged<CppGCManagedBase> raw =
       *isolate->factory()->NewCppGCManagedBase(allocation_type);
   raw->WriteLazilyInitializedCppHeapPointerField(
@@ -115,7 +117,10 @@ Handle<CppGCManaged<CppType>> CppGCManaged<CppType>::Create(
       raw,
       raw->RawCppHeapPointerField(offsetof(CppGCManagedBase, cpp_gc_wrapper_)),
       destructor);
-  return handle(Cast<CppGCManaged<CppType>>(raw), isolate);
+  Handle<CppGCManaged<CppType>> result =
+      handle(Cast<CppGCManaged<CppType>>(raw), isolate);
+  destructor->AccountExternalMemory();
+  return result;
 }
 
 template <class CppType>
