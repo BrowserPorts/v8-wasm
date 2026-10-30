@@ -177,6 +177,7 @@ class V8_EXPORT_PRIVATE WasmFunctionBuilder : public ZoneObject {
   void EmitU64V(uint64_t val);
   void EmitCode(const uint8_t* code, uint32_t code_size);
   void EmitCode(std::initializer_list<const uint8_t> code);
+  void SetEncodedBody(base::Vector<const uint8_t> body);
   void Emit(WasmOpcode opcode);
   void EmitWithPrefix(WasmOpcode opcode);
   void EmitGetLocal(uint32_t index);
@@ -234,6 +235,7 @@ class V8_EXPORT_PRIVATE WasmFunctionBuilder : public ZoneObject {
   ZoneVector<uint32_t> f32_temps_;
   ZoneVector<uint32_t> f64_temps_;
   ZoneVector<DirectCallIndex> direct_calls_;
+  bool has_encoded_body_ = false;
 };
 
 class V8_EXPORT_PRIVATE WasmModuleBuilder : public ZoneObject {
@@ -332,6 +334,8 @@ class V8_EXPORT_PRIVATE WasmModuleBuilder : public ZoneObject {
   ModuleTypeIndex ForceAddSignature(const FunctionSig* sig, bool is_final,
                                     ModuleTypeIndex supertype = kNoSuperType);
   uint32_t AddTag(const FunctionSig* type);
+  uint32_t AddTagImport(base::Vector<const char> name, const FunctionSig* type,
+                        base::Vector<const char> module = {});
   ModuleTypeIndex AddStructType(StructType* type, bool is_final,
                                 ModuleTypeIndex supertype = kNoSuperType);
   ModuleTypeIndex AddArrayType(ArrayType* type, bool is_final,
@@ -342,10 +346,20 @@ class V8_EXPORT_PRIVATE WasmModuleBuilder : public ZoneObject {
   uint32_t AddTable(ValueType type, uint32_t min_size, uint32_t max_size,
                     WasmInitExpr init,
                     AddressType address_type = AddressType::kI32);
+  uint32_t AddTableImport(base::Vector<const char> name, ValueType type,
+                          uint32_t min_size,
+                          std::optional<uint32_t> max_size = std::nullopt,
+                          AddressType address_type = AddressType::kI32,
+                          base::Vector<const char> module = {});
   uint32_t AddMemory(uint32_t min_pages);
   uint32_t AddMemory(uint32_t min_pages, uint32_t max_pages);
   uint32_t AddMemory64(uint32_t min_pages);
   uint32_t AddMemory64(uint32_t min_pages, uint32_t max_pages);
+  uint32_t AddMemoryImport(base::Vector<const char> name, uint32_t min_pages,
+                           std::optional<uint32_t> max_pages = std::nullopt,
+                           bool is_shared = false,
+                           AddressType address_type = AddressType::kI32,
+                           base::Vector<const char> module = {});
   void MarkStartFunction(WasmFunctionBuilder* builder);
   void AddExport(base::Vector<const char> name, ImportExportKindCode kind,
                  uint32_t index);
@@ -466,7 +480,7 @@ class V8_EXPORT_PRIVATE WasmModuleBuilder : public ZoneObject {
   bool IsTable64(uint32_t index) { return tables_[index].is_table64(); }
 
   const FunctionSig* GetTagType(int index) {
-    return types_[tags_[index].index].function_sig;
+    return types_[tags_[index].type.index].function_sig;
   }
 
   ValueType GetGlobalType(uint32_t index) const { return globals_[index].type; }
@@ -502,6 +516,11 @@ class V8_EXPORT_PRIVATE WasmModuleBuilder : public ZoneObject {
     WasmInitExpr init;
   };
 
+  struct ImportDescriptor {
+    base::Vector<const char> module;
+    base::Vector<const char> name;
+  };
+
   struct WasmTable {
     ValueType type;
     uint32_t min_size;
@@ -510,6 +529,7 @@ class V8_EXPORT_PRIVATE WasmModuleBuilder : public ZoneObject {
     bool is_shared = false;
     AddressType address_type = AddressType::kI32;
     std::optional<WasmInitExpr> init = {};
+    std::optional<ImportDescriptor> imported_from = {};
 
     bool is_table64() const { return address_type == AddressType::kI64; }
   };
@@ -520,9 +540,18 @@ class V8_EXPORT_PRIVATE WasmModuleBuilder : public ZoneObject {
     bool has_max_pages = false;
     bool is_shared = false;
     AddressType address_type = AddressType::kI32;
+    std::optional<ImportDescriptor> imported_from = {};
 
     bool is_memory64() const { return address_type == AddressType::kI64; }
   };
+
+  struct WasmTag {
+    ModuleTypeIndex type;
+    std::optional<ImportDescriptor> imported_from = {};
+  };
+
+  void WriteTableType(ZoneBuffer* buffer, const WasmTable& table) const;
+  void WriteMemoryType(ZoneBuffer* buffer, const WasmMemory& memory) const;
 
   struct WasmDataSegment {
     ZoneVector<uint8_t> data;
@@ -542,7 +571,7 @@ class V8_EXPORT_PRIVATE WasmModuleBuilder : public ZoneObject {
   ZoneVector<WasmDataSegment> data_segments_;
   ZoneVector<WasmElemSegment> element_segments_;
   ZoneVector<WasmGlobal> globals_;
-  ZoneVector<ModuleTypeIndex> tags_;
+  ZoneVector<WasmTag> tags_;
   ZoneUnorderedMap<FunctionSig, ModuleTypeIndex> signature_map_;
   int current_recursive_group_start_;
   struct RecGroup {

@@ -4,6 +4,8 @@
 
 #include "src/wasm/wasm-module-builder.h"
 
+#include <algorithm>
+
 #include "src/base/logging.h"
 #include "src/codegen/signature.h"
 #include "src/wasm/function-body-decoder.h"
@@ -228,6 +230,7 @@ void WasmFunctionBuilder::SetSignature(ModuleTypeIndex sig_index) {
 }
 
 uint32_t WasmFunctionBuilder::AddLocal(ValueType type) {
+  CHECK(!has_encoded_body_);
   DCHECK(locals_.has_sig());
   return locals_.AddLocals(1, type);
 }
@@ -336,6 +339,7 @@ void WasmFunctionBuilder::EmitF64Const(double value) {
 }
 
 void WasmFunctionBuilder::EmitDirectCallIndex(uint32_t index) {
+  CHECK(!has_encoded_body_);
   DirectCallIndex call;
   call.offset = body_.size();
   call.direct_index = index;
@@ -363,6 +367,11 @@ void WasmFunctionBuilder::WriteSignature(ZoneBuffer* buffer) const {
 }
 
 void WasmFunctionBuilder::WriteBody(ZoneBuffer* buffer) const {
+  if (has_encoded_body_) {
+    buffer->write_size(body_.size());
+    buffer->write(body_.begin(), body_.size());
+    return;
+  }
   size_t locals_size = locals_.Size();
   buffer->write_size(locals_size + body_.size());
   buffer->EnsureSpace(locals_size);
@@ -379,6 +388,14 @@ void WasmFunctionBuilder::WriteBody(ZoneBuffer* buffer) const {
               static_cast<uint32_t>(builder_->function_imports_.size()));
     }
   }
+}
+
+void WasmFunctionBuilder::SetEncodedBody(base::Vector<const uint8_t> body) {
+  CHECK_EQ(body_.size(), 0);
+  CHECK_EQ(locals_.Size(), 1);
+  CHECK(!has_encoded_body_);
+  has_encoded_body_ = true;
+  body_.write(body.begin(), body.size());
 }
 
 WasmModuleBuilder::WasmModuleBuilder(Zone* zone)
@@ -451,8 +468,22 @@ uint32_t WasmModuleBuilder::AddTag(const FunctionSig* type) {
   DCHECK_EQ(0, type->return_count());
   ModuleTypeIndex type_index = AddSignature(type, true);
   uint32_t except_index = static_cast<uint32_t>(tags_.size());
-  tags_.push_back(type_index);
+  tags_.push_back({.type = type_index});
   return except_index;
+}
+
+uint32_t WasmModuleBuilder::AddTagImport(base::Vector<const char> name,
+                                         const FunctionSig* type,
+                                         base::Vector<const char> module) {
+  CHECK(std::all_of(tags_.begin(), tags_.end(), [](const WasmTag& tag) {
+    return tag.imported_from.has_value();
+  }));
+  DCHECK_EQ(0, type->return_count());
+  const ModuleTypeIndex type_index = AddSignature(type, true);
+  const uint32_t index = static_cast<uint32_t>(tags_.size());
+  tags_.push_back(
+      {.type = type_index, .imported_from = ImportDescriptor{module, name}});
+  return index;
 }
 
 ModuleTypeIndex WasmModuleBuilder::AddStructType(StructType* type,
@@ -514,6 +545,44 @@ uint32_t WasmModuleBuilder::AddTable(ValueType type, uint32_t min_size,
 uint32_t WasmModuleBuilder::AddMemory(uint32_t min_pages) {
   memories_.push_back({.min_pages = min_pages});
   return static_cast<uint32_t>(memories_.size() - 1);
+}
+
+uint32_t WasmModuleBuilder::AddTableImport(base::Vector<const char> name,
+                                           ValueType type, uint32_t min_size,
+                                           std::optional<uint32_t> max_size,
+                                           AddressType address_type,
+                                           base::Vector<const char> module) {
+  CHECK(std::all_of(tables_.begin(), tables_.end(), [](const WasmTable& table) {
+    return table.imported_from.has_value();
+  }));
+  const uint32_t index = static_cast<uint32_t>(tables_.size());
+  tables_.push_back({.type = type,
+                     .min_size = min_size,
+                     .max_size = max_size.value_or(0),
+                     .has_maximum = max_size.has_value(),
+                     .address_type = address_type,
+                     .imported_from = ImportDescriptor{module, name}});
+  return index;
+}
+
+uint32_t WasmModuleBuilder::AddMemoryImport(base::Vector<const char> name,
+                                            uint32_t min_pages,
+                                            std::optional<uint32_t> max_pages,
+                                            bool is_shared,
+                                            AddressType address_type,
+                                            base::Vector<const char> module) {
+  CHECK(std::all_of(memories_.begin(), memories_.end(),
+                    [](const WasmMemory& memory) {
+                      return memory.imported_from.has_value();
+                    }));
+  const uint32_t index = static_cast<uint32_t>(memories_.size());
+  memories_.push_back({.min_pages = min_pages,
+                       .max_pages = max_pages.value_or(0),
+                       .has_max_pages = max_pages.has_value(),
+                       .is_shared = is_shared,
+                       .address_type = address_type,
+                       .imported_from = ImportDescriptor{module, name}});
+  return index;
 }
 
 uint32_t WasmModuleBuilder::AddMemory(uint32_t min_pages, uint32_t max_pages) {
@@ -611,7 +680,48 @@ uint32_t WasmModuleBuilder::AddGlobal(ValueType type, bool mutability,
   return static_cast<uint32_t>(globals_.size() - 1);
 }
 
+void WasmModuleBuilder::WriteTableType(ZoneBuffer* buffer,
+                                       const WasmTable& table) const {
+  WriteValueType(buffer, table.type);
+  const uint8_t limits = (table.is_table64() ? 4 : 0) |
+                         (table.is_shared ? 2 : 0) |
+                         (table.has_maximum ? 1 : 0);
+  buffer->write_u8(limits);
+  auto write_limit = [&](uint32_t value) {
+    table.is_table64() ? buffer->write_u64v(value) : buffer->write_u32v(value);
+  };
+  write_limit(table.min_size);
+  if (table.has_maximum) write_limit(table.max_size);
+}
+
+void WasmModuleBuilder::WriteMemoryType(ZoneBuffer* buffer,
+                                        const WasmMemory& memory) const {
+  const uint8_t limits = (memory.is_memory64() ? 4 : 0) |
+                         (memory.is_shared ? 2 : 0) |
+                         (memory.has_max_pages ? 1 : 0);
+  buffer->write_u8(limits);
+  auto write_limit = [&](uint32_t value) {
+    memory.is_memory64() ? buffer->write_u64v(value)
+                         : buffer->write_u32v(value);
+  };
+  write_limit(memory.min_pages);
+  if (memory.has_max_pages) write_limit(memory.max_pages);
+}
+
 void WasmModuleBuilder::WriteTo(ZoneBuffer* buffer) const {
+  const size_t table_imports = static_cast<size_t>(std::count_if(
+      tables_.begin(), tables_.end(),
+      [](const WasmTable& table) { return table.imported_from.has_value(); }));
+  const size_t memory_imports = static_cast<size_t>(std::count_if(
+      memories_.begin(), memories_.end(), [](const WasmMemory& memory) {
+        return memory.imported_from.has_value();
+      }));
+  const size_t tag_imports = static_cast<size_t>(std::count_if(
+      tags_.begin(), tags_.end(),
+      [](const WasmTag& tag) { return tag.imported_from.has_value(); }));
+  const size_t import_count = global_imports_.size() +
+                              function_imports_.size() + table_imports +
+                              memory_imports + tag_imports;
   // == Emit magic =============================================================
   buffer->write_u32(kWasmMagic);
   buffer->write_u32(kWasmVersion);
@@ -720,9 +830,9 @@ void WasmModuleBuilder::WriteTo(ZoneBuffer* buffer) const {
   }
 
   // == Emit imports ===========================================================
-  if (global_imports_.size() + function_imports_.size() > 0) {
+  if (import_count > 0) {
     size_t start = EmitSection(kImportSectionCode, buffer);
-    buffer->write_size(global_imports_.size() + function_imports_.size());
+    buffer->write_size(import_count);
     for (auto import : global_imports_) {
       buffer->write_string(import.module);  // module name
       buffer->write_string(import.name);    // field name
@@ -735,6 +845,28 @@ void WasmModuleBuilder::WriteTo(ZoneBuffer* buffer) const {
       buffer->write_string(import.name);    // field name
       buffer->write_u8(kExternalFunction);
       buffer->write_u32v(import.sig_index);
+    }
+    for (const WasmTable& table : tables_) {
+      if (!table.imported_from) continue;
+      buffer->write_string(table.imported_from->module);
+      buffer->write_string(table.imported_from->name);
+      buffer->write_u8(kExternalTable);
+      WriteTableType(buffer, table);
+    }
+    for (const WasmMemory& memory : memories_) {
+      if (!memory.imported_from) continue;
+      buffer->write_string(memory.imported_from->module);
+      buffer->write_string(memory.imported_from->name);
+      buffer->write_u8(kExternalMemory);
+      WriteMemoryType(buffer, memory);
+    }
+    for (const WasmTag& tag : tags_) {
+      if (!tag.imported_from) continue;
+      buffer->write_string(tag.imported_from->module);
+      buffer->write_string(tag.imported_from->name);
+      buffer->write_u8(kExternalTag);
+      buffer->write_u32v(kExceptionAttribute);
+      buffer->write_u32v(tag.type);
     }
     FixupSection(buffer, start);
   }
@@ -752,26 +884,16 @@ void WasmModuleBuilder::WriteTo(ZoneBuffer* buffer) const {
   }
 
   // == Emit tables ============================================================
-  if (!tables_.empty()) {
+  if (tables_.size() > table_imports) {
     size_t start = EmitSection(kTableSectionCode, buffer);
-    buffer->write_size(tables_.size());
+    buffer->write_size(tables_.size() - table_imports);
     for (const WasmTable& table : tables_) {
+      if (table.imported_from) continue;
       if (table.init) {
         buffer->write_u8(0x40);  // table-with-initializer
         buffer->write_u8(0x00);  // reserved byte
       }
-      WriteValueType(buffer, table.type);
-      uint8_t limits_byte = (table.is_table64() ? 4 : 0) |
-                            (table.is_shared ? 2 : 0) |
-                            (table.has_maximum ? 1 : 0);
-      buffer->write_u8(limits_byte);
-      auto WriteValToBuffer = [&](uint32_t val) {
-        table.is_table64() ? buffer->write_u64v(val) : buffer->write_u32v(val);
-      };
-      WriteValToBuffer(table.min_size);
-      if (table.has_maximum) {
-        WriteValToBuffer(table.max_size);
-      }
+      WriteTableType(buffer, table);
       if (table.init) {
         WriteInitializerExpression(buffer, *table.init);
       }
@@ -780,33 +902,24 @@ void WasmModuleBuilder::WriteTo(ZoneBuffer* buffer) const {
   }
 
   // == Emit memory declaration ================================================
-  if (!memories_.empty()) {
+  if (memories_.size() > memory_imports) {
     size_t start = EmitSection(kMemorySectionCode, buffer);
-    buffer->write_size(memories_.size());
+    buffer->write_size(memories_.size() - memory_imports);
     for (const WasmMemory& memory : memories_) {
-      uint8_t limits_byte = (memory.is_memory64() ? 4 : 0) |
-                            (memory.is_shared ? 2 : 0) |
-                            (memory.has_max_pages ? 1 : 0);
-      buffer->write_u8(limits_byte);
-      auto WriteValToBuffer = [&](uint32_t val) {
-        memory.is_memory64() ? buffer->write_u64v(val)
-                             : buffer->write_u32v(val);
-      };
-      WriteValToBuffer(memory.min_pages);
-      if (memory.has_max_pages) {
-        WriteValToBuffer(memory.max_pages);
-      }
+      if (memory.imported_from) continue;
+      WriteMemoryType(buffer, memory);
     }
     FixupSection(buffer, start);
   }
 
   // == Emit event section =====================================================
-  if (!tags_.empty()) {
+  if (tags_.size() > tag_imports) {
     size_t start = EmitSection(kTagSectionCode, buffer);
-    buffer->write_size(tags_.size());
-    for (ModuleTypeIndex type : tags_) {
+    buffer->write_size(tags_.size() - tag_imports);
+    for (const WasmTag& tag : tags_) {
+      if (tag.imported_from) continue;
       buffer->write_u32v(kExceptionAttribute);
-      buffer->write_u32v(type);
+      buffer->write_u32v(tag.type);
     }
     FixupSection(buffer, start);
   }
@@ -840,8 +953,6 @@ void WasmModuleBuilder::WriteTo(ZoneBuffer* buffer) const {
           break;
         case kExternalMemory:
         case kExternalTable:
-          // The WasmModuleBuilder doesn't support importing tables or memories
-          // yet, so there is no index offset to add.
           buffer->write_size(ex.index);
           break;
         case kExternalTag:
