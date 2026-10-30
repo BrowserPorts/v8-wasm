@@ -799,11 +799,6 @@ void MacroAssembler::CallUniformIndirect(int return_address) {
                wasm_builtin_abi::kFunctionTableIndex);
 }
 
-void MacroAssembler::TailCallUniformIndirect() {
-  ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
-                     wasm_builtin_abi::kFunctionTableIndex);
-}
-
 int MacroAssembler::ReserveStackFrame() {
   DCHECK(label_dispatch_active());
   const int flag_position = I32ConstPadded(0);

@@ -33,6 +33,10 @@ class V8_EXPORT_PRIVATE CodeDispatch : public AllStatic {
   static Address Call(Address entry, size_t argc, const intptr_t* argv);
   static Address CallEntryAddress();
   static void CheckCallEntryTargetRange();
+
+  static uint32_t CodeIdAt(Address entry);
+  static Address LazyCompileStub();
+  static bool IsLazyCompileSlot(Address target);
 };
 
 }  // namespace internal

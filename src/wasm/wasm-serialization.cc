@@ -25,6 +25,10 @@
 #include "src/wasm/wasm-result.h"
 #include "src/wasm/well-known-imports.h"
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
+
 namespace v8::internal::wasm {
 
 namespace {
@@ -1147,6 +1151,12 @@ void NativeModuleDeserializer::CopyAndRelocate(
     }
   }
 
+#if V8_TARGET_ARCH_WASM
+  CodeDispatch::RegisterInstalledCode(
+      reinterpret_cast<Address>(unit.code->instructions().begin()),
+      unit.code->instructions().size(), unit.code->reloc_info(),
+      CodeDispatch::Mobility::kFixed);
+#endif
   // Finally, flush the icache for that code.
   FlushInstructionCache(unit.code->instructions().begin(),
                         unit.code->instructions().size());

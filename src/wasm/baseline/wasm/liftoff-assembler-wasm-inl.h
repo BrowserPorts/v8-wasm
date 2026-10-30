@@ -535,20 +535,31 @@ inline void MaterializeCallResults(LiftoffAssembler* assm) {
   assm->PopResultToDoubleRegister(kFpReturnRegisters[1]);
 }
 
-inline void CallCodeAddressOnStack(LiftoffAssembler* assm, int return_address) {
+inline void CallCodeOnStack(LiftoffAssembler* assm, int return_address) {
+  assm->PopResultToRegister(kScratchGp);
+  assm->PushUniformBuiltinArgs();
+  assm->PushRegisterLocal(kScratchGp);
+  assm->CallCallEntry();
+  MaterializeCallResults(assm);
+  assm->BindReturnAddress(return_address);
+}
+
+inline void TailCallCodeOnStack(LiftoffAssembler* assm) {
+  assm->PopResultToRegister(kScratchGp);
+  assm->PushUniformBuiltinArgs();
+  assm->PushRegisterLocal(kScratchGp);
+  assm->ReturnCallCallEntry();
+}
+
+inline void CallBuiltinOnStack(LiftoffAssembler* assm, Builtin builtin,
+                               int return_address) {
+  EmitStubCall(assm, builtin);
   assm->PopResultToRegister(kScratchGp);
   assm->PushUniformBuiltinArgs();
   assm->PushRegisterLocal(kScratchGp);
   assm->CallUniformIndirect(return_address);
   MaterializeCallResults(assm);
   assm->BindReturnAddress(return_address);
-}
-
-inline void TailCallCodeAddressOnStack(LiftoffAssembler* assm) {
-  assm->PopResultToRegister(kScratchGp);
-  assm->PushUniformBuiltinArgs();
-  assm->PushRegisterLocal(kScratchGp);
-  assm->TailCallUniformIndirect();
 }
 
 inline void PushCodePointerTableEntry(LiftoffAssembler* assm,
@@ -563,7 +574,6 @@ inline void PushCodePointerTableEntry(LiftoffAssembler* assm,
   assm->emit_op(kWasmPointerOps.shl);
   assm->emit_op(kWasmPointerOps.add);
   assm->PointerLoad(0);
-  assm->PointerToI32();
 }
 
 inline uint32_t CCallTypeIndex(int num_args, ValueKind return_kind) {
@@ -2690,16 +2700,12 @@ void LiftoffAssembler::CallNativeWasmCode(Address addr) {
   RecordCallSiteHandler();
   const int return_address = PublishReturnAddress();
   PointerConstRelocated(addr, RelocInfo::WASM_CALL);
-  PointerLoad(0);
-  PointerToI32();
-  liftoff::CallCodeAddressOnStack(this, return_address);
+  liftoff::CallCodeOnStack(this, return_address);
 }
 
 void LiftoffAssembler::TailCallNativeWasmCode(Address addr) {
   PointerConstRelocated(addr, RelocInfo::WASM_CALL);
-  PointerLoad(0);
-  PointerToI32();
-  liftoff::TailCallCodeAddressOnStack(this);
+  liftoff::TailCallCodeOnStack(this);
 }
 
 void LiftoffAssembler::CallIndirect(compiler::CallDescriptor* call_descriptor,
@@ -2708,21 +2714,20 @@ void LiftoffAssembler::CallIndirect(compiler::CallDescriptor* call_descriptor,
   RecordCallSiteHandler();
   const int return_address = PublishReturnAddress();
   liftoff::PushCodePointerTableEntry(this, target);
-  liftoff::CallCodeAddressOnStack(this, return_address);
+  liftoff::CallCodeOnStack(this, return_address);
 }
 
 void LiftoffAssembler::TailCallIndirect(
     compiler::CallDescriptor* call_descriptor, Register target) {
   DCHECK(target.is_valid());
   liftoff::PushCodePointerTableEntry(this, target);
-  liftoff::TailCallCodeAddressOnStack(this);
+  liftoff::TailCallCodeOnStack(this);
 }
 
 void LiftoffAssembler::CallBuiltin(Builtin builtin) {
   if (label_dispatch_active()) RecordCallSiteHandler();
   const int return_address = PublishReturnAddress();
-  liftoff::EmitStubCall(this, builtin);
-  liftoff::CallCodeAddressOnStack(this, return_address);
+  liftoff::CallBuiltinOnStack(this, builtin, return_address);
 }
 
 void LiftoffAssembler::AllocateStackSlot(Register addr, uint32_t size) {

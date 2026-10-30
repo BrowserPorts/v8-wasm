@@ -25,6 +25,10 @@
 #include "src/wasm/wasm-code-pointer-table-inl.h"
 #include "src/wasm/wasm-engine.h"
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
+
 namespace v8::internal::wasm {
 
 struct ImportWrapperCacheKey;
@@ -72,6 +76,11 @@ WasmCode* WasmWrapperCache<CacheKey>::ModificationScope::AddWrapper(
       DCHECK(!RelocInfo::IsWasmStubCall(it.rinfo()->rmode()));
       it.rinfo()->apply(delta);
     }
+#if V8_TARGET_ARCH_WASM
+    CodeDispatch::RegisterInstalledCode(
+        reinterpret_cast<Address>(code_space.begin()), desc.instruction_size(),
+        reloc_info, CodeDispatch::Mobility::kFixed);
+#endif
     jit_allocation.UpdateWasmCodePointer(wrapper_handle->code_pointer(),
                                          signature_hash);
   }

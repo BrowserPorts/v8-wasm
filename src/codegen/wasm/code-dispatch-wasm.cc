@@ -25,6 +25,7 @@
 #include "src/base/platform/mutex.h"
 #include "src/builtins/builtins.h"
 #include "src/codegen/code-desc.h"
+#include "src/codegen/macro-assembler.h"
 #include "src/codegen/wasm/assembler-wasm.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
 #include "src/execution/isolate.h"
@@ -582,6 +583,25 @@ ThreadTable& CurrentThreadTable() {
   return table;
 }
 
+Address CreateLazyCompileStub() {
+  constexpr int kStubBufferSize = 1024;
+  uint8_t* const storage = new uint8_t[kStubBufferSize];
+  AccountingAllocator allocator;
+  AssemblerOptions options;
+  options.is_wasm = true;
+  MacroAssembler masm(&allocator, options, CodeObjectRequired{false},
+                      ExternalAssemblerBuffer(storage, kStubBufferSize));
+  masm.CodeEntry();
+  masm.LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  masm.MemOp(WasmByte::kI32Load, 2, kUInt32Size);
+  masm.PopResultToRegister(kWasmCompileLazyFuncIndexRegister);
+  masm.PushUniformBuiltinArgs();
+  masm.TailCallBuiltin(Builtin::kWasmCompileLazy);
+  CodeDesc desc;
+  masm.GetCode(static_cast<LocalIsolate*>(nullptr), &desc);
+  return reinterpret_cast<Address>(storage);
+}
+
 void AcknowledgeOnThisThread() {
   CurrentThreadTable().Acknowledge();
   if (GetRegistry()->TakeAcknowledgementRequest()) {
@@ -661,6 +681,18 @@ Address CodeDispatch::CallEntryAddress() {
 void CodeDispatch::CheckCallEntryTargetRange() {
   CHECK_LT(static_cast<uintptr_t>(V8WasmFunctionTableSize()),
            reinterpret_cast<uintptr_t>(&__heap_base));
+}
+
+uint32_t CodeDispatch::CodeIdAt(Address entry) { return LoadCodeId(entry); }
+
+Address CodeDispatch::LazyCompileStub() {
+  static const Address stub = CreateLazyCompileStub();
+  return stub;
+}
+
+bool CodeDispatch::IsLazyCompileSlot(Address target) {
+  const Address stub = LazyCompileStub();
+  return target != stub && LoadCodeId(target) == LoadCodeId(stub);
 }
 
 }  // namespace internal

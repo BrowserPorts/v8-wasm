@@ -68,6 +68,10 @@
 #include "src/heap/code-range.h"
 #include "src/init/isolate-group.h"
 #endif  // V8_OS_IOS
+
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
 #define TRACE_HEAP(...)                                       \
   do {                                                        \
     if (v8_flags.trace_wasm_native_heap) PrintF(__VA_ARGS__); \
@@ -1195,6 +1199,12 @@ WasmCode* NativeModule::AddCodeForTesting(DirectHandle<Code> code,
     }
   }
 
+#if V8_TARGET_ARCH_WASM
+  CodeDispatch::RegisterInstalledCode(
+      reinterpret_cast<Address>(dst_code_bytes.begin()),
+      code->instruction_size(), reloc_info.as_vector(),
+      CodeDispatch::Mobility::kFixed);
+#endif
   // Flush the i-cache after relocation.
   FlushInstructionCache(dst_code_bytes.begin(), dst_code_bytes.size());
 
@@ -1412,6 +1422,11 @@ std::unique_ptr<WasmCode> NativeModule::AddCodeWithCodeSpace(
     }
   }
 
+#if V8_TARGET_ARCH_WASM
+  CodeDispatch::RegisterInstalledCode(
+      reinterpret_cast<Address>(dst_code_bytes.begin()),
+      desc.instruction_size(), reloc_info, CodeDispatch::Mobility::kFixed);
+#endif
   // Flush the i-cache after relocation.
   FlushInstructionCache(dst_code_bytes.begin(), dst_code_bytes.size());
 
