@@ -231,6 +231,15 @@ void ResolveCodeOffset(std::vector<uint8_t>* code,
   *add = static_cast<uint8_t>(WasmByte::kNop);
 }
 
+bool HasEmbeddedObjects(Address start, size_t instruction_size,
+                        base::Vector<const uint8_t> relocation_info) {
+  RelocIterator it(base::Vector<uint8_t>(reinterpret_cast<uint8_t*>(start),
+                                         instruction_size),
+                   relocation_info, kNullAddress,
+                   RelocInfo::EmbeddedObjectModeMask());
+  return !it.done();
+}
+
 struct CodeRecord {
   CodeRecord(Address start, size_t size, CodeDispatch::Mobility mobility,
              std::vector<WasmRelocation> relocations)
@@ -380,6 +389,9 @@ class Registry {
                base::Vector<const uint8_t> relocation_info,
                CodeDispatch::Mobility mobility) {
     base::MutexGuard guard(&mutex_);
+    if (mobility == CodeDispatch::Mobility::kFixed) {
+      CHECK(!HasEmbeddedObjects(start, instruction_size, relocation_info));
+    }
     const size_t size = GeneratedCodeSize(start, instruction_size);
     Insert(std::make_shared<CodeRecord>(
         start, size, mobility,

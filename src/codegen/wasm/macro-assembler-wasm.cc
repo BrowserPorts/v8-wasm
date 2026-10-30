@@ -310,10 +310,7 @@ void MacroAssembler::Push(Tagged<Smi> smi) {
 }
 
 void MacroAssembler::Push(Handle<HeapObject> object) {
-  if (!root_array_available() || !options().isolate_independent_code) {
-    UNIMPLEMENTED();
-  }
-  IndirectLoadConstant(w15, object);
+  Move(w15, object);
   PushSystemPointer(w15);
 }
 
@@ -391,6 +388,15 @@ void MacroAssembler::Move(Register dst, Tagged<Smi> smi) {
   Move(dst, static_cast<int32_t>(smi.ptr()));
 }
 
+void MacroAssembler::Move(Register dst, Handle<HeapObject> object) {
+  if (root_array_available() && options().isolate_independent_code) {
+    IndirectLoadConstant(dst, object);
+    return;
+  }
+  PushConstantPoolObject(object);
+  PopPointerToRegister(dst);
+}
+
 void MacroAssembler::Move(Register dst, Address value, RelocInfo::Mode rmode) {
   if (RelocInfo::IsNoInfo(rmode)) {
     PointerConst(value);
@@ -412,7 +418,11 @@ void MacroAssembler::MoveNumber(Register dst, double value) {
     Move(dst, Smi::FromInt(smi));
     return;
   }
-  DCHECK(options().isolate_independent_code);
+  if (!options().isolate_independent_code) {
+    PushConstantPoolNumber(value);
+    PopPointerToRegister(dst);
+    return;
+  }
   LoadRoot(dst, RootIndex::kBuiltinsConstantsTable);
   PushRegisterLocal(dst);
   {
@@ -427,6 +437,11 @@ void MacroAssembler::MoveNumber(Register dst, double value) {
 
 void MacroAssembler::PatchInHeapNumberRequest(Address pc,
                                               Handle<HeapNumber> object) {
+  if (!options().isolate_independent_code) {
+    base::WriteUnalignedValue<Address>(
+        pc, static_cast<Address>(AddEmbeddedObject(object)));
+    return;
+  }
   const uint32_t index =
       isolate()->builtins_constants_table_builder()->AddObject(object);
   write_u32v_padded(reinterpret_cast<uint8_t*>(pc),

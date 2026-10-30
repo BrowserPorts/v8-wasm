@@ -1261,6 +1261,11 @@ static DirectHandle<InstructionStream> DummyOptimizedCode(Isolate* isolate) {
   Register tmp = temps.AcquireX();
   masm.Mov(tmp, Operand(isolate->factory()->undefined_value()));
   masm.Push(tmp, tmp);
+#elif V8_TARGET_ARCH_WASM
+  masm.CodeEntry();
+  masm.Push(isolate->factory()->undefined_value());
+  masm.Push(isolate->factory()->undefined_value());
+  masm.Ret();
 #else
   masm.Push(isolate->factory()->undefined_value());
   masm.Push(isolate->factory()->undefined_value());
@@ -3730,6 +3735,10 @@ TEST(Regress10900) {
   masm.Mov(tmp, Operand(static_cast<int32_t>(
                     ReadOnlyRoots(heap).undefined_value().ptr())));
   masm.Push(tmp, tmp);
+#elif V8_TARGET_ARCH_WASM
+  masm.CodeEntry();
+  masm.Push(isolate->factory()->undefined_value());
+  masm.Ret();
 #else
   masm.Push(isolate->factory()->undefined_value());
 #endif

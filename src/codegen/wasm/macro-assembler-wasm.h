@@ -98,6 +98,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void Move(Register dst, int32_t value);
   void Move(Register dst, int64_t value);
   void Move(Register dst, Tagged<Smi> smi);
+  void Move(Register dst, Handle<HeapObject> object);
   void Move(Register dst, Address value, RelocInfo::Mode rmode);
   void Move(DoubleRegister dst, DoubleRegister src);
   void MoveNumber(Register dst, double value);

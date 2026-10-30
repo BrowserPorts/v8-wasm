@@ -24,17 +24,27 @@ Address RelocInfo::constant_pool_entry_address() { UNREACHABLE(); }
 
 int RelocInfo::target_address_size() { UNREACHABLE(); }
 
-Tagged<HeapObject> RelocInfo::target_object() { UNREACHABLE(); }
+Tagged<HeapObject> RelocInfo::target_object() {
+  DCHECK(IsFullEmbeddedObject(rmode_));
+  return Cast<HeapObject>(
+      Tagged<Object>(base::ReadUnalignedValue<Address>(pc_)));
+}
+
+Handle<HeapObject> Assembler::target_object_handle_at(Address pc) {
+  return GetEmbeddedObject(base::ReadUnalignedValue<EmbeddedObjectIndex>(pc));
+}
 
 DirectHandle<HeapObject> RelocInfo::target_object_handle(Assembler* origin) {
-  UNREACHABLE();
+  DCHECK(IsFullEmbeddedObject(rmode_));
+  return origin->target_object_handle_at(pc_);
 }
 
 JSDispatchHandle RelocInfo::js_dispatch_handle() { UNREACHABLE(); }
 
 void WritableRelocInfo::set_target_object(Tagged<HeapObject> target,
                                           ICacheFlushMode icache_flush_mode) {
-  UNREACHABLE();
+  DCHECK(IsFullEmbeddedObject(rmode_));
+  jit_allocation_.WriteUnalignedValue(pc_, target.ptr());
 }
 
 Address RelocInfo::target_external_reference() {

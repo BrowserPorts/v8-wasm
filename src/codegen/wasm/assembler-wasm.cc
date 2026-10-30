@@ -194,7 +194,12 @@ void Assembler::GetCode(LocalIsolate* isolate, CodeDesc* desc,
                        code_comments_offset, jump_table_info_offset,
                        reloc_info_offset);
   if (has_code_header_ && buffer_->IsExternal()) {
-    CodeDispatch::RegisterInPlaceCode(*desc);
+    if (constant_pool_slots_.empty()) {
+      CodeDispatch::RegisterInPlaceCode(*desc);
+    } else {
+      CodeDispatch::Release(reinterpret_cast<Address>(desc->buffer),
+                            static_cast<size_t>(desc->instruction_size()));
+    }
   }
 }
 
@@ -670,6 +675,68 @@ void Assembler::PointerStore(uint32_t offset) {
   MemOp(kWasmPointerOps.store, kWasmPointerOps.align_log2, offset);
 }
 
+void Assembler::PushConstantPoolObject(Handle<HeapObject> object) {
+  const EmbeddedObjectIndex index = AddEmbeddedObject(object);
+  auto [it, inserted] = constant_pool_object_slots_.try_emplace(
+      index, static_cast<uint32_t>(constant_pool_slots_.size()));
+  if (inserted) constant_pool_slots_.push_back({index, 0});
+  PushConstantPoolSlot(it->second);
+}
+
+void Assembler::PushConstantPoolNumber(double value) {
+  const uint32_t slot = static_cast<uint32_t>(constant_pool_slots_.size());
+  constant_pool_slots_.push_back({std::nullopt, value});
+  PushConstantPoolSlot(slot);
+}
+
+void Assembler::PushConstantPoolSlot(uint32_t slot) {
+  CHECK(has_code_header_);
+  CHECK(!options().isolate_independent_code);
+  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
+  emit(kWasmPointerOps.load);
+  emit_u32v(kWasmPointerOps.align_log2);
+  constant_pool_uses_.push_back({pc_offset(), slot});
+  emit_memarg_offset_padded(0);
+}
+
+void Assembler::EmitConstantPool() {
+  if (constant_pool_slots_.empty()) return;
+  while ((pc_offset() & (kSystemPointerSize - 1)) != 0) db(0);
+  const int pool_offset = pc_offset();
+  for (const ConstantPoolSlot& slot : constant_pool_slots_) {
+    if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
+    RecordRelocInfo(RelocInfo::FULL_EMBEDDED_OBJECT);
+    if (slot.object.has_value()) {
+      base::WriteUnalignedValue<Address>(reinterpret_cast<Address>(pc_),
+                                         static_cast<Address>(*slot.object));
+    } else {
+      RequestHeapNumber(HeapNumberRequest(slot.number));
+      base::WriteUnalignedValue<Address>(reinterpret_cast<Address>(pc_),
+                                         kNullAddress);
+    }
+    pc_ += kSystemPointerSize;
+  }
+  for (const ConstantPoolUse& use : constant_pool_uses_) {
+    write_memarg_offset_padded(buffer_start_ + use.position,
+                               static_cast<uint64_t>(pool_offset) +
+                                   uint64_t{use.slot} * kSystemPointerSize);
+  }
+}
+
+void Assembler::emit_memarg_offset_padded(uint64_t value) {
+  write_memarg_offset_padded(pc_, value);
+  pc_ += kWasmPointerOps.padded_constant_size;
+}
+
+void Assembler::write_memarg_offset_padded(uint8_t* dst, uint64_t value) {
+  constexpr size_t kSize = kWasmPointerOps.padded_constant_size;
+  for (size_t i = 0; i < kSize - 1; ++i) {
+    dst[i] = static_cast<uint8_t>(((value >> (7 * i)) & 0x7f) | 0x80);
+  }
+  dst[kSize - 1] = static_cast<uint8_t>((value >> (7 * (kSize - 1))) & 0x7f);
+}
+
 void Assembler::PointerToI32() {
   if constexpr (kWasmPointerOps.type == WasmValType::kI64) {
     emit_op(WasmByte::kI32WrapI64);
@@ -753,7 +820,10 @@ void Assembler::End() {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kEnd);
   --control_depth_;
-  if (control_depth_ == 0 && has_code_header_) PatchCodeBodySize();
+  if (control_depth_ == 0 && has_code_header_) {
+    PatchCodeBodySize();
+    EmitConstantPool();
+  }
 }
 
 void Assembler::TryTable(WasmValType type, CatchKind kind, uint32_t tag,

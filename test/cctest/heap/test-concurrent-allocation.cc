@@ -550,6 +550,10 @@ UNINITIALIZED_TEST(ConcurrentRecordRelocSlot) {
       Register tmp = temps.AcquireX();
       masm.Mov(tmp, Operand(i_isolate->factory()->undefined_value()));
       masm.Push(tmp, padreg);
+#elif V8_TARGET_ARCH_WASM
+      masm.CodeEntry();
+      masm.Push(i_isolate->factory()->undefined_value());
+      masm.Ret();
 #else
       masm.Push(i_isolate->factory()->undefined_value());
 #endif

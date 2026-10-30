@@ -5,7 +5,9 @@
 #ifndef V8_CODEGEN_WASM_ASSEMBLER_WASM_H_
 #define V8_CODEGEN_WASM_ASSEMBLER_WASM_H_
 
+#include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "src/base/vector.h"
@@ -363,6 +365,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
       Address pc, Address constant_pool, uint32_t new_constant,
       WritableJitAllocation* jit_allocation,
       ICacheFlushMode icache_flush_mode = FLUSH_ICACHE_IF_NEEDED);
+  inline Handle<HeapObject> target_object_handle_at(Address pc);
 
   static int32_t ReadPaddedI32(Address position);
   static void WritePaddedI32(uint8_t* position, int32_t value);
@@ -417,6 +420,8 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void PointerConstRelocated(Address value, RelocInfo::Mode rmode);
   void PointerLoad(uint32_t offset);
   void PointerStore(uint32_t offset);
+  void PushConstantPoolObject(Handle<HeapObject> object);
+  void PushConstantPoolNumber(double value);
   void PointerToI32();
   void PointerFromI32();
 
@@ -468,6 +473,19 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void EmitCodeHeader();
   void PatchCodeBodySize();
   int PushEntryRelativeCodeAddress(int target_offset);
+  void PushConstantPoolSlot(uint32_t slot);
+  void EmitConstantPool();
+  void emit_memarg_offset_padded(uint64_t value);
+  void write_memarg_offset_padded(uint8_t* dst, uint64_t value);
+
+  struct ConstantPoolSlot {
+    std::optional<EmbeddedObjectIndex> object;
+    double number;
+  };
+  struct ConstantPoolUse {
+    int position;
+    uint32_t slot;
+  };
 
   void PatchInHeapNumberRequest(Address pc,
                                 Handle<HeapNumber> object) override {
@@ -492,6 +510,9 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
 
   uint32_t control_depth_ = 0;
   bool has_code_header_ = false;
+  std::vector<ConstantPoolSlot> constant_pool_slots_;
+  std::vector<ConstantPoolUse> constant_pool_uses_;
+  std::map<EmbeddedObjectIndex, uint32_t> constant_pool_object_slots_;
   RelocInfoWriter reloc_info_writer;
   bool label_dispatch_active_ = false;
   uint32_t dispatch_state_local_ = 0;
