@@ -608,12 +608,6 @@
   'test-cpu-profiler/StandardNaming': [SKIP],
   'test-cpu-profiler/StartProfilingAfterOsr': [SKIP],
   'test-cpu-profiler/TracingCpuProfiler': [SKIP],
-  'test-field-type-tracking/ReconfigureDataFieldAttribute_DataConstantToAccConstantAfterTargetMap': [SKIP],
-  'test-field-type-tracking/ReconfigureDataFieldAttribute_DataConstantToDataFieldAfterTargetMap': [SKIP],
-  'test-field-type-tracking/ReconfigureDataFieldAttribute_SameDataConstantAfterTargetMap': [SKIP],
-  'test-field-type-tracking/TransitionDataConstantToAnotherDataConstant': [SKIP],
-  'test-field-type-tracking/TransitionDataConstantToDataField': [SKIP],
-  'test-field-type-tracking/TransitionDataConstantToSameDataConstant': [SKIP],
   'test-fuzzer-steps/*': [SKIP],
   'test-heap/CodeObjectRegistry': [SKIP],
   'test-heap/Regress10900': [SKIP],
@@ -665,6 +659,15 @@
   'test-wasm-stack/RunWasmTurbofan*': [SKIP],
   'test-wasm-trap-position/RunWasmLiftoff*': [SKIP],
   'test-wasm-trap-position/RunWasmTurbofan*': [SKIP],
+}],
+
+['arch == wasm and has_jitless', {
+  'test-field-type-tracking/ReconfigureDataFieldAttribute_DataConstantToAccConstantAfterTargetMap': [SKIP],
+  'test-field-type-tracking/ReconfigureDataFieldAttribute_DataConstantToDataFieldAfterTargetMap': [SKIP],
+  'test-field-type-tracking/ReconfigureDataFieldAttribute_SameDataConstantAfterTargetMap': [SKIP],
+  'test-field-type-tracking/TransitionDataConstantToAnotherDataConstant': [SKIP],
+  'test-field-type-tracking/TransitionDataConstantToDataField': [SKIP],
+  'test-field-type-tracking/TransitionDataConstantToSameDataConstant': [SKIP],
 }],
 
 ##############################################################################
