@@ -379,9 +379,10 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
     UNREACHABLE();
   }
 
-  const std::vector<WasmRelocation>& wasm_relocations() const {
-    return wasm_relocations_;
-  }
+  std::vector<WasmRelocation> wasm_relocations() const;
+  static std::vector<WasmRelocation> ReadWasmRelocations(
+      base::Vector<uint8_t> instructions,
+      base::Vector<const uint8_t> relocation_info);
 
   void emit_op(WasmByte opcode);
   void emit_op(WasmNumericOpcode opcode);
@@ -481,9 +482,9 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void ResolveDispatchLinks(Label* label, uint32_t segment);
   uint32_t DispatchSegmentAt(int position) const;
   uint32_t DispatchLoopDepthFor(uint32_t segment) const;
+  base::Vector<const uint8_t> relocation_info() const;
 
   uint32_t control_depth_ = 0;
-  std::vector<WasmRelocation> wasm_relocations_;
   RelocInfoWriter reloc_info_writer;
   bool label_dispatch_active_ = false;
   uint32_t dispatch_state_local_ = 0;

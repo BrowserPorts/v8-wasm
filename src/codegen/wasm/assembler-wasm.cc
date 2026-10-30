@@ -170,6 +170,37 @@ void Assembler::GetCode(LocalIsolate* isolate, CodeDesc* desc,
                        reloc_info_offset);
 }
 
+base::Vector<const uint8_t> Assembler::relocation_info() const {
+  const uint8_t* start = reloc_info_writer.pos();
+  return {start, static_cast<size_t>(buffer_start_ + buffer_->size() - start)};
+}
+
+std::vector<WasmRelocation> Assembler::wasm_relocations() const {
+  return ReadWasmRelocations({buffer_start_, static_cast<size_t>(pc_offset())},
+                             relocation_info());
+}
+
+std::vector<WasmRelocation> Assembler::ReadWasmRelocations(
+    base::Vector<uint8_t> instructions,
+    base::Vector<const uint8_t> relocation_info) {
+  std::vector<WasmRelocation> relocations;
+  for (RelocIterator it(instructions, relocation_info, kNullAddress,
+                        RelocInfo::ModeMask(RelocInfo::WASM_ABI_REFERENCE));
+       !it.done(); it.next()) {
+    const RelocInfo* reference = it.rinfo();
+    const Address offset =
+        reference->pc() - reinterpret_cast<Address>(instructions.begin());
+    CHECK_LE(offset + wasm::kPaddedVarInt32Size, instructions.size());
+    CHECK_LE(reference->data(),
+             static_cast<intptr_t>(WasmRelocation::Kind::kCodeAddress));
+    relocations.push_back(
+        {static_cast<WasmRelocation::Kind>(reference->data()),
+         static_cast<uint32_t>(offset),
+         static_cast<uint32_t>(ReadPaddedI32(reference->pc()))});
+  }
+  return relocations;
+}
+
 void Assembler::Align(int m) {
   DCHECK(base::bits::IsPowerOfTwo(m));
   while ((pc_offset() & (m - 1)) != 0) nop();
@@ -438,8 +469,7 @@ void Assembler::emit_u32v_padded(uint32_t value) {
 
 void Assembler::emit_relocatable_u32v(WasmRelocation::Kind kind,
                                       uint32_t value) {
-  wasm_relocations_.push_back(
-      {kind, static_cast<uint32_t>(pc_offset()), value});
+  RecordRelocInfo(RelocInfo::WASM_ABI_REFERENCE, static_cast<intptr_t>(kind));
   emit_u32v_padded(value);
 }
 
@@ -580,17 +610,15 @@ void Assembler::PointerFromI32() {
 }
 
 void Assembler::PatchCodeAddress(int position, int target_offset) {
+  DCHECK_LT(0, position);
+  DCHECK_LE(position + static_cast<int>(wasm::kPaddedVarInt32Size),
+            pc_offset());
+  DCHECK_EQ(static_cast<uint8_t>(WasmByte::kI32Const),
+            buffer_start_[position - 1]);
   DCHECK_LE(0, target_offset);
   DCHECK_LE(target_offset, pc_offset());
-  auto it = std::find_if(wasm_relocations_.rbegin(), wasm_relocations_.rend(),
-                         [position](const WasmRelocation& relocation) {
-                           return relocation.offset ==
-                                  static_cast<uint32_t>(position);
-                         });
-  DCHECK(it != wasm_relocations_.rend());
-  DCHECK_EQ(WasmRelocation::Kind::kCodeAddress, it->kind);
-  it->value = static_cast<uint32_t>(target_offset);
-  write_u32v_padded(buffer_start_ + position, it->value);
+  write_u32v_padded(buffer_start_ + position,
+                    static_cast<uint32_t>(target_offset));
 }
 
 void Assembler::MemOp(WasmByte opcode, uint32_t align_log2, uint32_t offset) {

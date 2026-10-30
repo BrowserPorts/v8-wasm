@@ -401,6 +401,7 @@ void WasmCode::Validate() const {
       case RelocInfo::CONST_POOL:
       case RelocInfo::VENEER_POOL:
       case RelocInfo::WASM_CODE_POINTER:
+      case RelocInfo::WASM_ABI_REFERENCE:
         // These are OK to appear.
         break;
       default:

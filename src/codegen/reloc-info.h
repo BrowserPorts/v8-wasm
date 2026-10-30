@@ -155,6 +155,8 @@ class RelocInfo {
     // cannot be encoded as part of another record.
     PC_JUMP,
 
+    WASM_ABI_REFERENCE,
+
     // Pseudo-types
     NUMBER_OF_MODES,
 
@@ -225,6 +227,9 @@ class RelocInfo {
   }
   static constexpr bool IsWasmCodePointerTableEntry(Mode mode) {
     return mode == WASM_CODE_POINTER_TABLE_ENTRY;
+  }
+  static constexpr bool IsWasmAbiReference(Mode mode) {
+    return mode == WASM_ABI_REFERENCE;
   }
   static constexpr bool IsConstPool(Mode mode) { return mode == CONST_POOL; }
   static constexpr bool IsVeneerPool(Mode mode) { return mode == VENEER_POOL; }

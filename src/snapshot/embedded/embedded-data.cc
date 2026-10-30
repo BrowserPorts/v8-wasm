@@ -230,6 +230,9 @@ void EnsureRelocatable(Tagged<Code> code) {
   // the reloc info alltogether. If it wasn't the case then we'd have to store
   // it in the metadata.
   for (RelocIterator it(code); !it.done(); it.next()) {
+#if V8_TARGET_ARCH_WASM
+    if (RelocInfo::IsWasmAbiReference(it.rinfo()->rmode())) continue;
+#endif
     CHECK_EQ(it.rinfo()->rmode(), RelocInfo::CONST_POOL);
   }
 }

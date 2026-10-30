@@ -86,7 +86,8 @@ void RelocInfoWriter::Write(const RelocInfo* rinfo) {
     WriteShortTaggedPC(pc_delta, kWasmStubCallTag);
   } else {
     WriteModeAndPC(pc_delta, rmode);
-    if (RelocInfo::IsDeoptReason(rmode)) {
+    if (RelocInfo::IsDeoptReason(rmode) ||
+        RelocInfo::IsWasmAbiReference(rmode)) {
       DCHECK_LT(rinfo->data(), 1 << kBitsPerByte);
       WriteShortData(static_cast<uint8_t>(rinfo->data()));
     } else if (RelocInfo::IsConstPool(rmode) ||
@@ -153,7 +154,8 @@ void RelocIteratorBase<RelocInfoT>::next() {
         AdvanceReadLongPCJump();
       } else {
         AdvanceReadPC();
-        if (RelocInfo::IsDeoptReason(rmode)) {
+        if (RelocInfo::IsDeoptReason(rmode) ||
+            RelocInfo::IsWasmAbiReference(rmode)) {
           Advance();
           if (SetMode(rmode)) {
             ReadShortData();
@@ -389,6 +391,8 @@ const char* RelocInfo::RelocModeName(RelocInfo::Mode rmode) {
       return "wasm code pointer table entry";
     case WASM_CODE_POINTER:
       return "wasm code pointer";
+    case WASM_ABI_REFERENCE:
+      return "wasm abi reference";
     case NUMBER_OF_MODES:
     case PC_JUMP:
       UNREACHABLE();
@@ -535,6 +539,7 @@ void RelocInfo::Verify(Isolate* isolate) {
     case WASM_CANONICAL_SIG_ID:
     case WASM_CODE_POINTER_TABLE_ENTRY:
     case WASM_CODE_POINTER:
+    case WASM_ABI_REFERENCE:
       break;
     case NUMBER_OF_MODES:
     case PC_JUMP:
