@@ -2326,7 +2326,7 @@ DEFINE_BOOL_READONLY(wasm_memory64_trap_handling, false,
 // DrumBrake flags.
 DEFINE_EXPERIMENTAL_FEATURE(wasm_jitless,
                             "Execute all wasm code in the Wasm interpreter")
-#ifdef V8_OS_TVOS
+#if defined(V8_OS_TVOS) || V8_TARGET_ARCH_WASM
 // Enable wasm_jitless on tvOS where jit is not available.
 DEFINE_IMPLICATION(jitless, wasm_jitless)
 #endif

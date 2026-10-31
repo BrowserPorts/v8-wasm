@@ -109,7 +109,7 @@
 }],  # not has_wasm_interpreter and variant == jitless
 
 ##############################################################################
-['has_wasm_interpreter and variant == jitless', {
+['has_wasm_interpreter and (variant == jitless or (arch == wasm and has_jitless))', {
   'float_exprs': [SKIP],
   'memory64/*': [SKIP],
   'multi-memory/*': [SKIP],

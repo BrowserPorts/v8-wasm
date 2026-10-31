@@ -79,7 +79,7 @@
 }],  # not has_webassembly or (variant == jitless and not has_wasm_interpreter)
 
 ##############################################################################
-['has_wasm_interpreter and variant == jitless', {
+['has_wasm_interpreter and (variant == jitless or (arch == wasm and has_jitless))', {
   # Skip tests that require Wasm experimental features not supported by the
   # Wasm interpreter, or that explicitly require compilation.
 

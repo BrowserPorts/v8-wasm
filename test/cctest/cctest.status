@@ -719,7 +719,7 @@
 
 ##############################################################################
 # TODO(v8:7777): Change this once wasm is supported in jitless mode.
-['not has_webassembly or variant == jitless', {
+['not has_webassembly or variant == jitless or (arch == wasm and has_jitless)', {
   'test-api-array-buffer/ArrayBuffer_NonDetachableWasDetached': [SKIP],
   'test-api/TurboAsmDisablesDetach': [SKIP],
   'test-api/Wasm*': [SKIP],
