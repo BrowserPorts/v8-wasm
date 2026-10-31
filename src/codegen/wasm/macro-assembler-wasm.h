@@ -39,6 +39,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
     UNREACHABLE();
   }
   void LeaveFrame(StackFrame::Type type);
+  void PushCommonFrame();
   int PublishReturnAddress();
   void BindReturnAddress(int return_address);
   void PublishCallerPCFromFrame();
@@ -232,7 +233,6 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PopPointerToRegister(Register reg);
   uint32_t PushPointerAddress(Register base, int32_t offset);
   void PushPageFlags(Register object, int mask);
-  void PushCommonFrame();
 
   Label stack_frame_check_;
   Label stack_frame_done_;

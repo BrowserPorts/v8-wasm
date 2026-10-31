@@ -647,17 +647,22 @@ uint32_t CCallTypeIndex(int num_gp, int num_fp,
   UNIMPLEMENTED();
 }
 
-int AssembleCallCFunction(MacroAssembler* masm, Register function,
-                          base::Vector<const Register> gp_arguments, int num_fp,
-                          MachineRepresentation return_rep) {
+int AssembleCallCFunction(
+    MacroAssembler* masm, Register function,
+    base::Vector<const Register> gp_arguments, int num_fp,
+    MachineRepresentation return_rep,
+    SetIsolateDataSlots set_isolate_data_slots = SetIsolateDataSlots::kYes) {
   const uint32_t type_index =
       CCallTypeIndex(static_cast<int>(gp_arguments.size()), num_fp, return_rep);
-  const int caller_pc = masm->PushCodeAddress(0);
-  masm->PopResultToRegister(w14);
-  masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_pc_offset(),
-                  w14);
-  masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_fp_offset(),
-                  kFramePointerRegister);
+  int caller_pc = -1;
+  if (set_isolate_data_slots == SetIsolateDataSlots::kYes) {
+    caller_pc = masm->PushCodeAddress(0);
+    masm->PopResultToRegister(w14);
+    masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_pc_offset(),
+                    w14);
+    masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_fp_offset(),
+                    kFramePointerRegister);
+  }
   masm->Move(w14, kStackPointerRegister);
   masm->PushRegisterLocal(kStackPointerRegister);
   masm->I32Const(-base::OS::ActivationFrameAlignment());
@@ -672,16 +677,18 @@ int AssembleCallCFunction(MacroAssembler* masm, Register function,
   masm->PushRegisterLocal(function);
   masm->CallCFunction(type_index);
   const int pc_offset = masm->pc_offset();
-  masm->PatchCodeAddress(caller_pc, pc_offset);
+  if (caller_pc >= 0) masm->PatchCodeAddress(caller_pc, pc_offset);
   if (return_rep == MachineRepresentation::kFloat64) {
     masm->PopResultToDoubleRegister(kFPReturnRegister0);
   } else if (return_rep != MachineRepresentation::kNone) {
     masm->PopResultToRegister(kReturnRegister0);
   }
   masm->Move(kStackPointerRegister, w14);
-  masm->Move(w14, 0);
-  masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_fp_offset(),
-                  w14);
+  if (set_isolate_data_slots == SetIsolateDataSlots::kYes) {
+    masm->Move(w14, 0);
+    masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_fp_offset(),
+                    w14);
+  }
   return pc_offset;
 }
 
@@ -1051,9 +1058,21 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       } else {
         function = i.InputRegister(0);
       }
+      SetIsolateDataSlots set_isolate_data_slots = SetIsolateDataSlots::kYes;
+      int calling_pc = -1;
+#if V8_ENABLE_WEBASSEMBLY
+      if (linkage()->GetIncomingDescriptor()->IsWasmCapiFunction()) {
+        calling_pc = __ PushCodeAddress(0);
+        __ PopResultToRegister(w14);
+        __ StoreWord(kFramePointerRegister,
+                     WasmExitFrameConstants::kCallingPCOffset, w14);
+        set_isolate_data_slots = SetIsolateDataSlots::kNo;
+      }
+#endif
       int pc_offset = AssembleCallCFunction(
           masm(), function, base::VectorOf(kCArgRegs, num_gp_parameters),
-          num_fp_parameters, return_rep);
+          num_fp_parameters, return_rep, set_isolate_data_slots);
+      if (calling_pc >= 0) __ PatchCodeAddress(calling_pc, pc_offset);
       RecordSafepoint(instr->reference_map(), pc_offset);
       frame_access_state()->SetFrameAccessToDefault();
       frame_access_state()->ClearSPDelta();
@@ -1659,9 +1678,30 @@ void CodeGenerator::AssembleConstructFrame() {
     if (call_descriptor->IsJSFunctionCall()) {
       __ Prologue();
     } else if (call_descriptor->IsCFunctionCall()) {
-      UNIMPLEMENTED();
+      __ PushCommonFrame();
+#if V8_ENABLE_WEBASSEMBLY
+      if (info()->GetOutputStackFrameType() == StackFrame::C_WASM_ENTRY) {
+        __ PushImm32(static_cast<int32_t>(
+            StackFrame::TypeToMarker(StackFrame::C_WASM_ENTRY)));
+        __ SubImm(kStackPointerRegister, kStackPointerRegister,
+                  kSystemPointerSize);
+      }
+#endif
     } else {
-      __ EnterFrame(info()->GetOutputStackFrameType());
+      const StackFrame::Type type = info()->GetOutputStackFrameType();
+      __ EnterFrame(type);
+#if V8_ENABLE_WEBASSEMBLY
+      if (type != StackFrame::WASM &&
+          (call_descriptor->IsAnyWasmFunctionCall() ||
+           call_descriptor->IsWasmImportWrapper() ||
+           call_descriptor->IsWasmCapiFunction())) {
+        __ PushWord(kWasmImplicitArgRegister);
+      }
+      if (call_descriptor->IsWasmCapiFunction()) {
+        __ SubImm(kStackPointerRegister, kStackPointerRegister,
+                  kSystemPointerSize);
+      }
+#endif
     }
   }
   if (info()->is_osr()) UNIMPLEMENTED();
