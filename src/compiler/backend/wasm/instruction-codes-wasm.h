@@ -101,6 +101,7 @@ namespace compiler {
   V(WasmI32Store16)                   \
   V(WasmF32Store)                     \
   V(WasmF64Store)                     \
+  V(WasmAtomicFence)                  \
   V(WasmI32AtomicPairLoad)            \
   V(WasmI32AtomicPairStore)           \
   V(WasmI32AtomicPairAdd)             \

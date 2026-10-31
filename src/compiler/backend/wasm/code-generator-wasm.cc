@@ -1134,8 +1134,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArchTruncateDoubleToI:
       __ TruncateDoubleToI(i.OutputRegister(), i.InputDoubleRegister(0));
       break;
-    case kArchStoreWithWriteBarrier: {
-      RecordWriteMode mode = RecordWriteModeField::decode(opcode);
+    case kArchStoreWithWriteBarrier:
+    case kArchAtomicStoreWithWriteBarrier: {
+      RecordWriteMode mode =
+          arch_opcode == kArchStoreWithWriteBarrier
+              ? RecordWriteModeField::decode(opcode)
+              : AtomicStoreRecordWriteModeField::decode(opcode);
       size_t index = 0;
       Register object = i.InputRegister(index);
       uint32_t offset = i.PushMemoryOperand(masm(), &index);
@@ -1145,7 +1149,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
       __ PopResultToRegister(w15);
       Register value = i.InputRegister(index);
-      __ StoreWord(w15, 0, value);
+      if (arch_opcode == kArchAtomicStoreWithWriteBarrier) {
+        static_assert(kTaggedSize == kInt32Size);
+        __ PushRegisterLocal(w15);
+        __ PushRegisterLocal(value);
+        __ AtomicMemOp(WasmAtomicOpcode::kI32AtomicStore, 2, 0);
+      } else {
+        __ StoreWord(w15, 0, value);
+      }
       __ EmitRecordWriteSlot(object, w15, value,
                              mode == RecordWriteMode::kValueIsEphemeronKey
                                  ? Builtin::kEphemeronKeyBarrierIgnoreFP
@@ -1154,7 +1165,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kArchDeoptimize:
       UNREACHABLE();
-    case kArchStoreSkippedWriteBarrier: {
+    case kArchStoreSkippedWriteBarrier:
+    case kArchAtomicStoreSkippedWriteBarrier: {
       DCHECK(v8_flags.verify_write_barriers);
       Register object = i.InputRegister(0);
       Register value = i.InputRegister(instr->InputCount() - 1);
@@ -1172,7 +1184,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                             MachineRepresentation::kNone);
       __ GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
       __ End();
-      AssembleStore(masm(), i, WasmByte::kI32Store, 2);
+      if (arch_opcode == kArchAtomicStoreSkippedWriteBarrier) {
+        AssembleAtomicStore(masm(), i, WasmAtomicOpcode::kI32AtomicStore, 2);
+      } else {
+        AssembleStore(masm(), i, WasmByte::kI32Store, 2);
+      }
       break;
     }
     case kArchCallJSFunction:
@@ -1450,6 +1466,46 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       ATOMIC_PAIR_RMW_CASE(Xor)
       ATOMIC_PAIR_RMW_CASE(Exchange)
 #undef ATOMIC_PAIR_RMW_CASE
+    case kWasmAtomicFence:
+      __ AtomicFence();
+      break;
+    case kAtomicExchangeWithWriteBarrier:
+    case kAtomicCompareExchangeWithWriteBarrier: {
+      static_assert(kTaggedSize == kInt32Size);
+      const bool compare_exchange =
+          arch_opcode == kAtomicCompareExchangeWithWriteBarrier;
+      size_t index = 0;
+      Register object = i.InputRegister(index);
+      uint32_t offset = i.PushMemoryOperand(masm(), &index);
+      if (offset != 0) {
+        __ I32Const(static_cast<int32_t>(offset));
+        __ emit_op(WasmByte::kI32Add);
+      }
+      __ PopResultToRegister(w15);
+      __ PushRegisterLocal(w15);
+      Register expected = no_reg;
+      if (compare_exchange) {
+        expected = i.InputRegister(index++);
+        __ PushRegisterLocal(expected);
+      }
+      Register value = i.InputRegister(index);
+      __ PushRegisterLocal(value);
+      __ AtomicMemOp(compare_exchange
+                         ? WasmAtomicOpcode::kI32AtomicCompareExchange
+                         : WasmAtomicOpcode::kI32AtomicExchange,
+                     2, 0);
+      __ PopResultToRegister(w14);
+      if (compare_exchange) {
+        __ PushRegisterLocal(w14);
+        __ PushRegisterLocal(expected);
+        __ emit_op(WasmByte::kI32Eq);
+        __ If();
+      }
+      __ EmitRecordWriteSlot(object, w15, value, Builtin::kRecordWriteIgnoreFP);
+      if (compare_exchange) __ End();
+      __ Move(i.OutputRegister(), w14);
+      break;
+    }
     case kWasmClaim: {
       int count = i.InputInt32(0);
       __ SubImm(kStackPointerRegister, kStackPointerRegister,

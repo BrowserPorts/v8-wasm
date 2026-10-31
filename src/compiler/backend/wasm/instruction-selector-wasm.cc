@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <limits>
+#include <optional>
 
 #include "src/base/logging.h"
 #include "src/codegen/interface-descriptors-inl.h"
@@ -202,6 +203,62 @@ void VisitWord32AtomicBinop(InstructionSelector* selector, OpIndex node,
                  outputs, input_count, inputs);
 }
 
+void VisitTaggedAtomicRMW(InstructionSelector* selector, OpIndex node,
+                          ArchOpcode opcode) {
+  WasmOperandGenerator g(selector);
+  const AtomicRMWOp& op = selector->Cast<AtomicRMWOp>(node);
+  InstructionOperand inputs[5];
+  size_t input_count = 0;
+  AddressingMode mode = g.GetEffectiveAddressMemoryOperand(
+      op.base(), op.index(), 0, 0, inputs, &input_count, true);
+  if (op.bin_op == AtomicRMWOp::BinOp::kCompareExchange) {
+    inputs[input_count++] = g.UseUniqueRegister(op.expected().value());
+  }
+  inputs[input_count++] = g.UseUniqueRegister(op.value());
+  InstructionOperand outputs[] = {g.DefineAsRegister(node)};
+  InstructionOperand temps[] = {
+      g.TempRegister(WriteBarrierDescriptor::ObjectRegister()),
+      g.TempRegister(WriteBarrierDescriptor::SlotAddressRegister())};
+  selector->Emit(opcode | AddressingModeField::encode(mode), arraysize(outputs),
+                 outputs, input_count, inputs, arraysize(temps), temps);
+}
+
+void VisitStoreWithWriteBarrier(InstructionSelector* selector, OpIndex node,
+                                std::optional<AtomicMemoryOrder> atomic_order) {
+  WasmOperandGenerator g(selector);
+  auto store = selector->store_view(node);
+  const WriteBarrierKind write_barrier_kind =
+      store.stored_rep().write_barrier_kind();
+  DCHECK(CanBeTaggedPointer(store.stored_rep().representation()));
+  InstructionOperand inputs[4];
+  size_t input_count = 0;
+  AddressingMode mode = g.GetEffectiveAddressMemoryOperand(
+      store.base(), store.index(), store.displacement(),
+      store.element_size_log2(), inputs, &input_count, true);
+  inputs[input_count++] = g.UseUniqueRegister(store.value());
+  InstructionCode code;
+  if (write_barrier_kind == kSkippedWriteBarrier) {
+    code = atomic_order ? kArchAtomicStoreSkippedWriteBarrier |
+                              AtomicMemoryOrderField::encode(*atomic_order)
+                        : kArchStoreSkippedWriteBarrier;
+  } else {
+    const RecordWriteMode record_write_mode =
+        WriteBarrierKindToRecordWriteMode(write_barrier_kind);
+    code = atomic_order
+               ? kArchAtomicStoreWithWriteBarrier |
+                     AtomicMemoryOrderField::encode(*atomic_order) |
+                     AtomicStoreRecordWriteModeField::encode(record_write_mode)
+               : kArchStoreWithWriteBarrier |
+                     RecordWriteModeField::encode(record_write_mode);
+  }
+  code |= AddressingModeField::encode(mode);
+  InstructionOperand temps[] = {
+      g.TempRegister(WriteBarrierDescriptor::ObjectRegister()),
+      g.TempRegister(WriteBarrierDescriptor::SlotAddressRegister())};
+  selector->Emit(code, 0, nullptr, input_count, inputs, arraysize(temps),
+                 temps);
+}
+
 void VisitWord32AtomicPair(InstructionSelector* selector, OpIndex node,
                            ArchOpcode opcode) {
   WasmOperandGenerator g(selector);
@@ -314,25 +371,7 @@ void InstructionSelector::VisitStore(OpIndex node) {
 
   if (write_barrier_kind != kNoWriteBarrier &&
       !v8_flags.disable_write_barriers) {
-    DCHECK(CanBeTaggedPointer(rep));
-    AddressingMode mode = g.GetEffectiveAddressMemoryOperand(
-        store.base(), store.index(), store.displacement(),
-        store.element_size_log2(), inputs, &input_count, true);
-    inputs[input_count++] = g.UseUniqueRegister(store.value());
-    InstructionCode code;
-    if (write_barrier_kind == kSkippedWriteBarrier) {
-      code = kArchStoreSkippedWriteBarrier;
-    } else {
-      code = kArchStoreWithWriteBarrier |
-             RecordWriteModeField::encode(
-                 WriteBarrierKindToRecordWriteMode(write_barrier_kind));
-    }
-    code |= AddressingModeField::encode(mode);
-    InstructionOperand temps[] = {
-        g.TempRegister(WriteBarrierDescriptor::ObjectRegister()),
-        g.TempRegister(WriteBarrierDescriptor::SlotAddressRegister())};
-    Emit(code, 0, nullptr, input_count, inputs, arraysize(temps), temps);
-    return;
+    return VisitStoreWithWriteBarrier(this, node, std::nullopt);
   }
 
   ArchOpcode opcode;
@@ -479,10 +518,7 @@ RRO_OP_LIST(RRO_VISITOR)
   V(Uint64Add128)                    \
   V(Uint64Sub128)                    \
   V(TruncateFloat64ToFloat16RawBits) \
-  V(ChangeFloat16RawBitsToFloat64)   \
-  V(MemoryBarrier)                   \
-  V(TaggedAtomicExchange)            \
-  V(TaggedAtomicCompareExchange)
+  V(ChangeFloat16RawBitsToFloat64)
 
 #define UNREACHABLE_OP_LIST(V) \
   V(UnalignedLoad)             \
@@ -802,8 +838,9 @@ void InstructionSelector::VisitWord32AtomicLoad(OpIndex node) {
 void InstructionSelector::VisitWord32AtomicStore(OpIndex node) {
   WasmOperandGenerator g(this);
   StoreView store = store_view(node);
-  if (store.stored_rep().write_barrier_kind() != kNoWriteBarrier) {
-    UNIMPLEMENTED();
+  if (store.stored_rep().write_barrier_kind() != kNoWriteBarrier &&
+      !v8_flags.disable_write_barriers) {
+    return VisitStoreWithWriteBarrier(this, node, store.memory_order().value());
   }
   ArchOpcode opcode;
   switch (store.stored_rep().representation()) {
@@ -814,6 +851,8 @@ void InstructionSelector::VisitWord32AtomicStore(OpIndex node) {
       opcode = kAtomicStoreWord16;
       break;
     case MachineRepresentation::kTaggedSigned:
+    case MachineRepresentation::kTaggedPointer:
+    case MachineRepresentation::kTagged:
     case MachineRepresentation::kWord32:
       opcode = kAtomicStoreWord32;
       break;
@@ -828,6 +867,19 @@ void InstructionSelector::VisitWord32AtomicStore(OpIndex node) {
   inputs[input_count++] = g.UseRegister(store.value());
   Emit(opcode | AddressingModeField::encode(mode), 0, nullptr, input_count,
        inputs);
+}
+
+void InstructionSelector::VisitMemoryBarrier(OpIndex node) {
+  WasmOperandGenerator g(this);
+  Emit(kWasmAtomicFence, g.NoOutput());
+}
+
+void InstructionSelector::VisitTaggedAtomicExchange(OpIndex node) {
+  VisitTaggedAtomicRMW(this, node, kAtomicExchangeWithWriteBarrier);
+}
+
+void InstructionSelector::VisitTaggedAtomicCompareExchange(OpIndex node) {
+  VisitTaggedAtomicRMW(this, node, kAtomicCompareExchangeWithWriteBarrier);
 }
 
 void InstructionSelector::VisitWord32AtomicExchange(OpIndex node) {
