@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -713,9 +714,11 @@ int AssembleCallCFunction(
     MacroAssembler* masm, Register function,
     base::Vector<const Register> gp_arguments, int num_fp,
     MachineRepresentation return_rep,
-    SetIsolateDataSlots set_isolate_data_slots = SetIsolateDataSlots::kYes) {
-  const uint32_t type_index =
-      CCallTypeIndex(static_cast<int>(gp_arguments.size()), num_fp, return_rep);
+    SetIsolateDataSlots set_isolate_data_slots = SetIsolateDataSlots::kYes,
+    int num_stack_arguments = 0) {
+  const uint32_t type_index = CCallTypeIndex(
+      static_cast<int>(gp_arguments.size()) + num_stack_arguments, num_fp,
+      return_rep);
   int caller_pc = -1;
   if (set_isolate_data_slots == SetIsolateDataSlots::kYes) {
     caller_pc = masm->PushCodeAddress(0);
@@ -733,6 +736,10 @@ int AssembleCallCFunction(
   for (Register argument : gp_arguments) {
     masm->PushRegisterLocal(argument);
   }
+  for (int index = 0; index < num_stack_arguments; ++index) {
+    masm->PushRegisterLocal(w14);
+    masm->MemOp(WasmByte::kI32Load, 2, index * kSystemPointerSize);
+  }
   for (int index = 0; index < num_fp; ++index) {
     masm->PushDoubleRegisterLocal(DoubleRegister::from_code(index));
   }
@@ -746,6 +753,10 @@ int AssembleCallCFunction(
     masm->PopResultToRegister(kReturnRegister0);
   }
   masm->Move(kStackPointerRegister, w14);
+  if (num_stack_arguments != 0) {
+    masm->AddImm(kStackPointerRegister, kStackPointerRegister,
+                 num_stack_arguments * kSystemPointerSize);
+  }
   if (set_isolate_data_slots == SetIsolateDataSlots::kYes) {
     masm->Move(w14, 0);
     masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_fp_offset(),
@@ -1111,7 +1122,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       int const num_fp_parameters = FPParamField::decode(param_counts);
       if (instr->OutputCount() > 1) UNIMPLEMENTED();
       MachineRepresentation return_rep =
-          instr->OutputCount() == 0
+          instr->OutputCount() == 0 ||
+                  CCallVoidResultField::decode(param_counts)
               ? MachineRepresentation::kNone
               : LocationOperand::cast(instr->OutputAt(0))->representation();
       Register function = w15;
@@ -1131,11 +1143,20 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         set_isolate_data_slots = SetIsolateDataSlots::kNo;
       }
 #endif
+      const int num_register_parameters =
+          std::min(num_gp_parameters, static_cast<int>(arraysize(kCArgRegs)));
       int pc_offset = AssembleCallCFunction(
-          masm(), function, base::VectorOf(kCArgRegs, num_gp_parameters),
-          num_fp_parameters, return_rep, set_isolate_data_slots);
+          masm(), function, base::VectorOf(kCArgRegs, num_register_parameters),
+          num_fp_parameters, return_rep, set_isolate_data_slots,
+          num_gp_parameters - num_register_parameters);
       if (calling_pc >= 0) __ PatchCodeAddress(calling_pc, pc_offset);
       RecordSafepoint(instr->reference_map(), pc_offset);
+      if (instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
+        handlers_.push_back({nullptr, pc_offset});
+      }
+      if (instr->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState)) {
+        RecordDeoptInfo(instr, pc_offset);
+      }
       frame_access_state()->SetFrameAccessToDefault();
       frame_access_state()->ClearSPDelta();
       break;

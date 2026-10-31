@@ -8,6 +8,10 @@
 #include "src/codegen/cpu-features.h"
 #include "src/compiler/globals.h"
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/builtin-abi-wasm.h"
+#endif
+
 namespace v8 {
 
 // Local handles should be trivially copyable so that the contained value can be
@@ -73,6 +77,13 @@ bool CanOptimizeFastSignature(const CFunctionInfo* c_signature) {
     return false;
   }
 #endif  // defined(V8_OS_MACOS) && defined(V8_TARGET_ARCH_ARM64)
+
+#if V8_TARGET_ARCH_WASM
+  if (c_signature->ArgumentCount() + (c_signature->HasOptions() ? 1 : 0) >
+      wasm_builtin_abi::kMaxCCallArity) {
+    return false;
+  }
+#endif
 
 #ifndef V8_ENABLE_FP_PARAMS_IN_C_LINKAGE
   if (c_signature->ReturnInfo().GetType() == CTypeInfo::Type::kFloat32 ||

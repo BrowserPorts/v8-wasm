@@ -115,7 +115,11 @@ inline constexpr uint32_t kHostSimd128OperandSlotSize = 16;
 inline constexpr uint32_t kHostFrameFixedSize = 244;
 inline constexpr uint32_t kHostBuiltinFrameSize = 1254;
 
+#ifdef V8_JITLESS
 inline constexpr uint32_t kMaxCCallArity = 8;
+#else
+inline constexpr uint32_t kMaxCCallArity = 12;
+#endif
 
 inline constexpr uint32_t kBuiltinTypeIndex = 0;
 inline constexpr uint32_t kRuntimeCallTypeIndex = 1;

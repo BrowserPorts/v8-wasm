@@ -64,6 +64,9 @@ enum class WellKnownImport : uint8_t;
 struct FastApiData {
   std::atomic<Address> target;
   std::atomic<const MachineSignature*> signature;
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+  std::atomic<bool> has_options;
+#endif
 };
 
 // Sorted, disjoint and non-overlapping memory regions. A region is of the
@@ -938,6 +941,12 @@ class V8_EXPORT_PRIVATE NativeModule final {
   void set_fast_api_signature(int func_index, const MachineSignature* sig) {
     fast_api_data_[func_index].signature = sig;
   }
+
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+  void set_fast_api_has_options(int func_index, bool has_options) {
+    fast_api_data_[func_index].has_options = has_options;
+  }
+#endif
 
   bool has_fast_api_signature(int index) {
     return fast_api_data_[index].signature != nullptr;

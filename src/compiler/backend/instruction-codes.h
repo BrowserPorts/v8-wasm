@@ -497,6 +497,9 @@ using BranchHintField = StackCheckField::Next<bool, 1>;
 // operand.
 using ParamField = base::BitField<int, 0, 5>;
 using FPParamField = ParamField::Next<int, 5>;
+#if V8_TARGET_ARCH_WASM
+using CCallVoidResultField = FPParamField::Next<bool, 1>;
+#endif
 #ifdef USE_SIMULATOR
 static_assert(kMaxCParameters <= ParamField::kMax);
 static_assert(kMaxCParameters <= FPParamField::kMax);

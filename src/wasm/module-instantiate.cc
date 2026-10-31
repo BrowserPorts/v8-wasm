@@ -505,6 +505,10 @@ WellKnownImport CheckForWellKnownImport(
       // get created. However, the `TrySetFastApiCallTarget` above guarantees
       // that if there are concurrent calls to `set_cast_api_signature`, then
       // all calls would store the same signature to the native module.
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+      native_module->set_fast_api_has_options(
+          func_index, c_function->signature->HasOptions());
+#endif
       if (!native_module->has_fast_api_signature(func_index)) {
         base::MutexGuard lock{
             &native_module->module()->signature_storage_mutex};

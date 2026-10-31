@@ -2349,11 +2349,19 @@ void InstructionSelector::VisitCall(
         fp_param_count |= 1 << kHasFunctionDescriptorBitShift;
       }
 #endif
+      int param_counts = ParamField::encode(gp_param_count) |
+                         FPParamField::encode(fp_param_count);
+#if V8_TARGET_ARCH_WASM
+      if (call_descriptor->ReturnCount() == 1 &&
+          call_descriptor->GetReturnType(0) ==
+              MachineType(MachineRepresentation::kTagged,
+                          MachineSemantic::kNone)) {
+        param_counts |= CCallVoidResultField::encode(true);
+      }
+#endif
       // We store the param counts as a separate input because they need too
       // many bits to be encoded in the opcode.
-      buffer.instruction_args.push_back(
-          g.UseImmediate(ParamField::encode(gp_param_count) |
-                         FPParamField::encode(fp_param_count)));
+      buffer.instruction_args.push_back(g.UseImmediate(param_counts));
       opcode = EncodeCallDescriptorFlags(kArchCallCFunction, flags);
       break;
     }

@@ -1424,18 +1424,16 @@ void InstructionSelector::EmitPrepareArguments(
     ZoneVector<PushParameter>* arguments, const CallDescriptor* call_descriptor,
     OpIndex node) {
   WasmOperandGenerator g(this);
-  if (call_descriptor->IsCFunctionCall()) {
-    if (!arguments->empty()) UNIMPLEMENTED();
 #ifdef DEBUG
+  if (call_descriptor->IsCFunctionCall()) {
     for (size_t index = 0; index < call_descriptor->ParameterCount(); ++index) {
       const MachineRepresentation rep =
           call_descriptor->GetParameterType(index).representation();
       DCHECK_IMPLIES(IsFloatingPoint(rep),
                      rep == MachineRepresentation::kFloat64);
     }
-#endif
-    return;
   }
+#endif
   int claim_count = static_cast<int>(arguments->size());
   if (claim_count > 0) {
     Emit(kWasmClaim, g.NoOutput(), g.TempImmediate(claim_count));

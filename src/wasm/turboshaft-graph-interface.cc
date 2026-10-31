@@ -2029,9 +2029,15 @@ class TurboshaftGraphBuildingInterface
 
     const MachineSignature* callback_sig =
         env_->fast_api_data[func_index].signature;
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+    const bool pass_options = env_->fast_api_data[func_index].has_options.load(
+        std::memory_order_relaxed);
+#else
+    constexpr bool pass_options = true;
+#endif
     // All normal parameters + the options as additional parameter at the end.
     MachineSignature::Builder builder(decoder->zone(), sig->return_count(),
-                                      param_count + 1);
+                                      param_count + (pass_options ? 1 : 0));
     if (sig->return_count()) {
       builder.AddReturn(callback_sig->GetReturn());
     }
@@ -2043,9 +2049,9 @@ class TurboshaftGraphBuildingInterface
       builder.AddParam(callback_sig->GetParam(i));
     }
     // Options object.
-    builder.AddParam(MachineType::Pointer());
+    if (pass_options) builder.AddParam(MachineType::Pointer());
 
-    base::SmallVector<OpIndex, 16> inputs(param_count + 1);
+    base::SmallVector<OpIndex, 16> inputs(param_count + (pass_options ? 1 : 0));
 
     inputs[0] = receiver_handle;
 
@@ -2109,7 +2115,7 @@ class TurboshaftGraphBuildingInterface
     }
 
     OpIndex options_object;
-    {
+    if (pass_options) {
       const int kAlign = alignof(v8::FastApiCallbackOptions);
       const int kSize = sizeof(v8::FastApiCallbackOptions);
 
@@ -2134,7 +2140,7 @@ class TurboshaftGraphBuildingInterface
                       offsetof(v8::FastApiCallbackOptions, data));
     }
 
-    inputs[param_count] = options_object;
+    if (pass_options) inputs[param_count] = options_object;
 
     const CallDescriptor* call_descriptor =
         compiler::Linkage::GetSimplifiedCDescriptor(__ graph_zone(),

@@ -60,7 +60,15 @@ class FastApiCallLoweringReducer : public Next {
           __ graph_zone(), 1,
           c_arg_count + (c_signature->HasOptions() ? 1 : 0));
 
-      builder.AddReturn(MachineType::TypeForCType(c_signature->ReturnInfo()));
+      MachineType return_type =
+          MachineType::TypeForCType(c_signature->ReturnInfo());
+#if V8_TARGET_ARCH_WASM
+      if (c_signature->ReturnInfo().GetType() == CTypeInfo::Type::kVoid) {
+        return_type =
+            MachineType(MachineRepresentation::kTagged, MachineSemantic::kNone);
+      }
+#endif
+      builder.AddReturn(return_type);
 
       for (int i = 0; i < c_arg_count; ++i) {
         CTypeInfo type = c_signature->ArgumentInfo(i);
