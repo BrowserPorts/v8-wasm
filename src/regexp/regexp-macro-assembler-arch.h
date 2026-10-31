@@ -39,6 +39,7 @@ static constexpr bool kUnalignedReadSupported = false;
 static constexpr bool kUnalignedReadSupported = true;
 #endif  // RISCV_HAS_NO_UNALIGNED
 #elif V8_TARGET_ARCH_WASM
+#include "src/regexp/wasm/regexp-macro-assembler-wasm.h"
 static constexpr bool kUnalignedReadSupported = true;
 #else
 #error Unsupported target architecture.

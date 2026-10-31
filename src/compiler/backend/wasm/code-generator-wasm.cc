@@ -765,6 +765,25 @@ int AssembleCallCFunction(
   return pc_offset;
 }
 
+int AssembleCallCodeEntry(MacroAssembler* masm, Register entry) {
+  DCHECK_NE(entry, w14);
+  const int caller_pc = masm->PushCodeAddress(0);
+  masm->PopResultToRegister(w14);
+  masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_pc_offset(),
+                  w14);
+  masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_fp_offset(),
+                  kFramePointerRegister);
+  masm->PushUniformBuiltinArgs();
+  masm->Call(entry);
+  const int pc_offset = masm->pc_offset();
+  masm->PatchCodeAddress(caller_pc, pc_offset);
+  masm->PopResultToRegister(kReturnRegister0);
+  masm->Move(w14, 0);
+  masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_fp_offset(),
+                  w14);
+  return pc_offset;
+}
+
 void AssembleBinarySearchSwitchRange(MacroAssembler* masm,
                                      InstructionSequence* code, Register input,
                                      RpoNumber def_block,
@@ -1131,6 +1150,16 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ LoadAddress(function, i.InputExternalReference(0));
       } else {
         function = i.InputRegister(0);
+      }
+      if (CCallCodeEntryField::decode(param_counts)) {
+        DCHECK_EQ(0, num_fp_parameters);
+        DCHECK_GE(static_cast<int>(arraysize(kCArgRegs)), num_gp_parameters);
+        DCHECK(!CCallVoidResultField::decode(param_counts));
+        const int pc_offset = AssembleCallCodeEntry(masm(), function);
+        RecordSafepoint(instr->reference_map(), pc_offset);
+        frame_access_state()->SetFrameAccessToDefault();
+        frame_access_state()->ClearSPDelta();
+        break;
       }
       SetIsolateDataSlots set_isolate_data_slots = SetIsolateDataSlots::kYes;
       int calling_pc = -1;

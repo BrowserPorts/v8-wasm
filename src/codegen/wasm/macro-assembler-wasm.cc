@@ -94,6 +94,24 @@ void MacroAssembler::FinishUniformBody() {
   write_u32v_padded(buffer_start_ + simd128_local_count_position_, kNumRegs);
 }
 
+void MacroAssembler::BeginUniformBodyDispatch() {
+  DCHECK_EQ(1, control_depth());
+  BeginLabelDispatch(kStateLocal);
+}
+
+void MacroAssembler::StoreCodeEntry(Register base, int32_t offset) {
+  DCHECK(has_code_header());
+  const uint32_t memarg_offset = PushPointerAddress(base, offset);
+  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  PointerStore(memarg_offset);
+}
+
+void MacroAssembler::LoadCodeEntry(Register base, int32_t offset) {
+  DCHECK(has_code_header());
+  PointerLoad(PushPointerAddress(base, offset));
+  LocalSet(wasm_builtin_abi::kCodeEntryParameter);
+}
+
 void MacroAssembler::EmitWasmCodePrologue() {
   static_assert(kHostStackLocal == kStateLocal + 1);
   static_assert(kCallSiteHandlerLocal == kHostStackLocal + 1);

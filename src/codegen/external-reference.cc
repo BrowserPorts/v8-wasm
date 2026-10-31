@@ -1109,13 +1109,8 @@ ExternalReference::invoke_named_interceptor_setter_callback() {
 #define re_stack_check_func \
   regexp::RegExpMacroAssemblerRISCV::CheckStackGuardState
 #elif V8_TARGET_ARCH_WASM
-namespace {
-int WasmRegExpCheckStackGuardState(Address* return_address, Address raw_code,
-                                   Address re_frame, uintptr_t extra_space) {
-  UNREACHABLE();
-}
-}  // namespace
-#define re_stack_check_func WasmRegExpCheckStackGuardState
+#define re_stack_check_func \
+  regexp::RegExpMacroAssemblerWasm::CheckStackGuardState
 #else
 UNREACHABLE();
 #endif

@@ -668,9 +668,9 @@ using ArchRegExpMacroAssembler = regexp::RegExpMacroAssemblerLOONG64;
 using ArchRegExpMacroAssembler = regexp::RegExpMacroAssemblerRISCV;
 #elif V8_TARGET_ARCH_RISCV32
 using ArchRegExpMacroAssembler = regexp::RegExpMacroAssemblerRISCV;
+#elif V8_TARGET_ARCH_WASM
+using ArchRegExpMacroAssembler = regexp::RegExpMacroAssemblerWasm;
 #endif
-
-#if !V8_TARGET_ARCH_WASM
 
 class ContextInitializer {
  public:
@@ -1286,8 +1286,6 @@ TEST_F(RegExpTest, MacroAssemblerNativeLotsOfRegisters) {
 
   isolate()->clear_exception();
 }
-
-#endif
 
 TEST_F(RegExpTest, MacroAssembler) {
   Zone zone(i_isolate()->allocator(), ZONE_NAME);

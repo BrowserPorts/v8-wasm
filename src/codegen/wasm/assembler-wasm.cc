@@ -544,6 +544,22 @@ void Assembler::BranchIf(Label* label) {
   BrIf(control_depth_ - loop_depth);
 }
 
+void Assembler::PushDispatchSegment(Label* label) {
+  CHECK(label_dispatch_active_);
+  if (label->is_bound()) {
+    I32Const(static_cast<int32_t>(DispatchSegmentAt(label->pos())));
+    return;
+  }
+  const int previous = label->is_linked() ? label->pos() : 0;
+  label->link_to(I32ConstPadded(previous));
+}
+
+void Assembler::JumpToDispatchSegment() {
+  CHECK(label_dispatch_active_);
+  LocalSet(dispatch_state_local_);
+  Br(control_depth_ - dispatch_chunks_.front().loop_depth);
+}
+
 void Assembler::BeginLabelDispatch(uint32_t state_local) {
   DCHECK(!label_dispatch_active_);
   label_dispatch_active_ = true;

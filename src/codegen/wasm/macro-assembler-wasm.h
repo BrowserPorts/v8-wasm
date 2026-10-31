@@ -32,6 +32,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void CodeEntry();
   void EmitUniformPrologue();
   void FinishUniformBody();
+  void BeginUniformBodyDispatch();
+  void StoreCodeEntry(Register base, int32_t offset);
+  void LoadCodeEntry(Register base, int32_t offset);
 
   void Prologue();
   void EnterFrame(StackFrame::Type type);

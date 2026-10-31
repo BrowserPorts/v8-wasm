@@ -2358,6 +2358,9 @@ void InstructionSelector::VisitCall(
                           MachineSemantic::kNone)) {
         param_counts |= CCallVoidResultField::encode(true);
       }
+      if (call_descriptor->NoFunctionDescriptor()) {
+        param_counts |= CCallCodeEntryField::encode(true);
+      }
 #endif
       // We store the param counts as a separate input because they need too
       // many bits to be encoded in the opcode.

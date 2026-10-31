@@ -5540,6 +5540,7 @@ v8_header_set("v8_internal_headers") {
       "src/compiler/backend/wasm/instruction-codes-wasm.h",
       "src/execution/wasm/frame-constants-wasm.h",
       "src/execution/wasm/wasm-builtin-dispatch.h",
+      "src/regexp/wasm/regexp-macro-assembler-wasm.h",
       "src/wasm/baseline/wasm/liftoff-assembler-wasm-inl.h",
     ]
   }
@@ -6992,6 +6993,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
       "src/diagnostics/wasm/unwinder-wasm.cc",
       "src/execution/wasm/frame-constants-wasm.cc",
       "src/execution/wasm/wasm-builtin-dispatch.cc",
+      "src/regexp/wasm/regexp-macro-assembler-wasm.cc",
     ]
   }
 

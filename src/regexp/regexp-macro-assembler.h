@@ -307,6 +307,7 @@ class RegExpMacroAssembler {
   V(S390)                       \
   V(PPC)                        \
   V(X64)                        \
+  V(Wasm)                       \
   V(Bytecode)
 
   enum IrregexpImplementation {

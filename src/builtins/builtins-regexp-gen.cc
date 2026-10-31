@@ -5,6 +5,7 @@
 #include "src/builtins/builtins-regexp-gen.h"
 
 #include <optional>
+#include <tuple>
 
 #include "src/base/strong-alias.h"
 #include "src/builtins/builtins-constructor-gen.h"
@@ -1031,9 +1032,11 @@ TNode<UintPtrT> RegExpBuiltinsAssembler::RegExpExecInternal(
 #if V8_TARGET_ARCH_WASM
     TNode<Int32T> type_tag =
         SmiToInt32(LoadObjectField<Smi>(data, offsetof(RegExpData, type_tag_)));
-    TNode<RawPtrT> code_entry = Select<RawPtrT>(
-        Word32Equal(type_tag, Int32Constant(static_cast<uint8_t>(
-                                  RegExpData::Type::EXPERIMENTAL))),
+    TNode<BoolT> is_experimental = Word32Equal(
+        type_tag,
+        Int32Constant(static_cast<uint8_t>(RegExpData::Type::EXPERIMENTAL)));
+    TNode<RawPtrT> c_function_entry = Select<RawPtrT>(
+        is_experimental,
         [=, this] {
           return ReinterpretCast<RawPtrT>(ExternalConstant(
               ExternalReference::re_experimental_match_for_call_from_js()));
@@ -1042,7 +1045,8 @@ TNode<UintPtrT> RegExpBuiltinsAssembler::RegExpExecInternal(
           return ReinterpretCast<RawPtrT>(
               ExternalConstant(ExternalReference::re_match_for_call_from_js()));
         });
-#else
+#endif
+#if !V8_TARGET_ARCH_WASM || !defined(V8_JITLESS)
 #ifdef V8_ENABLE_SANDBOX
     TNode<Code> code = TrustedCast<Code>(
         ResolveIndirectPointerHandle(var_code.value(), kCodeIndirectPointerTag),
@@ -1054,6 +1058,47 @@ TNode<UintPtrT> RegExpBuiltinsAssembler::RegExpExecInternal(
         LoadCodeInstructionStart(code, kRegExpEntrypointTag);
 #endif
 
+#if V8_TARGET_ARCH_WASM
+    const auto args = std::make_tuple(
+        std::make_pair(arg0_type, arg0), std::make_pair(arg1_type, arg1),
+        std::make_pair(arg2_type, arg2), std::make_pair(arg3_type, arg3),
+        std::make_pair(arg4_type, arg4), std::make_pair(arg5_type, arg5),
+        std::make_pair(arg6_type, arg6), std::make_pair(arg7_type, arg7),
+        std::make_pair(arg8_type, arg8));
+    auto call_c_function = [&]() {
+      return UncheckedCast<Int32T>(std::apply(
+          [&](auto... arg) {
+            return CallCFunction(c_function_entry, retval_type, arg...);
+          },
+          args));
+    };
+#ifdef V8_JITLESS
+    TNode<Int32T> result = call_c_function();
+#else
+    TVARIABLE(Int32T, var_matcher_result);
+    Label c_function(this), generated_code(this), matcher_done(this);
+    GotoIf(is_experimental, &c_function);
+    Branch(TaggedEqual(code, HeapConstantNoHole(BUILTIN_CODE(
+                                 isolate(), RegExpInterpreterTrampoline))),
+           &c_function, &generated_code);
+
+    BIND(&generated_code);
+    var_matcher_result = UncheckedCast<Int32T>(std::apply(
+        [&](auto... arg) {
+          return CallCFunctionWithoutFunctionDescriptor(code_entry, retval_type,
+                                                        arg...);
+        },
+        args));
+    Goto(&matcher_done);
+
+    BIND(&c_function);
+    var_matcher_result = call_c_function();
+    Goto(&matcher_done);
+
+    BIND(&matcher_done);
+    TNode<Int32T> result = var_matcher_result.value();
+#endif
+#else
     // AIX uses function descriptors on CFunction calls. code_entry in this case
     // may also point to a Regex interpreter entry trampoline which does not
     // have a function descriptor. This method is ineffective on other platforms
@@ -1065,6 +1110,7 @@ TNode<UintPtrT> RegExpBuiltinsAssembler::RegExpExecInternal(
             std::make_pair(arg3_type, arg3), std::make_pair(arg4_type, arg4),
             std::make_pair(arg5_type, arg5), std::make_pair(arg6_type, arg6),
             std::make_pair(arg7_type, arg7), std::make_pair(arg8_type, arg8)));
+#endif
 
     // Check the result.
     TNode<IntPtrT> int_result = ChangeInt32ToIntPtr(result);
