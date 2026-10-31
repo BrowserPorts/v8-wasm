@@ -1729,6 +1729,7 @@ class LiftoffCompiler {
     if (!did_function_entry_break_checks_) {
       did_function_entry_break_checks_ = true;
       CODE_COMMENT("check function entry break");
+      SpillForBreakpoint();
       Label do_break;
       Label no_break;
       Register flag = __ GetUnusedRegister(kGpReg, {}).gp();
@@ -1759,6 +1760,7 @@ class LiftoffCompiler {
 
     if (has_breakpoint) {
       CODE_COMMENT("breakpoint");
+      SpillForBreakpoint();
       EmitBreakpoint(decoder);
     } else if (dead_breakpoint_ == decoder->position()) {
       DCHECK(!next_breakpoint_ptr_ ||
@@ -1768,6 +1770,7 @@ class LiftoffCompiler {
       // position exists, and that the offset to the return address is the
       // same as in the old code.
       CODE_COMMENT("dead breakpoint");
+      SpillForBreakpoint();
       Label cont;
       __ emit_jump(&cont);
       EmitBreakpoint(decoder);
@@ -1802,6 +1805,12 @@ class LiftoffCompiler {
     if (V8_UNLIKELY(for_debugging_)) {
       EmitDebuggingInfo(decoder, opcode);
     }
+  }
+
+  void SpillForBreakpoint() {
+#if V8_TARGET_ARCH_WASM
+    __ SpillAllRegisters();
+#endif
   }
 
   void EmitBreakpoint(FullDecoder* decoder) {
