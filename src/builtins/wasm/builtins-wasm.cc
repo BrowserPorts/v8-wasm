@@ -2750,6 +2750,15 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
     __ Br(1);
     __ End();
   }
+  PushPcIsInBuiltin(masm, current_pc, Builtin::kRestartFrameTrampoline);
+  __ If(WasmValType::kVoid);
+  __ Move(kFramePointerRegister, current_fp);
+  __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
+  __ PushUniformBuiltinArgs();
+  __ CallBuiltin(Builtin::kRestartFrameTrampoline);
+  __ PopResultToRegister(kInterpreterAccumulatorRegister);
+  __ Br(1);
+  __ End();
   __ Trap();
   __ End();
   __ End();

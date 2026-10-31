@@ -62,7 +62,9 @@
 #endif  // V8_INTL_SUPPORT
 
 #if V8_TARGET_ARCH_WASM
+#include "src/codegen/safepoint-table.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
+#include "src/execution/frame-constants.h"
 #endif
 
 namespace v8 {
@@ -575,6 +577,29 @@ ExternalReference ExternalReference::address_of_deoptimizer_lazy_throw(
     Isolate* isolate) {
   return ExternalReference(isolate->deoptimizer_lazy_throw_address());
 }
+
+namespace {
+
+int32_t RestartFrameLazyDeoptExit(Isolate* isolate, Address fp, Address pc) {
+  DisallowGarbageCollection no_gc;
+  const StackFrameId frame_id =
+      static_cast<StackFrameId>(fp + StandardFrameConstants::kCallerSPOffset);
+  if (!isolate->debug()->ShouldRestartFrame(frame_id)) return 0;
+  isolate->CancelTerminateExecution();
+  Tagged<Code> code = isolate->heap()->FindCodeForInnerPointer(pc);
+  CHECK(CodeKindCanDeoptimize(code->kind()));
+  CHECK(code->marked_for_deoptimization());
+  isolate->set_deoptimizer_lazy_throw(true);
+  SafepointTable table(isolate, pc, code);
+  const int trampoline_pc = table.FindEntry_NoStackSlots(pc).trampoline_pc();
+  CHECK_GE(trampoline_pc, 0);
+  return trampoline_pc + Deoptimizer::kLazyDeoptExitSize;
+}
+
+}  // namespace
+
+FUNCTION_REFERENCE(restart_frame_lazy_deopt_exit_function,
+                   RestartFrameLazyDeoptExit)
 #endif
 
 FUNCTION_REFERENCE(new_deoptimizer_function, Deoptimizer::New)

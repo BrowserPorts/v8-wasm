@@ -48,6 +48,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   int PublishReturnAddress();
   void BindReturnAddress(int return_address);
   void PublishCallerPCFromFrame();
+  void set_records_call_return_address(bool value) {
+    records_call_return_address_ = value;
+  }
 
   void AdjustHostStackUsed(int32_t delta);
   void ChargeHostFrame();
@@ -66,6 +69,13 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
                              DeoptimizeKind kind, Label* ret,
                              Label* jump_deoptimization_entry_label);
   void CallDeoptimizationEntry(Builtin target, Label* exit, int exit_size);
+#ifndef V8_JITLESS
+  void BeginRestartFrameCatch();
+  void LoadCallReturnAddress(Register destination);
+  void PushUniformBuiltinArgs(RegList registers);
+  void CallDeoptimizationEntry(Builtin target, Register exit_offset,
+                               RegList registers);
+#endif
   void Trap();
   void Ret();
   void DebugBreak();
@@ -232,6 +242,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
     return kRegisterLocalBase + kF64Bank + static_cast<uint32_t>(reg.code());
   }
   static constexpr uint32_t kCallSiteHandlerLocal = kHostStackLocal + 1;
+  static constexpr uint32_t kCallReturnAddressLocal = kCallSiteHandlerLocal;
   static constexpr uint32_t kSimd128LocalBase = kCallSiteHandlerLocal + 1;
   static constexpr uint32_t Simd128LocalFor(DoubleRegister reg) {
     return kSimd128LocalBase + static_cast<uint32_t>(reg.code());
@@ -255,6 +266,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   bool has_call_site_handlers_ = false;
   int simd128_local_count_position_ = -1;
   bool uses_simd128_registers_ = false;
+  bool records_call_return_address_ = false;
+  uint32_t dispatch_scaffold_depth_ = 0;
   uint32_t wasm_code_reentry_depth_ = 0;
 
   struct PendingDeoptExitAddress {

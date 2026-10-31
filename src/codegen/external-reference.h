@@ -92,8 +92,11 @@ enum class IsolateFieldId : uint8_t;
 #define EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_WASM_JIT(V) \
   V(address_of_deoptimizer_lazy_throw,                   \
     "Isolate::deoptimizer_lazy_throw_address()")
+#define EXTERNAL_REFERENCE_LIST_WASM_JIT(V) \
+  V(restart_frame_lazy_deopt_exit_function, "RestartFrameLazyDeoptExit")
 #else
 #define EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_WASM_JIT(V)
+#define EXTERNAL_REFERENCE_LIST_WASM_JIT(V)
 #endif
 
 #ifdef V8_ENABLE_REGEXP_DIAGNOSTICS
@@ -531,7 +534,8 @@ enum class IsolateFieldId : uint8_t;
     "binary_operation_feedback_encode_table")                                  \
   EXTERNAL_REFERENCE_LIST_INTL(V)                                              \
   EXTERNAL_REFERENCE_LIST_SANDBOX(V)                                           \
-  EXTERNAL_REFERENCE_LIST_CET_SHADOW_STACK(V)
+  EXTERNAL_REFERENCE_LIST_CET_SHADOW_STACK(V)                                  \
+  EXTERNAL_REFERENCE_LIST_WASM_JIT(V)
 
 #ifdef V8_INTL_SUPPORT
 #define EXTERNAL_REFERENCE_LIST_INTL(V)                               \

@@ -250,6 +250,10 @@ void MacroAssembler::PushHostStackAvailable() {
 
 int MacroAssembler::PublishReturnAddress() {
   const int return_address = PushCodeAddress(pc_offset());
+  if (records_call_return_address_) {
+    DCHECK(has_code_header());
+    LocalTee(kCallReturnAddressLocal);
+  }
   GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   return return_address;
 }
@@ -286,6 +290,57 @@ void MacroAssembler::CallDeoptimizationEntry(Builtin target, Label* exit,
   Call(static_cast<uint32_t>(Builtins::ToInt(target)));
   PopResultToRegister(kReturnRegister0);
 }
+
+#ifndef V8_JITLESS
+void MacroAssembler::BeginRestartFrameCatch() {
+  DCHECK(has_code_header());
+  DCHECK_EQ(1, control_depth());
+  GlobalGet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+  RecordHostFrameCharge(I32ConstPadded(0));
+  emit_op(WasmByte::kI32Add);
+  LocalSet(kHostStackLocal);
+  Block(WasmValType::kExnRef);
+  Block(WasmValType::kExnRef);
+  TryTable(WasmValType::kExnRef, CatchKind::kCatchRef,
+           wasm_builtin_abi::kExceptionTagIndex, 0);
+}
+
+void MacroAssembler::LoadCallReturnAddress(Register destination) {
+  DCHECK(has_code_header());
+  LocalGet(kCallReturnAddressLocal);
+  PopPointerToRegister(destination);
+}
+
+void MacroAssembler::PushUniformBuiltinArgs(RegList registers) {
+  DCHECK(!registers.has(kStackPointerRegister));
+  for (int code = 0; code < kNumRegs; ++code) {
+    const Register reg = Register::from_code(code);
+    if (registers.has(reg)) {
+      PushRegisterLocal(reg);
+    } else {
+      PointerConst(kNullAddress);
+    }
+  }
+  MoveDouble(kScratchDoubleReg, 0);
+  for (int code = 0; code < kNumRegs; ++code) {
+    PushDoubleRegisterLocal(kScratchDoubleReg);
+  }
+}
+
+void MacroAssembler::CallDeoptimizationEntry(Builtin target,
+                                             Register exit_offset,
+                                             RegList registers) {
+  DCHECK(has_code_header());
+  DCHECK(!options().is_wasm);
+  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  PushPointerRegister(exit_offset);
+  emit_op(kWasmPointerOps.add);
+  GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  PushUniformBuiltinArgs(registers);
+  Call(static_cast<uint32_t>(Builtins::ToInt(target)));
+  PopResultToRegister(kReturnRegister0);
+}
+#endif
 
 void MacroAssembler::CallForDeoptimization(Builtin, int, Label* exit,
                                            DeoptimizeKind kind, Label*,
@@ -1191,6 +1246,7 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
 void MacroAssembler::EmitDispatchScaffold(uint32_t block_count) {
   DCHECK_LT(0, block_count);
   Loop();
+  dispatch_scaffold_depth_ = control_depth();
   for (uint32_t block = 0; block < block_count; ++block) Block();
   LocalGet(kStateLocal);
   std::vector<uint32_t> depths(block_count);
@@ -1204,10 +1260,11 @@ void MacroAssembler::BeginBlockBody(uint32_t block) {
 }
 
 void MacroAssembler::BranchToBlock(uint32_t block) {
-  DCHECK_LE(2, control_depth());
+  DCHECK_LE(2, dispatch_scaffold_depth_);
+  DCHECK_LE(dispatch_scaffold_depth_, control_depth());
   I32Const(static_cast<int32_t>(block));
   LocalSet(kStateLocal);
-  Br(control_depth() - 2);
+  Br(control_depth() - dispatch_scaffold_depth_);
 }
 
 void MacroAssembler::BranchToBlockIfElse(uint32_t true_block,

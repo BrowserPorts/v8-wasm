@@ -814,6 +814,13 @@ void Assembler::LocalSet(uint32_t index) {
   PopOperands(1);
 }
 
+void Assembler::LocalTee(uint32_t index) {
+  if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
+  emit(WasmByte::kLocalTee);
+  emit_u32v(index);
+  ApplyOperandEffect(1, 1);
+}
+
 void Assembler::GlobalGet(uint32_t index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kGlobalGet);

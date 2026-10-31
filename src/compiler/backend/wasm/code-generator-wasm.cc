@@ -975,6 +975,9 @@ void CodeGenerator::AssembleBlockEntry(const InstructionBlock* block) {
       if (!b->omitted_by_jump_threading()) ++block_count;
     }
     if (__ control_depth() == 0) __ EmitUniformPrologue();
+#ifndef V8_JITLESS
+    if (info()->IsOptimizing()) __ BeginRestartFrameCatch();
+#endif
     __ EmitDispatchScaffold(block_count);
   }
   if (!block->omitted_by_jump_threading()) {
@@ -990,6 +993,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
 
   bool lazy_deopt_on_throw = false;
   auto begin_call = [&]() {
+    __ set_records_call_return_address(
+        info()->IsOptimizing() &&
+        instr->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState));
     if (!instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
       return RpoNumber::Invalid();
     }
@@ -1028,6 +1034,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
   };
 
   auto end_call = [&](RpoNumber handler) {
+    __ set_records_call_return_address(false);
     if (!handler.IsValid()) return;
     __ End();
     __ Br(1);
@@ -2077,6 +2084,45 @@ void CodeGenerator::AssembleReturn(InstructionOperand* additional_pop_count) {
 void CodeGenerator::FinishCode() {
   __ End();
   __ Trap();
+#ifndef V8_JITLESS
+  if (info()->IsOptimizing()) {
+    __ End();
+    __ End();
+    __ LoadRoot(kInterpreterAccumulatorRegister,
+                RootIndex::kTerminationException);
+    __ LoadWord(w14, kRootRegister,
+                IsolateData::GetOffset(IsolateFieldId::kException));
+    __ PushRegisterLocal(w14);
+    __ PushRegisterLocal(kInterpreterAccumulatorRegister);
+    __ emit_op(WasmByte::kI32Ne);
+    __ BrIf(0);
+    __ LoadAddress(kCArgRegs[0], ExternalReference::isolate_address());
+    __ Move(kCArgRegs[1], kFramePointerRegister);
+    __ LoadCallReturnAddress(kCArgRegs[2]);
+    __ LoadAddress(w15,
+                   ExternalReference::restart_frame_lazy_deopt_exit_function());
+    AssembleCallCFunction(masm(), w15, base::VectorOf(kCArgRegs, 3), 0,
+                          MachineRepresentation::kWord32,
+                          SetIsolateDataSlots::kNo);
+    __ PushRegisterLocal(kReturnRegister0);
+    __ emit_op(WasmByte::kI32Eqz);
+    __ BrIf(0);
+    __ emit_op(WasmByte::kDrop);
+    __ SubImm(kStackPointerRegister, kFramePointerRegister,
+              (frame()->GetTotalFrameSlotCount() -
+               StandardFrameConstants::kFixedSlotCountAboveFp) *
+                  kSystemPointerSize);
+    __ RestoreHostStackUsed();
+    __ CallDeoptimizationEntry(Builtin::kDeoptimizationEntry_Lazy,
+                               kReturnRegister0,
+                               {kRootRegister, kFramePointerRegister,
+                                kInterpreterAccumulatorRegister});
+    __ ReleaseHostFrame();
+    AssembleReturnValues(masm(), linkage()->GetIncomingDescriptor());
+    __ End();
+    __ ThrowRef();
+  }
+#endif
   __ FinishUniformBody();
   __ End();
 }

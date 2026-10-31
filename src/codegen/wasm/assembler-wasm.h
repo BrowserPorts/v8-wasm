@@ -45,6 +45,7 @@ enum class WasmByte : uint8_t {
   kTryTable = 0x1f,
   kLocalGet = 0x20,
   kLocalSet = 0x21,
+  kLocalTee = 0x22,
   kGlobalGet = 0x23,
   kGlobalSet = 0x24,
   kI32Load = 0x28,
@@ -406,6 +407,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
 
   void LocalGet(uint32_t index);
   void LocalSet(uint32_t index);
+  void LocalTee(uint32_t index);
   void GlobalGet(uint32_t index);
   void GlobalSet(uint32_t index);
 
