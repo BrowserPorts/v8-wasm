@@ -366,6 +366,16 @@ void MacroAssembler::CheckSmi(Register value) {
   emit_op(WasmByte::kI32Eqz);
 }
 
+void MacroAssembler::SmiAddConstant(Register object, int offset,
+                                    Tagged<Smi> constant) {
+  const int32_t field_offset = offset - kHeapObjectTag;
+  const uint32_t store_offset = PushAddress(object, field_offset);
+  MemOp(WasmByte::kI32Load, 2, PushAddress(object, field_offset));
+  I32Const(static_cast<int32_t>(constant.ptr()));
+  emit_op(WasmByte::kI32Add);
+  MemOp(WasmByte::kI32Store, 2, store_offset);
+}
+
 void MacroAssembler::Push(Tagged<Smi> smi) {
   PushImm32(static_cast<int32_t>(smi.ptr()));
 }

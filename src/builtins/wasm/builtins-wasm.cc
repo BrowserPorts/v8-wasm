@@ -26,6 +26,11 @@
 #include "src/objects/templates.h"
 #include "src/runtime/runtime.h"
 #include "src/sandbox/js-dispatch-table.h"
+#if V8_ENABLE_WEBASSEMBLY
+#include "src/wasm/baseline/liftoff-assembler-defs.h"
+#include "src/wasm/wasm-linkage.h"
+#include "src/wasm/wasm-objects.h"
+#endif
 
 namespace v8 {
 namespace internal {
@@ -1796,10 +1801,59 @@ void Builtins::Generate_Construct(MacroAssembler* masm) {
 #if V8_ENABLE_WEBASSEMBLY
 
 void Builtins::Generate_WasmLiftoffFrameSetup(MacroAssembler* masm) {
-  __ Trap();
+  Register func_index = wasm::kLiftoffFrameSetupFunctionReg;
+  Register vector = kReturnRegister0;
+  Register scratch = w14;
+  __ LoadTaggedField(vector, kWasmImplicitArgRegister,
+                     WasmTrustedInstanceData::kFeedbackVectorsOffset);
+  __ CalcScaledAddress(scratch, vector, func_index, kTaggedSizeLog2);
+  __ LoadTaggedField(vector, scratch, OFFSET_OF_DATA_START(FixedArray));
+  __ CheckSmi(vector);
+  __ If(WasmValType::kVoid);
+  __ PushSystemPointer(kWasmImplicitArgRegister);
+  __ SmiTag(func_index);
+  __ PushSystemPointer(func_index);
+  __ AddPointerImm(kStackPointerRegister, kStackPointerRegister,
+                   -kSystemPointerSize);
+  __ Move(kContextRegister, Smi::zero());
+  CallRuntime(masm, Runtime::kWasmAllocateFeedbackVector, 3);
+  __ End();
+  __ SmiAddConstant(vector, OFFSET_OF_DATA_START(FixedArray), Smi::FromInt(1));
+  __ PushRegisterLocal(vector);
 }
 
-void Builtins::Generate_WasmCompileLazy(MacroAssembler* masm) { __ Trap(); }
+void Builtins::Generate_WasmCompileLazy(MacroAssembler* masm) {
+  static_assert(kWasmImplicitArgRegister == kContextRegister);
+  static_assert(wasm::kGpParamRegisters[0] == kWasmImplicitArgRegister);
+  static_assert(wasm::kGpParamRegisters[1] == kRuntimeCallArgCountRegister);
+  static_assert(wasm::kGpParamRegisters[5] == kRuntimeCallFunctionRegister);
+  Register func_index = kWasmCompileLazyFuncIndexRegister;
+  Register saved_instance_data = w9;
+  Register saved_arg_count_param = w6;
+  Register saved_function_param = w7;
+  Register jump_table_slot = kRuntimeCallArgvRegister;
+  HardAbortScope hard_abort(masm);
+  __ Move(saved_instance_data, kWasmImplicitArgRegister);
+  __ Move(saved_arg_count_param, kRuntimeCallArgCountRegister);
+  __ Move(saved_function_param, kRuntimeCallFunctionRegister);
+  __ SmiTag(func_index);
+  __ EnterFrame(StackFrame::INTERNAL);
+  __ PushSystemPointer(kWasmImplicitArgRegister);
+  __ PushSystemPointer(func_index);
+  __ Move(kContextRegister, Smi::zero());
+  CallRuntime(masm, Runtime::kWasmCompileLazy, 2);
+  __ LeaveFrame(StackFrame::INTERNAL);
+  __ SmiUntag(kReturnRegister0);
+  __ Move(kWasmImplicitArgRegister, saved_instance_data);
+  __ LoadSystemPointer(
+      jump_table_slot, kWasmImplicitArgRegister,
+      WasmTrustedInstanceData::kJumpTableStartOffset - kHeapObjectTag);
+  __ CalcScaledAddress(jump_table_slot, jump_table_slot, kReturnRegister0, 0);
+  __ Move(kRuntimeCallArgCountRegister, saved_arg_count_param);
+  __ Move(kRuntimeCallFunctionRegister, saved_function_param);
+  __ PushUniformBuiltinArgs();
+  __ TailCall(jump_table_slot);
+}
 
 void Builtins::Generate_WasmDebugBreak(MacroAssembler* masm) { __ Trap(); }
 

@@ -85,6 +85,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void SmiToInt32(Register value);
   void SmiUntagField(Register destination, Register object, int offset);
   void CheckSmi(Register value);
+  void SmiAddConstant(Register object, int offset, Tagged<Smi> constant);
   void Push(Tagged<Smi> smi);
   void Push(Handle<HeapObject> object);
   void Drop(int count);
