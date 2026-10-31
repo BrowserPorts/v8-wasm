@@ -924,6 +924,10 @@ void MacroAssembler::CallBuiltin(Builtin builtin) {
   BindReturnAddress(return_address);
 }
 
+void MacroAssembler::CallBuiltinWithPublishedCallerPc(Builtin builtin) {
+  Call(static_cast<uint32_t>(Builtins::ToInt(builtin)));
+}
+
 void MacroAssembler::CallCFunction(uint32_t type_index) {
   const int return_address = PublishReturnAddress();
   CallIndirect(type_index, wasm_builtin_abi::kFunctionTableIndex);

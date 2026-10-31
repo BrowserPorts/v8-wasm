@@ -13,6 +13,8 @@
 #include "src/codegen/interface-descriptors-inl.h"
 #include "src/codegen/machine-type.h"
 #include "src/codegen/macro-assembler-inl.h"
+#include "src/codegen/register-configuration.h"
+#include "src/deoptimizer/deoptimizer.h"
 #include "src/execution/frame-constants.h"
 #include "src/execution/frames.h"
 #include "src/execution/isolate-data.h"
@@ -555,6 +557,38 @@ void GenerateConstructResult(MacroAssembler* masm, int receiver_offset,
   __ End();
 }
 
+void ConstructStubGenericAfterReceiver(MacroAssembler* masm) {
+  __ PopWord(kJavaScriptCallNewTargetRegister);
+  __ PushWord(kReturnRegister0);
+  __ Move(w7, kReturnRegister0);
+  __ LoadWord(kJSFunctionRegister, kFramePointerRegister,
+              ConstructFrameConstants::kConstructorOffset);
+  __ LoadWord(kJavaScriptCallArgCountRegister, kFramePointerRegister,
+              ConstructFrameConstants::kLengthOffset);
+  StackOverflowCheck(masm, kJavaScriptCallArgCountRegister);
+  __ AddImm(w5, kFramePointerRegister,
+            StandardFrameConstants::kCallerSPOffset + kSystemPointerSize);
+  __ SubImm(w6, kJavaScriptCallArgCountRegister, kJSArgcReceiverSlots);
+  PushArray(masm, w5, w6, w1, PushArrayOrder::kNormal);
+  __ PushWord(w7);
+  InvokeFunctionWithNewTarget(masm, InvokeType::kCall);
+
+  GenerateConstructResult(
+      masm, ConstructFrameConstants::kNewTargetOrImplicitReceiverOffset,
+      ConstructFrameConstants::kContextOffset);
+  __ LoadWord(w5, kFramePointerRegister,
+              ConstructFrameConstants::kLengthOffset);
+  __ LeaveFrame(StackFrame::CONSTRUCT);
+  DropArguments(masm, w5);
+}
+
+void FastConstructAfterInvoke(MacroAssembler* masm) {
+  GenerateConstructResult(masm,
+                          FastConstructFrameConstants::kImplicitReceiverOffset,
+                          FastConstructFrameConstants::kContextOffset);
+  __ LeaveFrame(StackFrame::FAST_CONSTRUCT);
+}
+
 }  // namespace
 
 void Builtins::Generate_Adaptor(MacroAssembler* masm,
@@ -615,28 +649,11 @@ void Builtins::Generate_JSConstructStubGeneric(MacroAssembler* masm) {
   CallBuiltin(masm, Builtin::kFastNewObject);
   __ End();
 
-  __ PopWord(kJavaScriptCallNewTargetRegister);
-  __ PushWord(kReturnRegister0);
-  __ Move(w7, kReturnRegister0);
-  __ LoadWord(kJSFunctionRegister, kFramePointerRegister,
-              ConstructFrameConstants::kConstructorOffset);
-  __ LoadWord(kJavaScriptCallArgCountRegister, kFramePointerRegister,
-              ConstructFrameConstants::kLengthOffset);
-  StackOverflowCheck(masm, kJavaScriptCallArgCountRegister);
-  __ AddImm(w5, kFramePointerRegister,
-            StandardFrameConstants::kCallerSPOffset + kSystemPointerSize);
-  __ SubImm(w6, kJavaScriptCallArgCountRegister, kJSArgcReceiverSlots);
-  PushArray(masm, w5, w6, w1, PushArrayOrder::kNormal);
-  __ PushWord(w7);
-  InvokeFunctionWithNewTarget(masm, InvokeType::kCall);
-
-  GenerateConstructResult(
-      masm, ConstructFrameConstants::kNewTargetOrImplicitReceiverOffset,
-      ConstructFrameConstants::kContextOffset);
-  __ LoadWord(w5, kFramePointerRegister,
-              ConstructFrameConstants::kLengthOffset);
-  __ LeaveFrame(StackFrame::CONSTRUCT);
-  DropArguments(masm, w5);
+#ifndef V8_JITLESS
+  masm->isolate()->heap()->SetConstructStubCreateDeoptPCOffset(
+      masm->pc_offset());
+#endif
+  ConstructStubGenericAfterReceiver(masm);
   __ PushRegisterLocal(kReturnRegister0);
 }
 
@@ -1310,10 +1327,11 @@ void Builtins::Generate_InterpreterPushArgsThenFastConstructFunction(
   __ End();
 
   InvokeFunctionWithNewTarget(masm, InvokeType::kCall);
-  GenerateConstructResult(masm,
-                          FastConstructFrameConstants::kImplicitReceiverOffset,
-                          FastConstructFrameConstants::kContextOffset);
-  __ LeaveFrame(StackFrame::FAST_CONSTRUCT);
+#ifndef V8_JITLESS
+  masm->isolate()->heap()->SetConstructStubInvokeDeoptPCOffset(
+      masm->pc_offset());
+#endif
+  FastConstructAfterInvoke(masm);
   __ PushRegisterLocal(kReturnRegister0);
 }
 
@@ -1351,25 +1369,97 @@ void Builtins::Generate_InterpreterEnterAtBytecode(MacroAssembler* masm) {
   Generate_InterpreterEnterBytecode(masm);
 }
 
-void Builtins::Generate_ContinueToCodeStubBuiltin(MacroAssembler* masm) {
+namespace {
+
+void Generate_ContinueToBuiltinHelper(MacroAssembler* masm,
+                                      bool javascript_builtin,
+                                      bool with_result) {
+#ifdef V8_JITLESS
   __ Trap();
+#else
+  const RegisterConfiguration* config = RegisterConfiguration::Default();
+  const int allocatable_register_count =
+      config->num_allocatable_general_registers();
+  const Register result = w14;
+  if (with_result) {
+    if (javascript_builtin) {
+      __ Move(result, kReturnRegister0);
+    } else {
+      __ StoreWord(kStackPointerRegister,
+                   allocatable_register_count * kSystemPointerSize +
+                       BuiltinContinuationFrameConstants::kFixedFrameSize,
+                   kReturnRegister0);
+    }
+  }
+  for (int i = allocatable_register_count - 1; i >= 0; --i) {
+    const Register reg =
+        Register::from_code(config->GetAllocatableGeneralCode(i));
+    __ PopWord(reg);
+    if (javascript_builtin && reg == kJavaScriptCallArgCountRegister) {
+      __ SmiUntag(reg);
+    }
+  }
+  if (with_result && javascript_builtin) {
+    CalcScaledAddress(masm, w15, kStackPointerRegister,
+                      kJavaScriptCallArgCountRegister, kSystemPointerSizeLog2);
+    __ StoreWord(w15,
+                 BuiltinContinuationFrameConstants::kFixedFrameSize -
+                     kJSArgcReceiverSlots * kSystemPointerSize,
+                 result);
+  }
+  const Register frame = w14;
+  __ AddImm(frame, kStackPointerRegister,
+            BuiltinContinuationFrameConstants::kFixedFrameSizeFromFp);
+  static_assert(kSmiTagSize == 1 && kSmiShiftSize == 0);
+  __ LoadWord(w15, frame,
+              BuiltinContinuationFrameConstants::kBuiltinIndexOffset);
+  ShiftLeft(masm, w15, w15, kSystemPointerSizeLog2 - kSmiTagSize);
+  __ Add(w15, w15, kRootRegister);
+  __ LoadSystemPointer(w15, w15, IsolateData::builtin_entry_table_offset());
+  __ LoadSystemPointer(kFramePointerRegister, frame,
+                       StandardFrameConstants::kCallerPCOffset);
+  __ PushRegisterLocal(kFramePointerRegister);
+  __ GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  __ AddImm(kStackPointerRegister, frame,
+            StandardFrameConstants::kCallerSPOffset);
+  __ LoadSystemPointer(kFramePointerRegister, frame,
+                       StandardFrameConstants::kCallerFPOffset);
+  __ PushUniformBuiltinArgs();
+  __ TailCall(w15);
+#endif
+}
+
+}  // namespace
+
+void Builtins::Generate_ContinueToCodeStubBuiltin(MacroAssembler* masm) {
+  Generate_ContinueToBuiltinHelper(masm, false, false);
 }
 
 void Builtins::Generate_ContinueToCodeStubBuiltinWithResult(
     MacroAssembler* masm) {
-  __ Trap();
+  Generate_ContinueToBuiltinHelper(masm, false, true);
 }
 
 void Builtins::Generate_ContinueToJavaScriptBuiltin(MacroAssembler* masm) {
-  __ Trap();
+  Generate_ContinueToBuiltinHelper(masm, true, false);
 }
 
 void Builtins::Generate_ContinueToJavaScriptBuiltinWithResult(
     MacroAssembler* masm) {
-  __ Trap();
+  Generate_ContinueToBuiltinHelper(masm, true, true);
 }
 
-void Builtins::Generate_NotifyDeoptimized(MacroAssembler* masm) { __ Trap(); }
+void Builtins::Generate_NotifyDeoptimized(MacroAssembler* masm) {
+#ifdef V8_JITLESS
+  __ Trap();
+#else
+  __ EnterFrame(StackFrame::INTERNAL);
+  CallRuntime(masm, Runtime::kNotifyDeoptimized, 0);
+  __ LeaveFrame(StackFrame::INTERNAL);
+  __ PopWord(kReturnRegister0);
+  __ PushRegisterLocal(kReturnRegister0);
+#endif
+}
 
 void Builtins::Generate_InterpreterOnStackReplacement(MacroAssembler* masm) {
   __ Trap();
@@ -2409,17 +2499,408 @@ void Builtins::Generate_CallApiAccessorImpl(MacroAssembler* masm,
 
 void Builtins::Generate_DirectCEntry(MacroAssembler* masm) { __ Trap(); }
 
-void Builtins::Generate_DeoptimizationEntry_Eager(MacroAssembler* masm) {
+namespace {
+
+#ifndef V8_JITLESS
+void PushPcIsInBuiltin(MacroAssembler* masm, Register pc, Builtin builtin) {
+  DCHECK(!AreAliased(pc, w14, w15));
+  __ LoadRootRelative(w15, IsolateData::BuiltinSlotOffset(builtin));
+  __ LoadSystemPointer(w14, w15,
+                       Code::kInstructionStartOffset - kHeapObjectTag);
+  __ LoadWord(w15, w15, Code::kInstructionSizeOffset - kHeapObjectTag);
+  __ Sub(w14, pc, w14);
+  TestCondition(masm, w14, WasmByte::kI32LtU, w15);
+}
+
+void LoadBuiltinInstructionStart(MacroAssembler* masm, Register destination,
+                                 Builtin builtin) {
+  __ LoadRootRelative(destination, IsolateData::BuiltinSlotOffset(builtin));
+  __ LoadSystemPointer(destination, destination,
+                       Code::kInstructionStartOffset - kHeapObjectTag);
+}
+
+void StoreDeoptLoopState(MacroAssembler* masm, Register slot, Register value) {
+  static_assert(kSystemPointerSize == kInt32Size);
+  __ UnopBanked(slot, MacroAssembler::kI64Bank, value, MacroAssembler::kI32Bank,
+                WasmByte::kI64ExtendI32U);
+}
+
+void LoadDeoptLoopState(MacroAssembler* masm, Register value, Register slot) {
+  __ UnopBanked(value, MacroAssembler::kI32Bank, slot, MacroAssembler::kI64Bank,
+                WasmByte::kI32WrapI64);
+}
+
+void CallCFunctionAt(MacroAssembler* masm, ExternalReference function,
+                     int num_arguments,
+                     std::optional<MachineType> return_type) {
+  __ IndirectLoadExternalReference(w15, function);
+  CallCFunction(masm, w15, num_arguments, return_type);
+}
+
+void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
+  constexpr int kSavedGpSize = kNumRegs * kSystemPointerSize;
+  constexpr int kSavedSize = kSavedGpSize + kNumRegs * kDoubleSize;
+  const Register deoptimizer = w10;
+  const Register stop_fp = w9;
+  const Register index = w8;
+  const Register count = w7;
+  const Register frame = w6;
+
+  __ SubImm(kStackPointerRegister, kStackPointerRegister, kSavedSize);
+  for (int code = 0; code < kNumRegs; ++code) {
+    const Register reg = Register::from_code(code);
+    if (reg == kStackPointerRegister) continue;
+    __ StoreSystemPointer(kStackPointerRegister, code * kSystemPointerSize,
+                          reg);
+  }
+  for (int code = 0; code < kNumRegs; ++code) {
+    __ StoreFp(kStackPointerRegister, kSavedGpSize + code * kDoubleSize,
+               DoubleRegister::from_code(code), WasmByte::kF64Store, 3);
+  }
+  StoreIsolateField(masm, IsolateFieldId::kCEntryFP, kFramePointerRegister);
+
+  __ Move(kCArgRegs[0], 0);
+  __ LoadWord(w15, kFramePointerRegister,
+              CommonFrameConstants::kContextOrFrameTypeOffset);
+  __ CheckSmi(w15);
+  __ emit_op(WasmByte::kI32Eqz);
+  __ If(WasmValType::kVoid);
+  __ LoadWord(kCArgRegs[0], kFramePointerRegister,
+              StandardFrameConstants::kFunctionOffset);
+  __ End();
+  __ Move(kCArgRegs[1], static_cast<int32_t>(kind));
+  __ GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  __ PopResultToRegister(kCArgRegs[2]);
+  __ Sub(kCArgRegs[3], kFramePointerRegister, kStackPointerRegister);
+  __ SubImm(kCArgRegs[3], kCArgRegs[3], kSavedSize);
+  __ IndirectLoadExternalReference(kCArgRegs[4],
+                                   ExternalReference::isolate_address());
+  CallCFunctionAt(masm, ExternalReference::new_deoptimizer_function(), 5,
+                  MachineType::Pointer());
+  __ Move(deoptimizer, kReturnRegister0);
+
+  __ LoadSystemPointer(frame, deoptimizer, Deoptimizer::input_offset());
+  for (int code = 0; code < kNumRegs; ++code) {
+    if (Register::from_code(code) == kStackPointerRegister) continue;
+    __ LoadSystemPointer(w15, kStackPointerRegister, code * kSystemPointerSize);
+    __ StoreSystemPointer(
+        frame, FrameDescription::registers_offset() + code * kSystemPointerSize,
+        w15);
+  }
+  for (int code = 0; code < kNumRegs; ++code) {
+    __ LoadFp(kScratchDoubleReg, kStackPointerRegister,
+              kSavedGpSize + code * kDoubleSize, WasmByte::kF64Load, 3);
+    __ StoreFp(
+        frame,
+        FrameDescription::simd128_registers_offset() + code * kSimd128Size,
+        kScratchDoubleReg, WasmByte::kF64Store, 3);
+  }
+  __ Move(w15, 0);
+  __ Store(kRootRegister,
+           IsolateData::GetOffset(IsolateFieldId::kStackIsIterable), w15,
+           WasmByte::kI32Store8, 0);
+  __ AddImm(kCArgRegs[0], frame, FrameDescription::frame_content_offset());
+  __ AddImm(kCArgRegs[1], kStackPointerRegister, kSavedSize);
+  __ LoadSystemPointer(kCArgRegs[2], frame,
+                       FrameDescription::frame_size_offset());
+  CallCFunctionAt(masm, ExternalReference::libc_memcpy_function(), 3,
+                  MachineType::Pointer());
+
+  __ LoadSystemPointer(stop_fp, kFramePointerRegister,
+                       StandardFrameConstants::kCallerFPOffset);
+
+  __ Move(kCArgRegs[0], deoptimizer);
+  CallCFunctionAt(masm, ExternalReference::compute_output_frames_function(), 1,
+                  std::nullopt);
+
+  __ LoadSystemPointer(kStackPointerRegister, deoptimizer,
+                       Deoptimizer::caller_frame_top_offset());
+  __ LoadWord(count, deoptimizer, Deoptimizer::output_count_offset());
+  __ Move(index, 0);
+  __ Block(WasmValType::kVoid);
+  __ Loop(WasmValType::kVoid);
+  TestCondition(masm, index, WasmByte::kI32GeU, count);
+  __ BrIf(1);
+  __ LoadSystemPointer(frame, deoptimizer, Deoptimizer::output_offset());
+  __ CalcScaledAddress(frame, frame, index, kSystemPointerSizeLog2);
+  __ LoadSystemPointer(frame, frame, 0);
+  __ LoadSystemPointer(kCArgRegs[2], frame,
+                       FrameDescription::frame_size_offset());
+  __ Sub(kStackPointerRegister, kStackPointerRegister, kCArgRegs[2]);
+  __ Move(kCArgRegs[0], kStackPointerRegister);
+  __ AddImm(kCArgRegs[1], frame, FrameDescription::frame_content_offset());
+  CallCFunctionAt(masm, ExternalReference::libc_memcpy_function(), 3,
+                  MachineType::Pointer());
+  __ AddImm(index, index, 1);
+  __ Br(0);
+  __ End();
+  __ End();
+
+  const Register top_pc = w7;
+  __ LoadSystemPointer(top_pc, frame, FrameDescription::pc_offset());
+  __ LoadSystemPointer(kFramePointerRegister, frame,
+                       FrameDescription::registers_offset() +
+                           kFramePointerRegister.code() * kSystemPointerSize);
+  __ LoadSystemPointer(kContextRegister, frame,
+                       FrameDescription::registers_offset() +
+                           kContextRegister.code() * kSystemPointerSize);
+  __ Move(w15, 1);
+  __ Store(kRootRegister,
+           IsolateData::GetOffset(IsolateFieldId::kStackIsIterable), w15,
+           WasmByte::kI32Store8, 0);
+
+  __ PushRegisterLocal(top_pc);
+  __ GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  __ PushUniformBuiltinArgs();
+  __ CallBuiltinWithPublishedCallerPc(Builtin::kNotifyDeoptimized);
+  __ PopResultToRegister(kInterpreterAccumulatorRegister);
+  __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
+
+  const Register frame_slot = w0;
+  const Register pc_slot = w1;
+  const Register stop_slot = w2;
+  const Register next_fp_slot = w3;
+  const Register next_pc_slot = w4;
+  StoreDeoptLoopState(masm, frame_slot, kFramePointerRegister);
+  StoreDeoptLoopState(masm, pc_slot, top_pc);
+  StoreDeoptLoopState(masm, stop_slot, stop_fp);
+
+  const Register current_fp = w8;
+  const Register current_pc = w7;
+  auto load_frame = [&]() {
+    LoadDeoptLoopState(masm, current_fp, frame_slot);
+    LoadDeoptLoopState(masm, current_pc, pc_slot);
+    __ LoadSystemPointer(w5, current_fp,
+                         StandardFrameConstants::kCallerFPOffset);
+    StoreDeoptLoopState(masm, next_fp_slot, w5);
+    __ LoadSystemPointer(w5, current_fp,
+                         StandardFrameConstants::kCallerPCOffset);
+    StoreDeoptLoopState(masm, next_pc_slot, w5);
+  };
+  auto move_to_next_frame = [&]() {
+    LoadDeoptLoopState(masm, w5, next_fp_slot);
+    StoreDeoptLoopState(masm, frame_slot, w5);
+    LoadDeoptLoopState(masm, w5, next_pc_slot);
+    StoreDeoptLoopState(masm, pc_slot, w5);
+  };
+  auto push_next_frame_is_stop = [&]() {
+    LoadDeoptLoopState(masm, w5, next_fp_slot);
+    LoadDeoptLoopState(masm, w9, stop_slot);
+    TestCondition(masm, w5, WasmByte::kI32Eq, w9);
+  };
+  auto push_pc_is_interpreter_entry = [&]() {
+    PushPcIsInBuiltin(masm, current_pc, Builtin::kInterpreterEnterAtBytecode);
+    PushPcIsInBuiltin(masm, current_pc,
+                      Builtin::kInterpreterEnterAtNextBytecode);
+    __ emit_op(WasmByte::kI32Or);
+  };
+
+  __ Block(WasmValType::kVoid);
+  __ Loop(WasmValType::kVoid);
+  load_frame();
+  __ SaveHostStackUsed();
+  __ Block(WasmValType::kVoid);
+  __ Block(WasmValType::kVoid);
+  __ TryTable(WasmValType::kVoid, Assembler::CatchKind::kCatch,
+              wasm_builtin_abi::kExceptionTagIndex, 0);
+  __ Block(WasmValType::kVoid);
+  for (Builtin entry : {Builtin::kInterpreterEnterAtBytecode,
+                        Builtin::kInterpreterEnterAtNextBytecode}) {
+    PushPcIsInBuiltin(masm, current_pc, entry);
+    __ If(WasmValType::kVoid);
+    __ Move(kFramePointerRegister, current_fp);
+    __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
+    __ PushUniformBuiltinArgs();
+    __ CallBuiltin(entry);
+    __ PopResultToRegister(kInterpreterAccumulatorRegister);
+    __ Br(1);
+    __ End();
+  }
+  PushPcIsInBuiltin(masm, current_pc, Builtin::kJSConstructStubGeneric);
+  __ If(WasmValType::kVoid);
+  __ Move(kFramePointerRegister, current_fp);
+  __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
+  __ Move(kReturnRegister0, kInterpreterAccumulatorRegister);
+  ConstructStubGenericAfterReceiver(masm);
+  __ Move(kInterpreterAccumulatorRegister, kReturnRegister0);
+  __ Br(1);
+  __ End();
+  PushPcIsInBuiltin(masm, current_pc,
+                    Builtin::kInterpreterPushArgsThenFastConstructFunction);
+  __ If(WasmValType::kVoid);
+  __ Move(kFramePointerRegister, current_fp);
+  __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
+  __ Move(kReturnRegister0, kInterpreterAccumulatorRegister);
+  FastConstructAfterInvoke(masm);
+  __ Move(kInterpreterAccumulatorRegister, kReturnRegister0);
+  __ Br(1);
+  __ End();
+  for (Builtin continuation :
+       {Builtin::kContinueToCodeStubBuiltin,
+        Builtin::kContinueToCodeStubBuiltinWithResult,
+        Builtin::kContinueToJavaScriptBuiltin,
+        Builtin::kContinueToJavaScriptBuiltinWithResult}) {
+    PushPcIsInBuiltin(masm, current_pc, continuation);
+    __ If(WasmValType::kVoid);
+    __ Move(kFramePointerRegister, current_fp);
+    __ Move(kReturnRegister0, kInterpreterAccumulatorRegister);
+    __ PushUniformBuiltinArgs();
+    __ CallBuiltin(continuation);
+    __ PopResultToRegister(kInterpreterAccumulatorRegister);
+    __ Br(1);
+    __ End();
+  }
   __ Trap();
+  __ End();
+  __ End();
+  __ Br(1);
+  __ End();
+
+  __ RestoreHostStackUsed();
+  __ Loop(WasmValType::kVoid);
+  push_next_frame_is_stop();
+  __ If(WasmValType::kVoid);
+  __ Throw(wasm_builtin_abi::kExceptionTagIndex);
+  __ End();
+  move_to_next_frame();
+  load_frame();
+
+  push_pc_is_interpreter_entry();
+  __ If(WasmValType::kVoid);
+  __ Move(kFramePointerRegister, current_fp);
+  __ LoadWord(w5, kFramePointerRegister,
+              InterpreterFrameConstants::kBytecodeArrayFromFp);
+  __ LoadWord(w5, w5, offsetof(BytecodeArray, frame_size_) - kHeapObjectTag);
+  __ Sub(kStackPointerRegister, kFramePointerRegister, w5);
+  __ SubImm(kStackPointerRegister, kStackPointerRegister,
+            InterpreterFrameConstants::kFixedFrameSizeFromFp);
+  __ LoadWord(kContextRegister, kFramePointerRegister,
+              StandardFrameConstants::kContextOffset);
+  __ SaveHostStackUsed();
+  __ Block(WasmValType::kVoid);
+  __ TryTable(WasmValType::kVoid, Assembler::CatchKind::kCatch,
+              wasm_builtin_abi::kExceptionTagIndex, 0);
+  __ PushRegisterLocal(current_pc);
+  __ GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  __ Move(kRuntimeCallArgCountRegister, 0);
+  __ Move(kRuntimeCallArgvRegister, 0);
+  __ IndirectLoadExternalReference(
+      kRuntimeCallFunctionRegister,
+      ExternalReference::Create(Runtime::kInterpreterFindExceptionHandler));
+  __ PushUniformBuiltinArgs();
+  __ CallBuiltinWithPublishedCallerPc(Builtins::InterpreterCEntry(1));
+  __ PopResultToRegister(kInterpreterAccumulatorRegister);
+  TestRoot(masm, kInterpreterAccumulatorRegister,
+           RootIndex::kTerminationException);
+  __ If(WasmValType::kVoid);
+  __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
+  __ PushUniformBuiltinArgs();
+  __ CallBuiltin(Builtin::kRestartFrameTrampoline);
+  __ PopResultToRegister(kInterpreterAccumulatorRegister);
+  __ Br(5);
+  __ End();
+  LoadBuiltinInstructionStart(masm, w5, Builtin::kInterpreterEnterAtBytecode);
+  StoreDeoptLoopState(masm, pc_slot, w5);
+  __ Br(5);
+  __ End();
+  __ End();
+  __ RestoreHostStackUsed();
+  __ End();
+
+  PushPcIsInBuiltin(masm, current_pc, Builtin::kContinueToJavaScriptBuiltin);
+  PushPcIsInBuiltin(masm, current_pc,
+                    Builtin::kContinueToJavaScriptBuiltinWithResult);
+  __ emit_op(WasmByte::kI32Or);
+  __ If(WasmValType::kVoid);
+  __ LoadWord(w5, current_fp, CommonFrameConstants::kContextOrFrameTypeOffset);
+  TestCondition(masm, w5, WasmByte::kI32Eq,
+                StackFrame::TypeToMarker(
+                    StackFrame::JAVASCRIPT_BUILTIN_CONTINUATION_WITH_CATCH));
+  __ If(WasmValType::kVoid);
+  LoadIsolateField(masm, kInterpreterAccumulatorRegister,
+                   IsolateFieldId::kException);
+  TestRoot(masm, kInterpreterAccumulatorRegister,
+           RootIndex::kTerminationException);
+  __ emit_op(WasmByte::kI32Eqz);
+  __ If(WasmValType::kVoid);
+  __ LoadRoot(w5, RootIndex::kTheHoleValue);
+  StoreIsolateField(masm, IsolateFieldId::kException, w5);
+  __ LoadWord(w5, current_fp, BuiltinContinuationFrameConstants::kArgCOffset);
+  __ SmiUntag(w5);
+  __ SubImm(w5, w5, kJSArgcReceiverSlots + 1);
+  CalcScaledAddress(masm, w5, current_fp, w5, kSystemPointerSizeLog2);
+  if (v8_flags.debug_code) {
+    __ LoadWord(w9, w5,
+                BuiltinContinuationFrameConstants::kFixedFrameSizeAboveFp);
+    TestRoot(masm, w9, RootIndex::kTheHoleValue);
+    __ emit_op(WasmByte::kI32Eqz);
+    __ If(WasmValType::kVoid);
+    __ Abort(AbortReason::kUnexpectedValue);
+    __ End();
+  }
+  __ StoreWord(w5, BuiltinContinuationFrameConstants::kFixedFrameSizeAboveFp,
+               kInterpreterAccumulatorRegister);
+  __ LoadWord(w5, current_fp,
+              BuiltinContinuationFrameConstants::kFrameSPtoFPDeltaAtDeoptimize);
+  __ SmiUntag(w5);
+  __ Sub(kStackPointerRegister, current_fp, w5);
+  __ Br(5);
+  __ End();
+  __ End();
+  __ End();
+  __ Br(0);
+  __ End();
+  __ End();
+
+  push_next_frame_is_stop();
+  __ BrIf(1);
+  move_to_next_frame();
+  __ Br(0);
+  __ End();
+  __ End();
+  __ AdjustHostStackUsed(
+      -static_cast<int32_t>(wasm_builtin_abi::kHostBuiltinFrameSize));
+  __ PushRegisterLocal(kInterpreterAccumulatorRegister);
+}
+#endif
+
+}  // namespace
+
+void Builtins::Generate_DeoptimizationEntry_Eager(MacroAssembler* masm) {
+#ifdef V8_JITLESS
+  __ Trap();
+#else
+  Generate_DeoptimizationEntry(masm, DeoptimizeKind::kEager);
+#endif
 }
 
 void Builtins::Generate_DeoptimizationEntry_Lazy(MacroAssembler* masm) {
+#ifdef V8_JITLESS
   __ Trap();
+#else
+  Generate_DeoptimizationEntry(masm, DeoptimizeKind::kLazy);
+#endif
 }
 
 void Builtins::Generate_DeoptimizationEntry_LazyAfterFastCall(
     MacroAssembler* masm) {
+#ifdef V8_JITLESS
   __ Trap();
+#else
+  LoadIsolateField(masm, w5, IsolateFieldId::kException);
+  TestRoot(masm, w5, RootIndex::kTheHoleValue);
+  __ emit_op(WasmByte::kI32Eqz);
+  __ If(WasmValType::kVoid);
+  __ EnterFrame(StackFrame::INTERNAL);
+  __ Move(kContextRegister, Context::kNoContext);
+  __ Move(w5, 0);
+  StoreIsolateField(masm, IsolateFieldId::kFastCCallCallerFP, w5);
+  CallRuntime(masm, Runtime::kPropagateException, 0);
+  __ Trap();
+  __ End();
+  __ LoadRoot(kReturnRegister0, RootIndex::kUndefinedValue);
+  TailCallBuiltin(masm, Builtin::kDeoptimizationEntry_Lazy);
+#endif
 }
 
 void Builtins::Generate_RestartFrameTrampoline(MacroAssembler* masm) {
