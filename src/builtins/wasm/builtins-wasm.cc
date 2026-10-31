@@ -1021,6 +1021,32 @@ void GenerateInterpreterDispatch(MacroAssembler* masm) {
   __ RestoreHostStackUsed();
   __ LoadWord(kContextRegister, kFramePointerRegister,
               StandardFrameConstants::kContextOffset);
+#ifndef V8_JITLESS
+  LoadIsolateField(masm, w5, IsolateFieldId::kException);
+  __ CheckSmi(w5);
+  __ emit_op(WasmByte::kI32Eqz);
+  __ If(WasmValType::kVoid);
+  __ LoadMap(w2, w5);
+  LoadInstanceType(masm, w2, w2);
+  TestCondition(masm, w2, WasmByte::kI32Eq, CODE_TYPE);
+  __ If(WasmValType::kVoid);
+  __ LoadRoot(w2, RootIndex::kTheHoleValue);
+  StoreIsolateField(masm, IsolateFieldId::kException, w2);
+  __ LoadSystemPointer(kJavaScriptCallCodeStartRegister, w5,
+                       Code::kInstructionStartOffset - kHeapObjectTag);
+  __ LoadWord(kJSFunctionRegister, kFramePointerRegister,
+              StandardFrameConstants::kFunctionOffset);
+  __ LoadWord(kJavaScriptCallArgCountRegister, kFramePointerRegister,
+              StandardFrameConstants::kArgCOffset);
+  __ PushUniformBuiltinArgs();
+  __ Call(kJavaScriptCallCodeStartRegister);
+  __ PopResultToRegister(kReturnRegister0);
+  __ ReleaseHostFrame();
+  __ PushRegisterLocal(kReturnRegister0);
+  __ Return();
+  __ End();
+  __ End();
+#endif
   CallRuntime(masm, Runtime::kInterpreterFindExceptionHandler, 0);
   TestRoot(masm, kReturnRegister0, RootIndex::kTerminationException);
   __ If(WasmValType::kVoid);
@@ -1462,7 +1488,63 @@ void Builtins::Generate_NotifyDeoptimized(MacroAssembler* masm) {
 }
 
 void Builtins::Generate_InterpreterOnStackReplacement(MacroAssembler* masm) {
+#ifdef V8_JITLESS
   __ Trap();
+#else
+  using D = OnStackReplacementDescriptor;
+  static_assert(D::kParameterCount == 2);
+  static_assert(D::MaybeTargetCodeRegister() == kReturnRegister0);
+  const Register maybe_target_code = D::MaybeTargetCodeRegister();
+  const Register expected_param_count = D::ExpectedParameterCountRegister();
+  DCHECK(!AreAliased(maybe_target_code, expected_param_count, w5, w14, w15));
+
+  TestCondition(masm, maybe_target_code, WasmByte::kI32Eq, 0);
+  __ If(WasmValType::kVoid);
+  __ EnterFrame(StackFrame::INTERNAL);
+  __ PushWord(expected_param_count);
+  CallRuntime(masm, Runtime::kCompileOptimizedOSR, 0);
+  __ PopWord(expected_param_count);
+  __ LeaveFrame(StackFrame::INTERNAL);
+  __ End();
+
+  TestCondition(masm, maybe_target_code, WasmByte::kI32Eq, 0);
+  __ If(WasmValType::kVoid);
+  __ Ret();
+  __ End();
+
+  __ IndirectLoadExternalReference(
+      w5, ExternalReference::address_of_log_or_trace_osr());
+  __ Load(w5, w5, 0, WasmByte::kI32Load8U, 0);
+  TestCondition(masm, w5, WasmByte::kI32Ne, 0);
+  __ If(WasmValType::kVoid);
+  __ EnterFrame(StackFrame::INTERNAL);
+  __ PushWord(maybe_target_code);
+  __ PushWord(expected_param_count);
+  CallRuntime(masm, Runtime::kLogOrTraceOptimizedOSREntry, 0);
+  __ PopWord(expected_param_count);
+  __ PopWord(maybe_target_code);
+  __ LeaveFrame(StackFrame::INTERNAL);
+  __ End();
+
+  if (v8_flags.debug_code) {
+    __ Load(w5, maybe_target_code, Code::kOsrOffsetOffset - kHeapObjectTag,
+            WasmByte::kI32Load, 2);
+    TestCondition(masm, w5, WasmByte::kI32Eq, BytecodeOffset::None().ToInt());
+    __ If(WasmValType::kVoid);
+    __ Abort(AbortReason::kExpectedOsrCode);
+    __ End();
+    __ Load(w5, maybe_target_code, Code::kParameterCountOffset - kHeapObjectTag,
+            WasmByte::kI32Load16U, 1);
+    __ SmiUntag(expected_param_count);
+    TestCondition(masm, w5, WasmByte::kI32Ne, expected_param_count);
+    __ If(WasmValType::kVoid);
+    __ Abort(AbortReason::kOsrUnexpectedStackSize);
+    __ End();
+  }
+
+  StoreIsolateField(masm, IsolateFieldId::kException, maybe_target_code);
+  __ Throw(wasm_builtin_abi::kExceptionTagIndex);
+#endif
 }
 
 void Builtins::Generate_BaselineOnStackReplacement(MacroAssembler* masm) {

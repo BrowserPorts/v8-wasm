@@ -1992,7 +1992,11 @@ void CodeGenerator::AssembleConstructFrame() {
   auto call_descriptor = linkage()->GetIncomingDescriptor();
   if (frame_access_state()->has_frame()) {
     if (call_descriptor->IsJSFunctionCall()) {
-      __ Prologue();
+      if (info()->is_osr()) {
+        __ ChargeHostFrame();
+      } else {
+        __ Prologue();
+      }
     } else if (call_descriptor->IsCFunctionCall()) {
       __ PushCommonFrame();
 #if V8_ENABLE_WEBASSEMBLY
@@ -2020,9 +2024,12 @@ void CodeGenerator::AssembleConstructFrame() {
 #endif
     }
   }
-  if (info()->is_osr()) UNIMPLEMENTED();
   int required_slots =
       frame()->GetTotalFrameSlotCount() - frame()->GetFixedSlotCount();
+  if (info()->is_osr()) {
+    osr_pc_offset_ = __ pc_offset();
+    required_slots -= static_cast<int>(osr_helper()->UnoptimizedFrameSlots());
+  }
   if (required_slots > 0) {
     DCHECK(frame_access_state()->has_frame());
     __ SubImm(kStackPointerRegister, kStackPointerRegister,
