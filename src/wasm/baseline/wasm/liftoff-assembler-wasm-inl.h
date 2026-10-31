@@ -788,53 +788,18 @@ void LiftoffAssembler::FinishCode() {
 
     SubImm(kStackPointerRegister, kFramePointerRegister, GetTotalFrameSize());
     RestoreHostStackUsed();
+    LoadAddress(liftoff::kScratchGp, ExternalReference::isolate_address());
+    PushRegisterLocal(liftoff::kScratchGp);
+    liftoff::CallCFunctionOnStack(
+        this, ExternalReference::wasm_exception_is_catchable(),
+        wasm_builtin_abi::I32CallTypeIndex(1));
+    emit_op(WasmByte::kI32Eqz);
+    If();
+    Throw(wasm_builtin_abi::kExceptionTagIndex);
+    End();
+
     const int32_t exception_offset =
         IsolateData::GetOffset(IsolateFieldId::kException);
-    LoadFullPointer(kReturnRegister0, kRootRegister, exception_offset);
-    LoadFullPointer(
-        liftoff::kScratchGp, kRootRegister,
-        IsolateData::root_slot_offset(RootIndex::kTerminationException));
-    PushRegisterLocal(kReturnRegister0);
-    PushRegisterLocal(liftoff::kScratchGp);
-    emit_op(WasmByte::kI32Eq);
-    If();
-    Throw(wasm_builtin_abi::kExceptionTagIndex);
-    End();
-
-    PushRegisterLocal(kReturnRegister0);
-    I32Const(kSmiTagMask);
-    emit_op(WasmByte::kI32And);
-    If();
-    LoadMap(liftoff::kScratchGp, kReturnRegister0);
-    Load(LiftoffRegister(liftoff::kScratchGp), liftoff::kScratchGp, no_reg,
-         offsetof(Map, instance_type_) - kHeapObjectTag, LoadType::kI32Load16U);
-    PushRegisterLocal(liftoff::kScratchGp);
-    I32Const(FIRST_JS_OBJECT_TYPE);
-    emit_op(WasmByte::kI32GeU);
-    PushRegisterLocal(liftoff::kScratchGp);
-    I32Const(LAST_JS_OBJECT_TYPE);
-    emit_op(WasmByte::kI32LeU);
-    emit_op(WasmByte::kI32And);
-    If();
-    const CallInterfaceDescriptor descriptor =
-        Builtins::CallInterfaceDescriptorFor(Builtin::kWasmGetOwnProperty);
-    DCHECK_EQ(2, descriptor.GetRegisterParameterCount());
-    MacroAssembler::Move(descriptor.GetRegisterParameter(0), kReturnRegister0);
-    LoadFullPointer(
-        descriptor.GetRegisterParameter(1), kRootRegister,
-        IsolateData::root_slot_offset(RootIndex::kwasm_uncatchable_symbol));
-    CallBuiltin(Builtin::kWasmGetOwnProperty);
-    LoadFullPointer(liftoff::kScratchGp, kRootRegister,
-                    IsolateData::root_slot_offset(RootIndex::kUndefinedValue));
-    PushRegisterLocal(kReturnRegister0);
-    PushRegisterLocal(liftoff::kScratchGp);
-    emit_op(WasmByte::kI32Ne);
-    If();
-    Throw(wasm_builtin_abi::kExceptionTagIndex);
-    End();
-    End();
-    End();
-
     LoadFullPointer(kReturnRegister0, kRootRegister, exception_offset);
     LoadFullPointer(liftoff::kScratchGp, kRootRegister,
                     IsolateData::root_slot_offset(RootIndex::kTheHoleValue));

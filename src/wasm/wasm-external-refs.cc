@@ -19,6 +19,7 @@
 #include "src/common/assert-scope.h"
 #include "src/execution/frames-inl.h"
 #include "src/execution/frames.h"
+#include "src/execution/isolate-inl.h"
 #include "src/execution/pointer-authentication.h"
 #include "src/numbers/conversions.h"
 #include "src/numbers/ieee754.h"
@@ -1507,6 +1508,11 @@ Address load_old_fp(Isolate* isolate) {
   }
   DCHECK_EQ(active_stack->jmpbuf()->state, wasm::JumpBuffer::Active);
   return active_stack->old_fp();
+}
+
+int32_t exception_is_catchable(Isolate* isolate) {
+  DisallowGarbageCollection no_gc;
+  return isolate->is_catchable_by_wasm(isolate->exception());
 }
 
 }  // namespace v8::internal::wasm

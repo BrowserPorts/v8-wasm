@@ -235,6 +235,7 @@ Address grow_stack(Isolate* isolate, void* current_sp, size_t frame_size,
                    size_t gap, Address current_fp);
 Address shrink_stack(Isolate* isolate);
 Address load_old_fp(Isolate* isolate);
+int32_t exception_is_catchable(Isolate* isolate);
 
 }  // namespace wasm
 }  // namespace internal
