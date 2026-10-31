@@ -30,6 +30,7 @@ namespace compiler {
   V(WasmI32Popcnt)                    \
   V(WasmI32Extend8S)                  \
   V(WasmI32Extend16S)                 \
+  V(WasmI32ReverseBytes)              \
   V(WasmI32MulHighS)                  \
   V(WasmI32MulHighU)                  \
   V(WasmI32AddOvf)                    \
@@ -37,6 +38,10 @@ namespace compiler {
   V(WasmI32MulOvf)                    \
   V(WasmI32PairAdd)                   \
   V(WasmI32PairSub)                   \
+  V(WasmI32PairMul)                   \
+  V(WasmI32PairShl)                   \
+  V(WasmI32PairShr)                   \
+  V(WasmI32PairSar)                   \
   V(WasmCmp)                          \
   V(WasmCmpZero)                      \
   V(WasmF32Cmp)                       \
@@ -76,6 +81,7 @@ namespace compiler {
   V(WasmF64ConvertI32S)               \
   V(WasmF64ConvertI32U)               \
   V(WasmI32TruncF32S)                 \
+  V(WasmI32TruncF32U)                 \
   V(WasmI32TruncF64S)                 \
   V(WasmI32TruncF64U)                 \
   V(WasmI32ReinterpretF32)            \

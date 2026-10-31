@@ -349,6 +349,30 @@ void AssembleI32PairBinop(MacroAssembler* masm, WasmOperandConverter& i,
   i.PopWord32PairOutputs(masm, instr->OutputCount() == 2 ? 3 : 1);
 }
 
+void AssembleI32PairShift(MacroAssembler* masm, WasmOperandConverter& i,
+                          Instruction* instr, WasmByte op) {
+  i.PushInt64FromWord32Pair(masm, 0);
+  i.PushInt32Input(masm, 2);
+  masm->emit_op(WasmByte::kI64ExtendI32U);
+  masm->emit_op(op);
+  i.PopWord32PairOutputs(masm, instr->OutputCount() == 2 ? 3 : 1);
+}
+
+void AssembleI32ReverseBytes(MacroAssembler* masm, WasmOperandConverter& i) {
+  i.PushInt32Input(masm, 0);
+  masm->I32Const(8);
+  masm->emit_op(WasmByte::kI32Rotl);
+  masm->I32Const(0x00FF00FF);
+  masm->emit_op(WasmByte::kI32And);
+  i.PushInt32Input(masm, 0);
+  masm->I32Const(8);
+  masm->emit_op(WasmByte::kI32Rotr);
+  masm->I32Const(static_cast<int32_t>(0xFF00FF00));
+  masm->emit_op(WasmByte::kI32And);
+  masm->emit_op(WasmByte::kI32Or);
+  i.PopInt32Output(masm);
+}
+
 void AssembleLoad(MacroAssembler* masm, WasmOperandConverter& i, WasmByte op,
                   uint32_t align_log2) {
   size_t index = 0;
@@ -545,6 +569,19 @@ void LoadWasmCallTarget(MacroAssembler* masm, const Constant& constant,
   } else {
     masm->Move(target, address, constant.rmode());
   }
+}
+
+void AssembleWasmTrap(CodeGenerator* gen, Instruction* instr) {
+  MacroAssembler* masm = gen->masm();
+  WasmOperandConverter i(gen, instr);
+  const Address trap_id =
+      static_cast<Address>(i.InputInt32(instr->InputCount() - 1));
+  gen->AssembleSourcePosition(instr);
+  LoadWasmStubEntry(masm, trap_id, w15);
+  masm->PushUniformBuiltinArgs();
+  masm->CallBuiltinEntry(w15);
+  gen->RecordSafepoint(gen->zone()->New<ReferenceMap>(gen->zone()));
+  masm->Trap();
 }
 #endif
 
@@ -1029,6 +1066,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArchDebugBreak:
       __ DebugBreak();
       break;
+#if V8_ENABLE_WEBASSEMBLY
+    case kArchTrap:
+      AssembleWasmTrap(this, instr);
+      break;
+#endif
     case kArchComment:
     case kArchNop:
     case kArchPause:
@@ -1174,6 +1216,21 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kWasmI32PairSub:
       AssembleI32PairBinop(masm(), i, instr, WasmByte::kI64Sub);
       break;
+    case kWasmI32PairMul:
+      AssembleI32PairBinop(masm(), i, instr, WasmByte::kI64Mul);
+      break;
+    case kWasmI32PairShl:
+      AssembleI32PairShift(masm(), i, instr, WasmByte::kI64Shl);
+      break;
+    case kWasmI32PairShr:
+      AssembleI32PairShift(masm(), i, instr, WasmByte::kI64ShrU);
+      break;
+    case kWasmI32PairSar:
+      AssembleI32PairShift(masm(), i, instr, WasmByte::kI64ShrS);
+      break;
+    case kWasmI32ReverseBytes:
+      AssembleI32ReverseBytes(masm(), i);
+      break;
     case kWasmCmp:
     case kWasmCmpZero:
     case kWasmF32Cmp:
@@ -1219,6 +1276,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ emit_op(WasmByte::kSelect);
       }
       i.PopInt32Output(masm());
+      break;
+    case kWasmI32TruncF32U:
+      i.PushFloatInput(masm(), 0, true);
+      __ emit_op(WasmNumericOpcode::kI32TruncSatF32U);
+      i.PopInt32Output(masm());
+      if (MiscField::decode(opcode)) {
+        __ PushRegisterLocal(i.OutputRegister());
+        __ PushRegisterLocal(i.OutputRegister());
+        __ I32Const(-1);
+        __ emit_op(WasmByte::kI32Eq);
+        __ emit_op(WasmByte::kI32Add);
+        i.PopInt32Output(masm());
+      }
       break;
     case kWasmI32TruncF64S:
       i.PushFloatInput(masm(), 0, false);
@@ -1442,7 +1512,10 @@ void CodeGenerator::AssembleArchJumpRegardlessOfAssemblyOrder(
 #if V8_ENABLE_WEBASSEMBLY
 void CodeGenerator::AssembleArchTrap(Instruction* instr,
                                      FlagsCondition condition) {
-  UNIMPLEMENTED();
+  PushConditionValue(this, instr, condition);
+  __ If();
+  AssembleWasmTrap(this, instr);
+  __ End();
 }
 
 void CodeGenerator::AssembleArchConditionalTrap(Instruction* instr,

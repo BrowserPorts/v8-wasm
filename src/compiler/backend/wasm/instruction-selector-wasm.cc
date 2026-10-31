@@ -149,6 +149,26 @@ void VisitWord32PairBinop(InstructionSelector* selector, OpIndex node,
   }
 }
 
+void VisitWord32PairShift(InstructionSelector* selector, OpIndex node,
+                          ArchOpcode opcode) {
+  WasmOperandGenerator g(selector);
+  const Word32PairBinopOp& op = selector->Cast<Word32PairBinopOp>(node);
+  InstructionOperand inputs[] = {g.UseRegister(op.left_low()),
+                                 g.UseRegister(op.left_high()),
+                                 g.UseRegisterOrImmediate(op.right_low())};
+  OptionalOpIndex projection1 = selector->FindProjection(node, 1);
+  if (projection1.valid()) {
+    InstructionOperand outputs[] = {g.DefineAsRegister(node),
+                                    g.DefineAsRegister(projection1.value())};
+    selector->Emit(opcode, arraysize(outputs), outputs, arraysize(inputs),
+                   inputs);
+  } else {
+    InstructionOperand outputs[] = {g.DefineAsRegister(node)};
+    selector->Emit(opcode, arraysize(outputs), outputs, arraysize(inputs),
+                   inputs);
+  }
+}
+
 ArchOpcode AtomicRMWOpcode(const AtomicRMWOp& op, ArchOpcode int8_op,
                            ArchOpcode uint8_op, ArchOpcode int16_op,
                            ArchOpcode uint16_op, ArchOpcode word32_op) {
@@ -390,6 +410,7 @@ void InstructionSelector::VisitStore(OpIndex node) {
   V(ChangeFloat64ToUint32, kWasmI32TruncF64U)          \
   V(TruncateFloat64ToUint32, kWasmI32TruncF64U)        \
   V(TruncateFloat64ToWord32, kArchTruncateDoubleToI)   \
+  V(Word32ReverseBytes, kWasmI32ReverseBytes)          \
   V(BitcastFloat32ToInt32, kWasmI32ReinterpretF32)     \
   V(BitcastInt32ToFloat32, kWasmF32ReinterpretI32)     \
   V(Float64ExtractLowWord32, kWasmF64ExtractLowWord32) \
@@ -455,14 +476,8 @@ RRO_OP_LIST(RRO_VISITOR)
 #define UNIMPLEMENTED_OP_LIST(V)     \
   V(TrappingLoad)                    \
   V(TrappingStore)                   \
-  V(Word32ReverseBytes)              \
-  V(Int32PairMul)                    \
-  V(Word32PairShl)                   \
-  V(Word32PairShr)                   \
-  V(Word32PairSar)                   \
   V(Uint64Add128)                    \
   V(Uint64Sub128)                    \
-  V(TruncateFloat32ToUint32)         \
   V(TruncateFloat64ToFloat16RawBits) \
   V(ChangeFloat16RawBitsToFloat64)   \
   V(MemoryBarrier)                   \
@@ -511,6 +526,28 @@ void InstructionSelector::VisitInt32PairSub(OpIndex node) {
   VisitWord32PairBinop(this, node, kWasmI32PairSub);
 }
 
+void InstructionSelector::VisitInt32PairMul(OpIndex node) {
+  if (FindProjection(node, 1).valid()) {
+    return VisitWord32PairBinop(this, node, kWasmI32PairMul);
+  }
+  WasmOperandGenerator g(this);
+  const Word32PairBinopOp& op = Cast<Word32PairBinopOp>(node);
+  Emit(kWasmI32Mul, g.DefineAsRegister(node), g.UseRegister(op.left_low()),
+       g.UseRegisterOrImmediate(op.right_low()));
+}
+
+void InstructionSelector::VisitWord32PairShl(OpIndex node) {
+  VisitWord32PairShift(this, node, kWasmI32PairShl);
+}
+
+void InstructionSelector::VisitWord32PairShr(OpIndex node) {
+  VisitWord32PairShift(this, node, kWasmI32PairShr);
+}
+
+void InstructionSelector::VisitWord32PairSar(OpIndex node) {
+  VisitWord32PairShift(this, node, kWasmI32PairSar);
+}
+
 void InstructionSelector::VisitFloat64Mod(OpIndex node) {
   WasmOperandGenerator g(this);
   const Operation& op = this->Get(node);
@@ -545,6 +582,16 @@ void InstructionSelector::VisitTruncateFloat32ToInt32(OpIndex node) {
   }
   Emit(opcode, g.DefineAsRegister(node),
        g.UseRegister(Cast<ChangeOp>(node).input()));
+}
+
+void InstructionSelector::VisitTruncateFloat32ToUint32(OpIndex node) {
+  WasmOperandGenerator g(this);
+  const ChangeOp& change = Cast<ChangeOp>(node);
+  InstructionCode opcode = kWasmI32TruncF32U;
+  if (change.Is<Opmask::kTruncateFloat32ToUint32OverflowToMin>()) {
+    opcode |= MiscField::encode(true);
+  }
+  Emit(opcode, g.DefineAsRegister(node), g.UseRegister(change.input()));
 }
 
 void InstructionSelector::VisitBitcastWord32PairToFloat64(OpIndex node) {
