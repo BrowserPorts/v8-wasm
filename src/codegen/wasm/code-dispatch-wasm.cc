@@ -242,15 +242,18 @@ bool HasEmbeddedObjects(Address start, size_t instruction_size,
 }
 
 struct CodeRecord {
-  CodeRecord(Address start, size_t size, CodeDispatch::Mobility mobility,
+  CodeRecord(Address start, size_t size, size_t instruction_size,
+             CodeDispatch::Mobility mobility,
              std::vector<WasmRelocation> relocations)
       : start(start),
         size(size),
+        instruction_size(instruction_size),
         mobility(mobility),
         relocations(std::move(relocations)) {}
 
   Address start;
   const size_t size;
+  const size_t instruction_size;
   const CodeDispatch::Mobility mobility;
   const std::vector<WasmRelocation> relocations;
   base::Mutex module_mutex;
@@ -395,9 +398,25 @@ class Registry {
     }
     const size_t size = GeneratedCodeSize(start, instruction_size);
     Insert(std::make_shared<CodeRecord>(
-        start, size, mobility,
+        start, size, instruction_size, mobility,
         GeneratedCodeRelocations(start, size, instruction_size,
                                  relocation_info)));
+  }
+
+  bool Find(Address pc, CodeDispatch::CodeLayout* layout) {
+    if (registered_count_.load(std::memory_order_acquire) == 0) return false;
+    base::MutexGuard guard(&mutex_);
+    auto it = ids_by_start_.upper_bound(pc);
+    if (it == ids_by_start_.begin()) return false;
+    --it;
+    const CodeRecord& record = *records_[it->second];
+    if (pc >= record.start + record.instruction_size) return false;
+    layout->start = record.start;
+    layout->id = it->second;
+    layout->body_start = record.start + kCodeHeaderSize;
+    layout->body_end = record.start + record.size;
+    layout->instruction_end = record.start + record.instruction_size;
+    return true;
   }
 
   void Move(Address from, Address to) {
@@ -684,6 +703,10 @@ void CodeDispatch::CheckCallEntryTargetRange() {
 }
 
 uint32_t CodeDispatch::CodeIdAt(Address entry) { return LoadCodeId(entry); }
+
+bool CodeDispatch::FindCode(Address pc, CodeLayout* layout) {
+  return GetRegistry()->Find(pc, layout);
+}
 
 Address CodeDispatch::LazyCompileStub() {
   static const Address stub = CreateLazyCompileStub();

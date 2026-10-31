@@ -16,7 +16,10 @@ bool CpuFeatures::SupportsOptimizer() { return true; }
 
 void WritableRelocInfo::apply(intptr_t delta) { UNREACHABLE(); }
 
-Address RelocInfo::target_address() { UNREACHABLE(); }
+Address RelocInfo::target_address() {
+  DCHECK(IsWasmCall(rmode_) || IsWasmStubCall(rmode_));
+  return Assembler::target_address_at(pc_, constant_pool_);
+}
 
 Address RelocInfo::target_address_address() { UNREACHABLE(); }
 

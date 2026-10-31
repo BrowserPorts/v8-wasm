@@ -20,6 +20,14 @@ class V8_EXPORT_PRIVATE CodeDispatch : public AllStatic {
  public:
   enum class Mobility : uint8_t { kFixed, kMovable };
 
+  struct CodeLayout {
+    Address start;
+    uint32_t id;
+    Address body_start;
+    Address body_end;
+    Address instruction_end;
+  };
+
   static void RegisterInPlaceCode(const CodeDesc& desc);
   static void RegisterHeapCode(const CodeDesc& desc, Address start);
   static void RegisterInstalledCode(Address start, size_t instruction_size,
@@ -35,6 +43,7 @@ class V8_EXPORT_PRIVATE CodeDispatch : public AllStatic {
   static void CheckCallEntryTargetRange();
 
   static uint32_t CodeIdAt(Address entry);
+  static bool FindCode(Address pc, CodeLayout* layout);
   static Address LazyCompileStub();
   static bool IsLazyCompileSlot(Address target);
 };
