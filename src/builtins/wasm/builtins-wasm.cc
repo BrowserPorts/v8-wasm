@@ -1062,6 +1062,25 @@ void Builtins::Generate_InterpreterEntryTrampoline(
   TestCondition(masm, w7, WasmByte::kI32Ne, FEEDBACK_VECTOR_TYPE);
   __ If(WasmValType::kVoid);
   __ LoadRoot(feedback_vector, RootIndex::kUndefinedValue);
+#ifndef V8_JITLESS
+  __ Else();
+  __ Load(w7, feedback_vector,
+          offsetof(FeedbackVector, osr_state_) - kHeapObjectTag,
+          WasmByte::kI32Load8U, 0);
+  __ PushRegisterLocal(w7);
+  __ I32Const(~FeedbackVector::OsrUrgencyBits::kMask);
+  __ emit_op(WasmByte::kI32And);
+  __ PopResultToRegister(w7);
+  __ Store(feedback_vector,
+           offsetof(FeedbackVector, osr_state_) - kHeapObjectTag, w7,
+           WasmByte::kI32Store8, 0);
+  __ LoadWord(w7, feedback_vector,
+              offsetof(FeedbackVector, invocation_count_) - kHeapObjectTag);
+  __ AddImm(w7, w7, 1);
+  __ StoreWord(feedback_vector,
+               offsetof(FeedbackVector, invocation_count_) - kHeapObjectTag,
+               w7);
+#endif
   __ End();
 
   __ Prologue();

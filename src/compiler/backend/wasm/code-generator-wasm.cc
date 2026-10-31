@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "src/base/platform/platform.h"
-#include "src/builtins/builtins.h"
+#include "src/builtins/builtins-inl.h"
 #include "src/codegen/macro-assembler.h"
 #include "src/codegen/optimized-compilation-info.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
@@ -21,6 +21,9 @@
 #include "src/execution/isolate-data.h"
 #include "src/numbers/conversions-inl.h"
 #include "src/objects/code-inl.h"
+#include "src/objects/js-function-inl.h"
+#include "src/objects/shared-function-info-inl.h"
+#include "src/sandbox/js-dispatch-table-inl.h"
 
 namespace v8 {
 namespace internal {
@@ -587,6 +590,15 @@ void LoadCodeEntrypoint(MacroAssembler* masm, Register code_object,
                         Register target) {
   masm->Load(target, code_object, Code::kBuiltinIdOffset - kHeapObjectTag,
              WasmByte::kI32Load16S, 1);
+#ifndef V8_JITLESS
+  masm->PushRegisterLocal(target);
+  masm->I32Const(0);
+  masm->emit_op(WasmByte::kI32LtS);
+  masm->If();
+  masm->LoadSystemPointer(target, code_object,
+                          Code::kInstructionStartOffset - kHeapObjectTag);
+  masm->Else();
+#endif
   masm->PushRegisterLocal(target);
   masm->I32Const(kSystemPointerSizeLog2);
   masm->emit_op(WasmByte::kI32Shl);
@@ -594,6 +606,9 @@ void LoadCodeEntrypoint(MacroAssembler* masm, Register code_object,
   masm->emit_op(WasmByte::kI32Add);
   masm->PopResultToRegister(target);
   masm->LoadWord(target, target, IsolateData::builtin_entry_table_offset());
+#ifndef V8_JITLESS
+  masm->End();
+#endif
 }
 
 #if V8_ENABLE_WEBASSEMBLY
@@ -905,7 +920,7 @@ void CodeGenerator::AssembleCodeStartRegisterCheck() {}
 
 void CodeGenerator::AssembleDispatchHandleRegisterCheck() {}
 
-void CodeGenerator::AssertNotDeoptimized() { UNIMPLEMENTED(); }
+void CodeGenerator::AssertNotDeoptimized() { __ AssertNotDeoptimized(); }
 
 void CodeGenerator::AssembleBlockEntry(const InstructionBlock* block) {
   if (block == instructions()->ao_blocks().front()) {
@@ -1257,8 +1272,57 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
       break;
     }
-    case kArchCallJSFunction:
-      UNIMPLEMENTED();
+    case kArchCallJSFunction: {
+      RpoNumber handler = begin_call();
+      const uint32_t num_arguments =
+          i.InputUint32(instr->JSCallArgumentCountInputIndex());
+      if (HasImmediateInput(instr, 0)) {
+        Handle<HeapObject> constant =
+            i.ToConstant(instr->InputAt(0)).ToHeapObject();
+        __ Move(kJavaScriptCallTargetRegister, constant);
+        if (Handle<JSFunction> function; TryCast(constant, &function)) {
+          if (function->shared()->HasBuiltinId()) {
+            Builtin builtin = function->shared()->builtin_id();
+            if (Builtins::IsCompatibleJSBuiltin(builtin, num_arguments)) {
+              __ PushUniformBuiltinArgs();
+              __ CallBuiltin(builtin);
+            } else {
+              __ Abort(AbortReason::kJSSignatureMismatch);
+            }
+          } else {
+            JSDispatchHandle dispatch_handle = function->dispatch_handle();
+            const uint16_t expected =
+                isolate()->js_dispatch_table().GetParameterCount(
+                    dispatch_handle);
+            if (num_arguments >= expected) {
+              __ RecordJSDispatchHandle(dispatch_handle, expected);
+              __ CallJSDispatchEntry(dispatch_handle, expected);
+            } else {
+              __ Abort(AbortReason::kJSSignatureMismatch);
+            }
+          }
+        } else {
+          __ CallJSFunction(kJavaScriptCallTargetRegister, num_arguments);
+        }
+      } else {
+        Register function = i.InputRegister(0);
+        if (v8_flags.debug_code) {
+          __ LoadTaggedField(w15, function, offsetof(JSFunction, context_));
+          __ PushRegisterLocal(kContextRegister);
+          __ PushRegisterLocal(w15);
+          __ emit_op(WasmByte::kI32Ne);
+          __ If();
+          __ Abort(AbortReason::kWrongFunctionContext);
+          __ End();
+        }
+        __ CallJSFunction(function, num_arguments);
+      }
+      RecordCallPosition(instr);
+      AssembleCallResults(masm(), instr);
+      end_call(handler);
+      frame_access_state()->ClearSPDelta();
+      break;
+    }
 #define IEEE754_CASE(Name, name, argument_count)                         \
   case kIeee754Float64##Name:                                            \
     __ LoadAddress(w15, ExternalReference::ieee754_##name##_function()); \
@@ -1957,9 +2021,16 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
         case Constant::kExternalReference:
           __ LoadAddress(dst, src.ToExternalReference());
           break;
-        case Constant::kHeapObject:
-          __ IndirectLoadConstant(dst, src.ToHeapObject());
+        case Constant::kHeapObject: {
+          Handle<HeapObject> src_object = src.ToHeapObject();
+          RootIndex index;
+          if (IsMaterializableFromRoot(src_object, &index)) {
+            __ LoadRoot(dst, index);
+          } else {
+            __ Move(dst, src_object);
+          }
           break;
+        }
         case Constant::kFloat32:
         case Constant::kFloat64: {
           __ MoveNumber(dst, src.type() == Constant::kFloat32

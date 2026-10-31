@@ -175,6 +175,13 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void CallUniformIndirect(int return_address);
   void LoadWasmCodePointerEntrypoint(Register destination,
                                      Register code_pointer);
+  void LoadEntrypointFromJSDispatchTable(Register destination,
+                                         Register dispatch_handle);
+  void CallJSFunction(Register function_object, uint16_t argument_count);
+  void CallJSDispatchEntry(JSDispatchHandle dispatch_handle,
+                           uint16_t argument_count);
+  void ComputeCodeStartAddress(Register destination);
+  void AssertNotDeoptimized();
 
   void EmitWasmCodePrologue();
   int ReserveStackFrame();

@@ -21,7 +21,10 @@
 #include "src/heap/memory-chunk.h"
 #include "src/numbers/conversions-inl.h"
 #include "src/objects/fixed-array-inl.h"
+#include "src/objects/instruction-stream.h"
+#include "src/objects/js-function.h"
 #include "src/objects/smi.h"
+#include "src/sandbox/js-dispatch-table-inl.h"
 #include "src/wasm/wasm-code-pointer-table.h"
 
 #if 0
@@ -912,6 +915,64 @@ void MacroAssembler::LoadWasmCodePointerEntrypoint(Register destination,
   CalcScaledAddress(destination, destination, code_pointer,
                     kSystemPointerSizeLog2);
   LoadSystemPointer(destination, destination, 0);
+}
+
+void MacroAssembler::LoadEntrypointFromJSDispatchTable(
+    Register destination, Register dispatch_handle) {
+  DCHECK(!AreAliased(destination, dispatch_handle));
+  static_assert(kJSDispatchHandleShift == 0);
+  LoadSystemPointer(destination, kRootRegister,
+                    IsolateData::GetOffset(IsolateFieldId::kJSDispatchTable));
+  CalcScaledAddress(destination, destination, dispatch_handle,
+                    kJSDispatchTableEntrySizeLog2);
+  LoadSystemPointer(destination, destination,
+                    JSDispatchEntry::kEntrypointOffset);
+}
+
+void MacroAssembler::CallJSFunction(Register function_object,
+                                    uint16_t argument_count) {
+  Register code = kJavaScriptCallCodeStartRegister;
+  Register dispatch_handle = w15;
+  DCHECK(!AreAliased(function_object, code, dispatch_handle));
+  LoadWord(dispatch_handle, function_object,
+           offsetof(JSFunction, dispatch_handle_) - kHeapObjectTag);
+  LoadEntrypointFromJSDispatchTable(code, dispatch_handle);
+  PushUniformBuiltinArgs();
+  Call(code);
+}
+
+void MacroAssembler::CallJSDispatchEntry(JSDispatchHandle dispatch_handle,
+                                         uint16_t argument_count) {
+  Register code = kJavaScriptCallCodeStartRegister;
+  Register dispatch_handle_register = w15;
+  I32ConstPadded(static_cast<int32_t>(dispatch_handle.value()),
+                 RelocInfo::JS_DISPATCH_HANDLE);
+  PopResultToRegister(dispatch_handle_register);
+  static_assert(!JSDispatchTable::kSupportsCompaction);
+  LoadEntrypointFromJSDispatchTable(code, dispatch_handle_register);
+  CHECK_EQ(argument_count,
+           isolate()->js_dispatch_table().GetParameterCount(dispatch_handle));
+  PushUniformBuiltinArgs();
+  Call(code);
+}
+
+void MacroAssembler::ComputeCodeStartAddress(Register destination) {
+  DCHECK(has_code_header());
+  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  PopPointerToRegister(destination);
+}
+
+void MacroAssembler::AssertNotDeoptimized() {
+  ComputeCodeStartAddress(w15);
+  LoadWord(w15, w15,
+           InstructionStream::kCodeOffset - InstructionStream::kHeaderSize);
+  LoadWord(w15, w15, Code::kFlagsOffset - kHeapObjectTag);
+  PushRegisterLocal(w15);
+  I32Const(1 << Code::kMarkedForDeoptimizationBit);
+  emit_op(WasmByte::kI32And);
+  If();
+  Abort(AbortReason::kInvalidDeoptimizedCode);
+  End();
 }
 
 int MacroAssembler::ReserveStackFrame() {
