@@ -279,6 +279,12 @@ class V8_EXPORT_PRIVATE WasmEngine {
   void AddIsolate(Isolate* isolate);
   void RemoveIsolate(Isolate* isolate);
 
+#if V8_TARGET_ARCH_WASM
+  enum class CodeIdAcknowledgement : uint8_t { kInterrupt, kTask };
+  void RequestCodeIdAcknowledgement(Isolate* current_isolate);
+  void AcknowledgeCodeIds(Isolate* isolate, CodeIdAcknowledgement source);
+#endif
+
   // Trigger code logging for the given code objects in all Isolates which have
   // access to the NativeModule containing this code. This method can be called
   // from background threads.

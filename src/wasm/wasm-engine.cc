@@ -40,6 +40,10 @@
 #include "src/wasm/wasm-objects-inl.h"
 #include "src/wasm/wasm-stack-wrapper-cache.h"
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
+
 #if V8_ENABLE_DRUMBRAKE
 #include "src/wasm/interpreter/wasm-interpreter-inl.h"
 #endif  // V8_ENABLE_DRUMBRAKE
@@ -197,6 +201,28 @@ class WasmGCForegroundTask : public CancelableTask {
  private:
   Isolate* isolate_;
 };
+
+#if V8_TARGET_ARCH_WASM
+class CodeIdAcknowledgementTask : public CancelableTask {
+ public:
+  explicit CodeIdAcknowledgementTask(Isolate* isolate)
+      : CancelableTask(isolate->cancelable_task_manager()), isolate_(isolate) {}
+
+  void RunInternal() final {
+    GetWasmEngine()->AcknowledgeCodeIds(
+        isolate_, WasmEngine::CodeIdAcknowledgement::kTask);
+  }
+
+ private:
+  Isolate* isolate_;
+};
+
+void AcknowledgeCodeIdsOnInterrupt(v8::Isolate* isolate, void*) {
+  GetWasmEngine()->AcknowledgeCodeIds(
+      reinterpret_cast<Isolate*>(isolate),
+      WasmEngine::CodeIdAcknowledgement::kInterrupt);
+}
+#endif
 
 class ClearWeakScriptHandleTask : public CancelableTask {
  public:
@@ -519,6 +545,11 @@ struct WasmEngine::IsolateInfo {
 
   // Keep new modules in debug state.
   bool keep_in_debug_state = false;
+
+#if V8_TARGET_ARCH_WASM
+  bool code_id_interrupt_requested = false;
+  bool code_id_task_posted = false;
+#endif
 };
 
 void WasmEngine::ClearWeakScriptHandle(Isolate* isolate,
@@ -1308,6 +1339,50 @@ void WasmEngine::RemoveIsolate(Isolate* isolate) {
   // Finally remove the {IsolateInfo} for this isolate.
   isolates_.erase(isolates_it);
 }
+
+#if V8_TARGET_ARCH_WASM
+void WasmEngine::RequestCodeIdAcknowledgement(Isolate* current_isolate) {
+  using TaskToSchedule = std::pair<std::shared_ptr<v8::TaskRunner>,
+                                   std::unique_ptr<CodeIdAcknowledgementTask>>;
+  std::vector<TaskToSchedule> to_schedule;
+  {
+    base::MutexGuard guard(&mutex_);
+    for (const auto& [isolate, info] : isolates_) {
+      if (isolate == current_isolate) continue;
+      if (!info->code_id_interrupt_requested) {
+        info->code_id_interrupt_requested = true;
+        isolate->RequestInterrupt(&AcknowledgeCodeIdsOnInterrupt, nullptr);
+      }
+      if (!info->code_id_task_posted) {
+        info->code_id_task_posted = true;
+        to_schedule.emplace_back(
+            info->foreground_task_runner,
+            std::make_unique<CodeIdAcknowledgementTask>(isolate));
+      }
+    }
+  }
+  for (auto& [runner, task] : to_schedule) {
+    runner->PostTask(std::move(task));
+  }
+}
+
+void WasmEngine::AcknowledgeCodeIds(Isolate* isolate,
+                                    CodeIdAcknowledgement source) {
+  {
+    base::MutexGuard guard(&mutex_);
+    auto it = isolates_.find(isolate);
+    if (it != isolates_.end()) {
+      IsolateInfo* info = it->second.get();
+      if (source == CodeIdAcknowledgement::kInterrupt) {
+        info->code_id_interrupt_requested = false;
+      } else {
+        info->code_id_task_posted = false;
+      }
+    }
+  }
+  CodeDispatch::AcknowledgeRetiredCodeIds();
+}
+#endif
 
 void WasmEngine::LogCode(base::Vector<WasmCode*> code_vec) {
   if (code_vec.empty()) return;

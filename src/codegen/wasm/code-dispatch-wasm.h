@@ -29,6 +29,7 @@ class V8_EXPORT_PRIVATE CodeDispatch : public AllStatic {
   static void Release(Address start, size_t size);
 
   static void EnterThread();
+  static void AcknowledgeRetiredCodeIds();
   static Address Call(Address entry, size_t argc, const intptr_t* argv);
   static Address CallEntryAddress();
   static void CheckCallEntryTargetRange();

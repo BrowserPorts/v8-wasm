@@ -27,9 +27,11 @@
 #include "src/codegen/code-desc.h"
 #include "src/codegen/wasm/assembler-wasm.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
+#include "src/execution/isolate.h"
 #include "src/init/v8.h"
 #include "src/snapshot/embedded/embedded-file-writer-interface.h"
 #include "src/wasm/wasm-constants.h"
+#include "src/wasm/wasm-engine.h"
 #include "src/wasm/wasm-limits.h"
 #include "src/wasm/wasm-module-builder.h"
 #include "src/zone/accounting-allocator.h"
@@ -427,6 +429,15 @@ class Registry {
     Recycle();
   }
 
+  bool TakeAcknowledgementRequest() {
+    base::MutexGuard guard(&mutex_);
+    if (retired_.empty() || retired_.back().first <= requested_epoch_) {
+      return false;
+    }
+    requested_epoch_ = retired_.back().first;
+    return true;
+  }
+
  private:
   uint32_t AssignId() {
     if (!free_ids_.empty()) {
@@ -495,19 +506,26 @@ class Registry {
   std::vector<uint32_t> free_ids_;
   std::deque<std::pair<uint64_t, uint32_t>> retired_;
   uint64_t epoch_ = 0;
+  uint64_t requested_epoch_ = 0;
   std::map<const ThreadTable*, uint64_t> threads_;
 };
 
 DEFINE_LAZY_LEAKY_OBJECT_GETTER(Registry, GetRegistry)
+
+thread_local ThreadTable* registered_thread_table = nullptr;
 
 class ThreadTable {
  public:
   ThreadTable() {
     GetRegistry()->AddThread(this);
     v8_wasm_reset_generated_code_table();
+    registered_thread_table = this;
   }
 
-  ~ThreadTable() { GetRegistry()->RemoveThread(this); }
+  ~ThreadTable() {
+    registered_thread_table = nullptr;
+    GetRegistry()->RemoveThread(this);
+  }
 
   ThreadTable(const ThreadTable&) = delete;
   ThreadTable& operator=(const ThreadTable&) = delete;
@@ -530,6 +548,14 @@ ThreadTable& CurrentThreadTable() {
 #pragma clang diagnostic pop
 #endif
   return table;
+}
+
+void AcknowledgeOnThisThread() {
+  CurrentThreadTable().Acknowledge();
+  if (GetRegistry()->TakeAcknowledgementRequest()) {
+    wasm::GetWasmEngine()->RequestCodeIdAcknowledgement(
+        Isolate::TryGetCurrent());
+  }
 }
 
 const std::vector<uint8_t>& ModuleOf(const std::shared_ptr<CodeRecord>& record,
@@ -573,6 +599,12 @@ void CodeDispatch::Release(Address start, size_t size) {
 
 void CodeDispatch::EnterThread() { CurrentThreadTable(); }
 
+void CodeDispatch::AcknowledgeRetiredCodeIds() {
+  if (registered_thread_table != nullptr) {
+    registered_thread_table->Acknowledge();
+  }
+}
+
 Address CodeDispatch::Call(Address entry, size_t argc, const intptr_t* argv) {
   CHECK_LE(argc, static_cast<size_t>(wasm_builtin_abi::kCodeEntryParameter));
   EnterThread();
@@ -610,7 +642,7 @@ extern "C" void v8_wasm_grow_generated_code_table(uint32_t id) {
     FATAL("Call into Wasm generated code with id %u beyond the table limit",
           id);
   }
-  v8::internal::CurrentThreadTable().Acknowledge();
+  v8::internal::AcknowledgeOnThisThread();
   V8WasmGrowGeneratedCodeTable(id + 1, v8::internal::InstallerAddress(),
                                v8::internal::kPointerBits,
                                v8::internal::kMaxCodeIds);
@@ -620,7 +652,7 @@ extern "C" void v8_wasm_install_generated_code_on_this_thread(uint32_t id) {
   if (id == v8::internal::kInvalidCodeId) {
     FATAL("Call into Wasm generated code through a cleared code id");
   }
-  v8::internal::CurrentThreadTable().Acknowledge();
+  v8::internal::AcknowledgeOnThisThread();
   v8::internal::Address start = v8::internal::kNullAddress;
   std::shared_ptr<v8::internal::CodeRecord> record =
       v8::internal::GetRegistry()->Lookup(id, &start);
