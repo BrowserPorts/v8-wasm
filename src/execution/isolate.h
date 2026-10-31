@@ -1388,6 +1388,11 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
   void set_deoptimizer_lazy_throw(bool value) {
     deoptimizer_lazy_throw_ = value;
   }
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+  Address deoptimizer_lazy_throw_address() {
+    return reinterpret_cast<Address>(&deoptimizer_lazy_throw_);
+  }
+#endif
   void InitializeThreadLocal();
   ThreadLocalTop* thread_local_top() {
     return &isolate_data_.thread_local_top_;

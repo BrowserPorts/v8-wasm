@@ -570,6 +570,13 @@ ExternalReference ExternalReference::force_slow_path(Isolate* isolate) {
   return ExternalReference(isolate->force_slow_path_address());
 }
 
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+ExternalReference ExternalReference::address_of_deoptimizer_lazy_throw(
+    Isolate* isolate) {
+  return ExternalReference(isolate->deoptimizer_lazy_throw_address());
+}
+#endif
+
 FUNCTION_REFERENCE(new_deoptimizer_function, Deoptimizer::New)
 
 FUNCTION_REFERENCE(compute_output_frames_function,

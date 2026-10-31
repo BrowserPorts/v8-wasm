@@ -71,7 +71,8 @@ enum class IsolateFieldId : uint8_t;
   V(address_of_regexp_static_result_offsets_vector,                            \
     "Isolate::address_of_regexp_static_result_offsets_vector")                 \
   EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_SANDBOX(V)                              \
-  EXTERNAL_REFERENCE_LIST_LEAPTIERING(V)
+  EXTERNAL_REFERENCE_LIST_LEAPTIERING(V)                                       \
+  EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_WASM_JIT(V)
 
 #ifdef V8_ENABLE_SANDBOX
 #define EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_SANDBOX(V)         \
@@ -86,6 +87,14 @@ enum class IsolateFieldId : uint8_t;
 #else
 #define EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_SANDBOX(V)
 #endif  // V8_ENABLE_SANDBOX
+
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+#define EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_WASM_JIT(V) \
+  V(address_of_deoptimizer_lazy_throw,                   \
+    "Isolate::deoptimizer_lazy_throw_address()")
+#else
+#define EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_WASM_JIT(V)
+#endif
 
 #ifdef V8_ENABLE_REGEXP_DIAGNOSTICS
 #define EXTERNAL_REFERENCE_LIST_REGEXP_DIAGNOSTICS(V)             \

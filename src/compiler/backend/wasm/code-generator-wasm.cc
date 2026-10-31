@@ -988,19 +988,43 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
   InstructionCode opcode = instr->opcode();
   ArchOpcode arch_opcode = ArchOpcodeField::decode(opcode);
 
+  bool lazy_deopt_on_throw = false;
   auto begin_call = [&]() {
     if (!instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
       return RpoNumber::Invalid();
     }
     DCHECK(!instr->HasCallDescriptorFlag(CallDescriptor::kHasEffectHandler));
     Constant handler = i.ToConstant(instr->InputAt(instr->InputCount() - 1));
-    if (handler.type() != Constant::kRpoNumber) UNREACHABLE();
+    if (handler.type() != Constant::kRpoNumber) {
+      DCHECK_EQ(kLazyDeoptOnThrowSentinel, handler.ToInt32());
+      lazy_deopt_on_throw = true;
+    }
     __ SaveHostStackUsed();
     __ Block();
     __ Block();
     __ TryTable(WasmValType::kVoid, MacroAssembler::CatchKind::kCatch,
                 wasm_builtin_abi::kExceptionTagIndex, 0);
-    return handler.ToRpoNumber();
+    return lazy_deopt_on_throw ? RpoNumber::FromInt(0) : handler.ToRpoNumber();
+  };
+
+  auto lazy_throw_deopt = [&](Register exception) {
+    DCHECK(!AreAliased(exception, w14, w15));
+    DeoptimizationExit* exit = deoptimization_exits_.back();
+    DCHECK(exit->kind() == DeoptimizeKind::kLazy ||
+           exit->kind() == DeoptimizeKind::kLazyAfterFastCall);
+    __ Move(kInterpreterAccumulatorRegister, exception);
+#ifdef V8_JITLESS
+    UNREACHABLE();
+#else
+    __ LoadAddress(
+        w14, ExternalReference::address_of_deoptimizer_lazy_throw(isolate()));
+    __ Move(w15, 1);
+    __ Store(w14, 0, w15, WasmByte::kI32Store8, 0);
+#endif
+    __ CallDeoptimizationEntry(Builtin::kDeoptimizationEntry_Lazy,
+                               exit->label(), Deoptimizer::kLazyDeoptExitSize);
+    __ ReleaseHostFrame();
+    AssembleReturnValues(masm(), linkage()->GetIncomingDescriptor());
   };
 
   auto end_call = [&](RpoNumber handler) {
@@ -1043,7 +1067,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     __ LoadRoot(w14, RootIndex::kTheHoleValue);
     __ StoreWord(w15, 0, w14);
-    __ BranchToBlock(AoNumber(instructions(), handler));
+    if (lazy_deopt_on_throw) {
+      lazy_throw_deopt(kReturnRegister0);
+    } else {
+      if (instr->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState)) {
+        __ LoadCodeObjectFromCodeStart(w15);
+        __ TestCodeIsMarkedForDeoptimization(w15, w15);
+        __ If();
+        lazy_throw_deopt(kReturnRegister0);
+        __ End();
+      }
+      __ BranchToBlock(AoNumber(instructions(), handler));
+    }
     __ End();
   };
 
@@ -1057,6 +1092,20 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     __ LoadCodeObjectFromCodeStart(w15);
     __ TestCodeIsMarkedForDeoptimization(w15, w15);
     __ If();
+    if (exit->kind() == DeoptimizeKind::kLazyAfterFastCall &&
+        instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
+      __ LoadAddress(w15,
+                     ExternalReference::Create(IsolateFieldId::kException));
+      __ LoadWord(kInterpreterAccumulatorRegister, w15, 0);
+      __ LoadRoot(w14, RootIndex::kTheHoleValue);
+      __ PushRegisterLocal(kInterpreterAccumulatorRegister);
+      __ PushRegisterLocal(w14);
+      __ emit_op(WasmByte::kI32Ne);
+      __ If();
+      __ StoreWord(w15, 0, w14);
+      lazy_throw_deopt(kInterpreterAccumulatorRegister);
+      __ End();
+    }
     AssembleDeoptimizationEntryCall(masm(), exit,
                                     linkage()->GetIncomingDescriptor());
     __ End();
