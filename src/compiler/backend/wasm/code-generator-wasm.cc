@@ -12,6 +12,7 @@
 #include "src/codegen/macro-assembler.h"
 #include "src/codegen/optimized-compilation-info.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
+#include "src/codegen/wasm/float32-local-wasm.h"
 #include "src/compiler/backend/code-generator-impl.h"
 #include "src/compiler/backend/code-generator.h"
 #include "src/compiler/backend/gap-resolver.h"
@@ -56,7 +57,12 @@ class WasmOperandConverter final : public InstructionOperandConverter {
 
   void PushFloatInput(MacroAssembler* masm, size_t index, bool is_f32) {
     masm->PushDoubleRegisterLocal(InputDoubleRegister(index));
-    if (is_f32) masm->emit_op(WasmByte::kF32DemoteF64);
+    if (is_f32) EmitFloat32FromLocal(masm);
+  }
+
+  void PushFloat32InputAsFloat64(MacroAssembler* masm, size_t index) {
+    PushFloatInput(masm, index, true);
+    masm->emit_op(WasmByte::kF64PromoteF32);
   }
 
   void PushInt64FromWord32Pair(MacroAssembler* masm, size_t low_index) {
@@ -74,7 +80,7 @@ class WasmOperandConverter final : public InstructionOperandConverter {
   }
 
   void PopFloatOutput(MacroAssembler* masm, bool is_f32) {
-    if (is_f32) masm->emit_op(WasmByte::kF64PromoteF32);
+    if (is_f32) EmitFloat32ToLocal(masm);
     masm->PopResultToDoubleRegister(OutputDoubleRegister());
   }
 
@@ -1077,11 +1083,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ Float64SilenceNaN(i.OutputDoubleRegister(), i.InputDoubleRegister(0));
       break;
     case kWasmF32DemoteF64:
-      i.PushFloatInput(masm(), 0, true);
+      i.PushFloatInput(masm(), 0, false);
+      __ emit_op(WasmByte::kF32DemoteF64);
       i.PopFloatOutput(masm(), true);
       break;
     case kWasmF64PromoteF32:
-      __ Move(i.OutputDoubleRegister(), i.InputDoubleRegister(0));
+      i.PushFloatInput(masm(), 0, true);
+      __ emit_op(WasmByte::kF64PromoteF32);
+      i.PopFloatOutput(masm(), false);
       break;
     case kWasmF32ConvertI32S:
       AssembleInt32ToFloat(masm(), i, WasmByte::kF32ConvertI32S, true);
@@ -1096,14 +1105,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       AssembleInt32ToFloat(masm(), i, WasmByte::kF64ConvertI32U, false);
       break;
     case kWasmI32TruncF32S:
-      i.PushFloatInput(masm(), 0, false);
+      i.PushFloat32InputAsFloat64(masm(), 0);
       __ emit_op(WasmNumericOpcode::kI32TruncSatF64S);
       if (MiscField::decode(opcode)) {
         __ I32Const(std::numeric_limits<int32_t>::min());
-        i.PushFloatInput(masm(), 0, false);
+        i.PushFloat32InputAsFloat64(masm(), 0);
         __ F64Const(-2147483648.0);
         __ emit_op(WasmByte::kF64Ge);
-        i.PushFloatInput(masm(), 0, false);
+        i.PushFloat32InputAsFloat64(masm(), 0);
         __ F64Const(2147483648.0);
         __ emit_op(WasmByte::kF64Lt);
         __ emit_op(WasmByte::kI32And);

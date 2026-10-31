@@ -11,6 +11,7 @@
 #include "src/codegen/assembler.h"
 #include "src/codegen/interface-descriptors-inl.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
+#include "src/codegen/wasm/float32-local-wasm.h"
 #include "src/heap/memory-chunk.h"
 #include "src/wasm/baseline/liftoff-assembler.h"
 #include "src/wasm/baseline/liftoff-register.h"
@@ -61,15 +62,11 @@ inline void PopI64(LiftoffAssembler* assm, LiftoffRegister reg) {
 
 inline void PushF32(LiftoffAssembler* assm, DoubleRegister reg) {
   assm->PushDoubleRegisterLocal(reg);
-  assm->emit_op(WasmByte::kI64ReinterpretF64);
-  assm->emit_op(WasmByte::kI32WrapI64);
-  assm->emit_op(WasmByte::kF32ReinterpretI32);
+  EmitFloat32FromLocal(assm);
 }
 
 inline void PopF32(LiftoffAssembler* assm, DoubleRegister reg) {
-  assm->emit_op(WasmByte::kI32ReinterpretF32);
-  assm->emit_op(WasmByte::kI64ExtendI32U);
-  assm->emit_op(WasmByte::kF64ReinterpretI64);
+  EmitFloat32ToLocal(assm);
   assm->PopResultToDoubleRegister(reg);
 }
 

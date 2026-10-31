@@ -5532,6 +5532,7 @@ v8_header_set("v8_internal_headers") {
       "src/codegen/wasm/builtin-abi-wasm.h",
       "src/codegen/wasm/code-dispatch-wasm.h",
       "src/codegen/wasm/constants-wasm.h",
+      "src/codegen/wasm/float32-local-wasm.h",
       "src/codegen/wasm/interface-descriptors-wasm-inl.h",
       "src/codegen/wasm/macro-assembler-wasm.h",
       "src/codegen/wasm/register-wasm.h",

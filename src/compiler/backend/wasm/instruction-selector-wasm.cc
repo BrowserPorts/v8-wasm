@@ -1137,6 +1137,14 @@ void InstructionSelector::EmitPrepareArguments(
   WasmOperandGenerator g(this);
   if (call_descriptor->IsCFunctionCall()) {
     if (!arguments->empty()) UNIMPLEMENTED();
+#ifdef DEBUG
+    for (size_t index = 0; index < call_descriptor->ParameterCount(); ++index) {
+      const MachineRepresentation rep =
+          call_descriptor->GetParameterType(index).representation();
+      DCHECK_IMPLIES(IsFloatingPoint(rep),
+                     rep == MachineRepresentation::kFloat64);
+    }
+#endif
     return;
   }
   int claim_count = static_cast<int>(arguments->size());
