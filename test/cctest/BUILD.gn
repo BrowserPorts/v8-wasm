@@ -255,6 +255,10 @@ v8_cluster_source_set("cctest_sources") {
     sources -= [ "test-trace-event.cc" ]
   }
 
+  if (v8_current_cpu == "wasm") {
+    sources -= [ "test-icache.cc" ]
+  }
+
   configs = [
     "../..:cppgc_base_config",
     "../..:external_config",
@@ -321,6 +325,9 @@ v8_cluster_source_set("cctest_sources") {
       "wasm/wasm-simd-utils.cc",
       "wasm/wasm-simd-utils.h",
     ]
+    if (v8_current_cpu == "wasm") {
+      sources -= [ "wasm/test-jump-table-assembler.cc" ]
+    }
     public_deps += [ "../..:wasm_test_common" ]
   }
 
