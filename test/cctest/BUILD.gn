@@ -325,6 +325,15 @@ v8_cluster_source_set("cctest_sources") {
       "wasm/wasm-simd-utils.cc",
       "wasm/wasm-simd-utils.h",
     ]
+    if (!v8_enable_turbofan) {
+      sources -= [
+        "compiler/test-multiple-return.cc",
+        "compiler/test-run-native-calls.cc",
+        "compiler/turboshaft-test-simd-shift.cc",
+        "wasm/test-c-wasm-entry.cc",
+        "wasm/test-gc.cc",
+      ]
+    }
     if (v8_current_cpu == "wasm") {
       sources -= [ "wasm/test-jump-table-assembler.cc" ]
     }

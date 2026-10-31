@@ -729,6 +729,15 @@ v8_cluster_source_set("v8_unittests_sources") {
       "wasm/wasm-usecounters.cc",
     ]
 
+    if (!v8_enable_turbofan) {
+      sources -= [
+        "compiler/int64-lowering-unittest.cc",
+        "compiler/turboshaft/wasm-simd-unittest.cc",
+        "compiler/wasm-address-reassociation-unittest.cc",
+        "wasm/compilation-hints-unittest.cc",
+      ]
+    }
+
     if (v8_current_cpu == "arm64") {
       sources += [ "compiler/turboshaft/wasm-shuffle-reducer-unittest.cc" ]
     }
