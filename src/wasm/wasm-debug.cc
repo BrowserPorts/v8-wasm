@@ -42,6 +42,7 @@ using ImportExportKey = std::pair<ImportExportKindCode, uint32_t>;
 
 enum ReturnLocation { kAfterBreakpoint, kAfterWasmCall };
 
+#if !V8_TARGET_ARCH_WASM
 Address FindNewPC(WasmFrame* frame, WasmCode* wasm_code, int byte_offset,
                   ReturnLocation return_location) {
   base::Vector<const uint8_t> new_pos_table = wasm_code->source_positions();
@@ -116,6 +117,7 @@ Address FindNewPC(WasmFrame* frame, WasmCode* wasm_code, int byte_offset,
   CHECK_NE(code_offset, -1);
   return wasm_code->instruction_start() + code_offset + call_instruction_size;
 }
+#endif
 
 }  // namespace
 
@@ -810,6 +812,9 @@ class DebugInfoImpl {
     // tagged-slot map.
     if (!frame->wasm_code()->for_debugging()) return;
 
+#if V8_TARGET_ARCH_WASM
+    USE(summary, return_location);
+#else
     Address new_pc =
         FindNewPC(frame, new_code, summary.code_offset(), return_location);
 #ifdef DEBUG
@@ -847,6 +852,7 @@ class DebugInfoImpl {
     // The frame position should still be the same after OSR.
     DCHECK_EQ(old_position,
               FrameSummary::GetInnermost(frame).AsWasm().SourcePosition());
+#endif
   }
 
   bool IsAtReturn(WasmFrame* frame) {

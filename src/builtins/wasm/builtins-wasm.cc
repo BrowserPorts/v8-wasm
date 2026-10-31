@@ -7,6 +7,7 @@
 #include <optional>
 
 #include "src/api/api-arguments.h"
+#include "src/base/iterator.h"
 #include "src/base/platform/platform.h"
 #include "src/builtins/builtins-inl.h"
 #include "src/codegen/interface-descriptors-inl.h"
@@ -1855,9 +1856,69 @@ void Builtins::Generate_WasmCompileLazy(MacroAssembler* masm) {
   __ TailCall(jump_table_slot);
 }
 
-void Builtins::Generate_WasmDebugBreak(MacroAssembler* masm) { __ Trap(); }
+namespace {
 
-void Builtins::Generate_WasmDebugTrap(MacroAssembler* masm) { __ Trap(); }
+enum class DebugBreakKind { kBreak, kTrap };
+
+void Generate_WasmDebugBreakOrTrap(MacroAssembler* masm, DebugBreakKind kind) {
+  using Frame = WasmDebugBreakFrameConstants;
+  HardAbortScope hard_abort(masm);
+  __ EnterFrame(StackFrame::WASM_DEBUG_BREAK);
+  for (Register reg : base::Reversed(Frame::kPushedGpRegs)) {
+    __ PushSystemPointer(reg);
+  }
+  constexpr int kFpStackSize = kSimd128Size * Frame::kNumPushedFpRegisters;
+  __ AddPointerImm(kStackPointerRegister, kStackPointerRegister, -kFpStackSize);
+  int offset = kFpStackSize;
+  for (DoubleRegister reg : base::Reversed(Frame::kPushedFpRegs)) {
+    offset -= kSimd128Size;
+    __ StoreFp(kStackPointerRegister, offset, reg, WasmByte::kF64Store, 3);
+  }
+
+  __ LoadSystemPointer(w15, kFramePointerRegister, 0);
+  __ LoadSystemPointer(kWasmImplicitArgRegister, w15,
+                       WasmFrameConstants::kWasmInstanceDataOffset);
+  __ LoadTaggedField(kContextRegister, kWasmImplicitArgRegister,
+                     WasmTrustedInstanceData::kNativeContextOffset);
+
+  if (kind == DebugBreakKind::kTrap) {
+    __ LoadSystemPointer(w15, kFramePointerRegister, 2 * kSystemPointerSize);
+    __ PushSystemPointer(w15);
+    CallRuntime(masm, Runtime::kThrowWasmError, 1);
+    __ Trap();
+    return;
+  }
+
+  static_assert(wasm::kGpReturnRegisters[0] == kReturnRegister0);
+  CallRuntime(masm, Runtime::kWasmDebugBreak, 0);
+  for (DoubleRegister reg : wasm::kFpReturnRegisters) {
+    __ LoadFp(reg, kFramePointerRegister,
+              Frame::GetPushedFpRegisterOffset(reg.code()), WasmByte::kF64Load,
+              3);
+  }
+  for (Register reg : wasm::kGpReturnRegisters) {
+    __ LoadSystemPointer(reg, kFramePointerRegister,
+                         Frame::GetPushedGpRegisterOffset(reg.code()));
+  }
+  __ PushDoubleRegisterLocal(wasm::kFpReturnRegisters[0]);
+  __ GlobalSet(wasm_builtin_abi::kFPReturn0GlobalIndex);
+  __ PushDoubleRegisterLocal(wasm::kFpReturnRegisters[1]);
+  __ GlobalSet(wasm_builtin_abi::kFPReturn1GlobalIndex);
+  __ PushRegisterLocal(wasm::kGpReturnRegisters[1]);
+  __ GlobalSet(wasm_builtin_abi::kPairReturnGlobalIndex);
+  __ LeaveFrame(StackFrame::WASM_DEBUG_BREAK);
+  __ PushRegisterLocal(wasm::kGpReturnRegisters[0]);
+}
+
+}  // namespace
+
+void Builtins::Generate_WasmDebugBreak(MacroAssembler* masm) {
+  Generate_WasmDebugBreakOrTrap(masm, DebugBreakKind::kBreak);
+}
+
+void Builtins::Generate_WasmDebugTrap(MacroAssembler* masm) {
+  Generate_WasmDebugBreakOrTrap(masm, DebugBreakKind::kTrap);
+}
 
 void Builtins::Generate_WasmReturnPromiseOnSuspendAsm(MacroAssembler* masm) {
   __ Trap();
