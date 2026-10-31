@@ -105,7 +105,8 @@ namespace compiler {
   V(WasmI32AtomicPairExchange)        \
   V(WasmI32AtomicPairCompareExchange) \
   V(WasmClaim)                        \
-  V(WasmPoke)
+  V(WasmPoke)                         \
+  V(WasmPeek)
 
 #define TARGET_ADDRESSING_MODE_LIST(V) \
   V(MRI)                               \

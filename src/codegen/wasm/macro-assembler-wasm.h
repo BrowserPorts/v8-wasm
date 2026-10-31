@@ -31,6 +31,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void CodeEntry();
   void EmitUniformPrologue();
+  void FinishUniformBody();
 
   void Prologue();
   void EnterFrame(StackFrame::Type type);
@@ -144,6 +145,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
             uint32_t align_log2, uint32_t bank = kI32Bank);
   void LoadFp(DoubleRegister dst, Register base, int32_t offset, WasmByte op,
               uint32_t align_log2, bool is_f32 = false);
+  void LoadSimd128(DoubleRegister dst, Register base, int32_t offset);
+  void StoreSimd128(Register base, int32_t offset, DoubleRegister value);
   void Store(Register base, int32_t offset, Register value, WasmByte op,
              uint32_t align_log2, uint32_t bank = kI32Bank);
   void StoreFp(Register base, int32_t offset, DoubleRegister value, WasmByte op,

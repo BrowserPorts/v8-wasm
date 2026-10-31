@@ -318,6 +318,12 @@ class LinkageLocationAllocator {
 
   LinkageLocation Next(MachineRepresentation rep) {
     MachineType type = MachineType::TypeForRepresentation(rep);
+#if V8_TARGET_ARCH_WASM
+    if (IsSimd128(rep)) {
+      int index = -1 - (slot_offset_ + allocator_.NextStackSlot(rep));
+      return LinkageLocation::ForCallerFrameSlot(index, type);
+    }
+#endif
     if (IsSimd128(rep) && allocator_.HasSimd128Regs()) {
       if (allocator_.CanAllocateSimd128(rep)) {
         int reg_code = allocator_.NextSimd128Reg();

@@ -1162,10 +1162,22 @@ void InstructionSelector::EmitPrepareArguments(
 void InstructionSelector::EmitPrepareResults(
     ZoneVector<PushParameter>* results, const CallDescriptor* call_descriptor,
     OpIndex node) {
+  WasmOperandGenerator g(this);
   for (PushParameter output : *results) {
-    if (output.location.IsCallerFrameSlot() && output.node.valid()) {
-      UNIMPLEMENTED();
+    if (!output.location.IsCallerFrameSlot()) continue;
+    if (!output.node.valid()) continue;
+    DCHECK(!call_descriptor->IsCFunctionCall());
+    if (output.location.GetType() == MachineType::Float32()) {
+      MarkAsFloat32(output.node);
+    } else if (output.location.GetType() == MachineType::Float64()) {
+      MarkAsFloat64(output.node);
+    } else if (output.location.GetType() == MachineType::Simd128()) {
+      MarkAsSimd128(output.node);
     }
+    int offset = call_descriptor->GetOffsetToReturns();
+    int reverse_slot = -output.location.GetLocation() - offset;
+    Emit(kWasmPeek, g.DefineAsRegister(output.node),
+         g.UseImmediate(reverse_slot));
   }
 }
 

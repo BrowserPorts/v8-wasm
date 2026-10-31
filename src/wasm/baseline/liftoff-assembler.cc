@@ -940,7 +940,8 @@ void LiftoffAssembler::ParallelRegisterMove(
 void LiftoffAssembler::MoveToReturnLocations(
     const FunctionSig* sig, compiler::CallDescriptor* descriptor) {
   DCHECK_LT(0, sig->return_count());
-  if (V8_UNLIKELY(sig->return_count() > 1)) {
+  if (V8_UNLIKELY(sig->return_count() > 1 ||
+                  descriptor->GetReturnLocation(0).IsCallerFrameSlot())) {
     MoveToReturnLocationsMultiReturn(sig, descriptor);
     return;
   }
@@ -973,7 +974,7 @@ void LiftoffAssembler::MoveToReturnLocations(
 
 void LiftoffAssembler::MoveToReturnLocationsMultiReturn(
     const FunctionSig* sig, compiler::CallDescriptor* descriptor) {
-  DCHECK_LT(1, sig->return_count());
+  DCHECK_LT(0, sig->return_count());
   ParallelMove parallel_move{this};
 
   // We sometimes allocate a register to perform stack-to-stack moves, which can

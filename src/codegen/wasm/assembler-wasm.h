@@ -318,6 +318,8 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
       : Assembler(options, std::move(buffer)) {}
 
   static constexpr int kGap = 32;
+  static constexpr uint32_t kSimd128LoadOpcode = 0x00;
+  static constexpr uint32_t kSimd128StoreOpcode = 0x0b;
   static_assert(AssemblerBase::kMinimalBufferSize >= 2 * kGap);
 
   static constexpr SafepointTableBuilderBase* kNoSafepointTable = nullptr;

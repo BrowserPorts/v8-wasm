@@ -65,14 +65,30 @@ void MacroAssembler::EmitRegisterLocalDeclarations(uint32_t group_count) {
 
 void MacroAssembler::EmitUniformPrologue() {
   static_assert(kHostStackLocal == kStateLocal + 1);
+  static_assert(kSimd128LocalBase == kStateLocal + 3);
+  const bool declares_simd128_locals = !options().generating_embedded_builtin;
   BeginFunctionBody();
   {
     EnsureSpace ensure_space(this);
-    EmitRegisterLocalDeclarations(4);
-    emit_u32v(2);
+    EmitRegisterLocalDeclarations(declares_simd128_locals ? 5 : 4);
+    emit_u32v(declares_simd128_locals ? 3 : 2);
     emit_valtype(WasmValType::kI32);
+    simd128_local_count_position_ = -1;
+    if (declares_simd128_locals) {
+      simd128_local_count_position_ = pc_offset();
+      emit_u32v_padded(0);
+      emit_valtype(WasmValType::kV128);
+    }
   }
+  uses_simd128_registers_ = false;
   CopyUniformParametersToRegisters();
+}
+
+void MacroAssembler::FinishUniformBody() {
+  DCHECK_EQ(1, control_depth());
+  if (!uses_simd128_registers_) return;
+  DCHECK_LE(0, simd128_local_count_position_);
+  write_u32v_padded(buffer_start_ + simd128_local_count_position_, kNumRegs);
 }
 
 void MacroAssembler::EmitWasmCodePrologue() {
@@ -422,11 +438,13 @@ void MacroAssembler::PopResultToDoubleRegister(DoubleRegister reg) {
 }
 
 void MacroAssembler::PushSimd128RegisterLocal(DoubleRegister reg) {
+  DCHECK_LE(0, simd128_local_count_position_);
   uses_simd128_registers_ = true;
   LocalGet(Simd128LocalFor(reg));
 }
 
 void MacroAssembler::PopResultToSimd128Register(DoubleRegister reg) {
+  DCHECK_LE(0, simd128_local_count_position_);
   uses_simd128_registers_ = true;
   LocalSet(Simd128LocalFor(reg));
 }
@@ -710,6 +728,20 @@ void MacroAssembler::LoadFp(DoubleRegister dst, Register base, int32_t offset,
   MemOp(op, align_log2, PushAddress(base, offset));
   if (is_f32) EmitFloat32ToLocal(this);
   PopResultToDoubleRegister(dst);
+}
+
+void MacroAssembler::LoadSimd128(DoubleRegister dst, Register base,
+                                 int32_t offset) {
+  SimdMemOp(kSimd128LoadOpcode, kSystemPointerSizeLog2,
+            PushAddress(base, offset));
+  PopResultToSimd128Register(dst);
+}
+
+void MacroAssembler::StoreSimd128(Register base, int32_t offset,
+                                  DoubleRegister value) {
+  const uint32_t memarg_offset = PushAddress(base, offset);
+  PushSimd128RegisterLocal(value);
+  SimdMemOp(kSimd128StoreOpcode, kSystemPointerSizeLog2, memarg_offset);
 }
 
 void MacroAssembler::Store(Register base, int32_t offset, Register value,

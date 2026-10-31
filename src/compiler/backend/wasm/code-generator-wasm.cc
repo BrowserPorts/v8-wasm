@@ -423,6 +423,8 @@ void LoadFloat(MacroAssembler* masm, DoubleRegister dst, WasmMemOperand src,
                MachineRepresentation rep) {
   if (rep == MachineRepresentation::kFloat32) {
     masm->LoadFp(dst, src.base, src.offset, WasmByte::kF32Load, 2, true);
+  } else if (rep == MachineRepresentation::kSimd128) {
+    masm->LoadSimd128(dst, src.base, src.offset);
   } else {
     DCHECK_EQ(rep, MachineRepresentation::kFloat64);
     masm->LoadFp(dst, src.base, src.offset, WasmByte::kF64Load, 3);
@@ -433,6 +435,8 @@ void StoreFloat(MacroAssembler* masm, WasmMemOperand dst, DoubleRegister src,
                 MachineRepresentation rep) {
   if (rep == MachineRepresentation::kFloat32) {
     masm->StoreFp(dst.base, dst.offset, src, WasmByte::kF32Store, 2, true);
+  } else if (rep == MachineRepresentation::kSimd128) {
+    masm->StoreSimd128(dst.base, dst.offset, src);
   } else {
     DCHECK_EQ(rep, MachineRepresentation::kFloat64);
     masm->StoreFp(dst.base, dst.offset, src, WasmByte::kF64Store, 3);
@@ -461,8 +465,22 @@ void StoreSlot(MacroAssembler* masm, WasmMemOperand dst, Register src,
 
 void CopySlot(MacroAssembler* masm, WasmMemOperand dst, WasmMemOperand src,
               MachineRepresentation rep) {
+  if (rep == MachineRepresentation::kSimd128) {
+    for (int half = 0; half < kSimd128Size; half += kDoubleSize) {
+      CopySlot(masm, {dst.base, dst.offset + half},
+               {src.base, src.offset + half}, MachineRepresentation::kFloat64);
+    }
+    return;
+  }
   LoadSlot(masm, w15, src, rep);
   StoreSlot(masm, dst, w15, rep);
+}
+
+void MoveSimd128Register(MacroAssembler* masm, DoubleRegister dst,
+                         DoubleRegister src) {
+  if (dst == src) return;
+  masm->PushSimd128RegisterLocal(src);
+  masm->PopResultToSimd128Register(dst);
 }
 
 void LoadEntryFromBuiltinIndex(MacroAssembler* masm, Register builtin_index,
@@ -1268,6 +1286,19 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       frame_access_state()->IncreaseSPDelta(count);
       break;
     }
+    case kWasmPeek: {
+      int reverse_slot = i.InputInt32(0);
+      int offset =
+          FrameSlotToFPOffset(frame()->GetTotalFrameSlotCount() - reverse_slot);
+      if (instr->OutputAt(0)->IsFPRegister()) {
+        LoadFloat(masm(), i.OutputDoubleRegister(),
+                  {kFramePointerRegister, offset},
+                  LocationOperand::cast(instr->OutputAt(0))->representation());
+      } else {
+        __ LoadWord(i.OutputRegister(), kFramePointerRegister, offset);
+      }
+      break;
+    }
     case kWasmPoke: {
       int32_t offset = i.InputInt32(1) * kSystemPointerSize;
       if (instr->InputAt(0)->IsFPRegister()) {
@@ -1467,6 +1498,7 @@ void CodeGenerator::AssembleReturn(InstructionOperand* additional_pop_count) {
 void CodeGenerator::FinishCode() {
   __ End();
   __ Trap();
+  __ FinishUniformBody();
   __ End();
 }
 
@@ -1519,6 +1551,14 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
     } else {
       CopySlot(masm(), g.ToMemOperand(destination), src,
                MachineRepresentation::kWord32);
+    }
+  } else if (source->IsSimd128Register()) {
+    DoubleRegister src = g.ToDoubleRegister(source);
+    if (destination->IsSimd128Register()) {
+      MoveSimd128Register(masm(), g.ToDoubleRegister(destination), src);
+    } else {
+      WasmMemOperand dst = g.ToMemOperand(destination);
+      __ StoreSimd128(dst.base, dst.offset, src);
     }
   } else if (source->IsFPRegister()) {
     DoubleRegister src = g.ToDoubleRegister(source);
@@ -1607,6 +1647,18 @@ void CodeGenerator::AssembleSwap(InstructionOperand* source,
       __ LoadWord(src, dst.base, dst.offset);
       __ StoreWord(dst.base, dst.offset, w14);
     }
+  } else if (source->IsSimd128Register()) {
+    DoubleRegister src = g.ToDoubleRegister(source);
+    MoveSimd128Register(masm(), kScratchDoubleReg, src);
+    if (destination->IsSimd128Register()) {
+      DoubleRegister dst = g.ToDoubleRegister(destination);
+      MoveSimd128Register(masm(), src, dst);
+      MoveSimd128Register(masm(), dst, kScratchDoubleReg);
+    } else {
+      WasmMemOperand dst = g.ToMemOperand(destination);
+      __ LoadSimd128(src, dst.base, dst.offset);
+      __ StoreSimd128(dst.base, dst.offset, kScratchDoubleReg);
+    }
   } else if (source->IsFPRegister()) {
     DoubleRegister src = g.ToDoubleRegister(source);
     __ Move(kScratchDoubleReg, src);
@@ -1626,6 +1678,16 @@ void CodeGenerator::AssembleSwap(InstructionOperand* source,
     WasmMemOperand src = g.ToMemOperand(source);
     WasmMemOperand dst = g.ToMemOperand(destination);
     MachineRepresentation rep = LocationOperand::cast(source)->representation();
+    if (rep == MachineRepresentation::kSimd128) {
+      for (int half = 0; half < kSimd128Size; half += kDoubleSize) {
+        WasmMemOperand src_half{src.base, src.offset + half};
+        WasmMemOperand dst_half{dst.base, dst.offset + half};
+        LoadSlot(masm(), w14, src_half, MachineRepresentation::kFloat64);
+        CopySlot(masm(), src_half, dst_half, MachineRepresentation::kFloat64);
+        StoreSlot(masm(), dst_half, w14, MachineRepresentation::kFloat64);
+      }
+      return;
+    }
     LoadSlot(masm(), w14, src, rep);
     CopySlot(masm(), src, dst, rep);
     StoreSlot(masm(), dst, w14, rep);
