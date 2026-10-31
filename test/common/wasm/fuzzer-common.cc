@@ -949,7 +949,9 @@ int ExecuteAgainstReference(Isolate* isolate,
 
 #if V8_ENABLE_DRUMBRAKE
   if (is_wasm_jitless) {
+#ifndef V8_JITLESS
     v8::internal::v8_flags.jitless = true;
+#endif
     v8::internal::v8_flags.wasm_jitless = true;
 
     FlagList::EnforceFlagImplications();

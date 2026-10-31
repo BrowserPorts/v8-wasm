@@ -30520,6 +30520,7 @@ TEST(FastApiCallsString) {
 
 #if V8_ENABLE_WEBASSEMBLY
 TEST(FastApiCallsFromWasm) {
+#if !defined(V8_LITE_MODE) && defined(V8_ENABLE_TURBOFAN)
   if (i::v8_flags.jitless) return;
   if (i::v8_flags.disable_optimizing_compilers) return;
 
@@ -30537,6 +30538,7 @@ TEST(FastApiCallsFromWasm) {
   LocalContext env;
 
   CallAndCheckFromWasm();
+#endif
 }
 #endif
 

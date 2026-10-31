@@ -30,6 +30,10 @@
 #include "src/zone/zone.h"
 #include "testing/gtest-support.h"
 
+#if V8_HOST_ARCH_WASM
+#include <emscripten/stack.h>
+#endif
+
 namespace v8 {
 
 // This tag value has been picked arbitrarily between 0 and
@@ -724,6 +728,8 @@ class CrashKeyStore {
 #elif V8_HOST_ARCH_LOONG64
 #define GET_STACK_POINTER_TO(sp_addr) \
   __asm__ __volatile__("st.d $sp, %0" : "=m"(sp_addr))
+#elif V8_HOST_ARCH_WASM
+#define GET_STACK_POINTER_TO(sp_addr) (sp_addr) = emscripten_stack_get_current()
 #else
 #error Host architecture was not detected as supported by v8
 #endif

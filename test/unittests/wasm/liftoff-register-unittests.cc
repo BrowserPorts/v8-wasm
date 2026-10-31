@@ -21,6 +21,8 @@
 #include "src/execution/ppc/frame-constants-ppc.h"
 #elif V8_TARGET_ARCH_RISCV32 || V8_TARGET_ARCH_RISCV64
 #include "src/execution/riscv/frame-constants-riscv.h"
+#elif V8_TARGET_ARCH_WASM
+#include "src/execution/wasm/frame-constants-wasm.h"
 #endif
 
 #include "src/wasm/baseline/liftoff-register.h"
