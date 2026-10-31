@@ -1306,13 +1306,18 @@ namespace liftoff {
 inline WasmAtomicOpcode AtomicLoadOpcode(LoadType type) {
   switch (type.value()) {
     case LoadType::kI32Load8U:
+    case LoadType::kI32Load8S:
     case LoadType::kI64Load8U:
+    case LoadType::kI64Load8S:
       return WasmAtomicOpcode::kI32AtomicLoad8U;
     case LoadType::kI32Load16U:
+    case LoadType::kI32Load16S:
     case LoadType::kI64Load16U:
+    case LoadType::kI64Load16S:
       return WasmAtomicOpcode::kI32AtomicLoad16U;
     case LoadType::kI32Load:
     case LoadType::kI64Load32U:
+    case LoadType::kI64Load32S:
       return WasmAtomicOpcode::kI32AtomicLoad;
     case LoadType::kI64Load:
       return WasmAtomicOpcode::kI64AtomicLoad;
@@ -1417,11 +1422,34 @@ void LiftoffAssembler::AtomicLoad(LiftoffRegister dst, Register src_addr,
       liftoff::PushMemoryAddress(this, src_addr, offset_reg, offset_imm);
   if (trapping_load_pc) *trapping_load_pc = pc_offset();
   AtomicMemOp(liftoff::AtomicLoadOpcode(type), type.size_log_2(), memarg);
+  bool is_signed = true;
+  switch (type.value()) {
+    case LoadType::kI32Load8S:
+    case LoadType::kI64Load8S:
+      emit_op(WasmByte::kI32Extend8S);
+      break;
+    case LoadType::kI32Load16S:
+    case LoadType::kI64Load16S:
+      emit_op(WasmByte::kI32Extend16S);
+      break;
+    case LoadType::kI64Load32S:
+      break;
+    default:
+      is_signed = false;
+      break;
+  }
   if (type.value() == LoadType::kI64Load) {
     liftoff::PopI64(this, dst);
   } else if (dst.is_gp_pair()) {
     PopResultToRegister(dst.low_gp());
-    MacroAssembler::Move(dst.high_gp(), 0);
+    if (is_signed) {
+      PushRegisterLocal(dst.low_gp());
+      I32Const(31);
+      emit_op(WasmByte::kI32ShrS);
+      PopResultToRegister(dst.high_gp());
+    } else {
+      MacroAssembler::Move(dst.high_gp(), 0);
+    }
   } else {
     PopResultToRegister(dst.gp());
   }
