@@ -22,6 +22,7 @@
 #include "src/numbers/conversions-inl.h"
 #include "src/objects/fixed-array-inl.h"
 #include "src/objects/smi.h"
+#include "src/wasm/wasm-code-pointer-table.h"
 
 #if 0
 #include "src/codegen/wasm/macro-assembler-wasm.h"
@@ -868,6 +869,17 @@ void MacroAssembler::CallUniformIndirect(int return_address) {
   USE(return_address);
   CallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
                wasm_builtin_abi::kFunctionTableIndex);
+}
+
+void MacroAssembler::LoadWasmCodePointerEntrypoint(Register destination,
+                                                   Register code_pointer) {
+  static_assert(!V8_ENABLE_SANDBOX_BOOL);
+  static_assert(sizeof(wasm::WasmCodePointerTableEntry) == kSystemPointerSize);
+  DCHECK(!AreAliased(destination, code_pointer));
+  LoadAddress(destination, ExternalReference::wasm_code_pointer_table());
+  CalcScaledAddress(destination, destination, code_pointer,
+                    kSystemPointerSizeLog2);
+  LoadSystemPointer(destination, destination, 0);
 }
 
 int MacroAssembler::ReserveStackFrame() {

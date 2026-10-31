@@ -1867,7 +1867,31 @@ void Builtins::Generate_JSToWasmStressSwitchStacksAsm(MacroAssembler* masm) {
   __ Trap();
 }
 
-void Builtins::Generate_WasmToJsWrapperAsm(MacroAssembler* masm) { __ Trap(); }
+void Builtins::Generate_WasmToJsWrapperAsm(MacroAssembler* masm) {
+  constexpr int kNumGpParams =
+      static_cast<int>(arraysize(wasm::kGpParamRegisters)) - 1;
+  constexpr int kNumFpParams =
+      static_cast<int>(arraysize(wasm::kFpParamRegisters));
+  constexpr int kGpParamsSize = kNumGpParams * kSystemPointerSize;
+  constexpr int kGpParamsPadding =
+      RoundUp<kDoubleSize>(kGpParamsSize) - kGpParamsSize;
+  static_assert(wasm::kGpParamRegisters[0] == kWasmImplicitArgRegister);
+  __ AddPointerImm(kStackPointerRegister, kStackPointerRegister,
+                   -kNumFpParams * kDoubleSize);
+  for (int i = 0; i < kNumFpParams; ++i) {
+    __ StoreFp(kStackPointerRegister, i * kDoubleSize,
+               wasm::kFpParamRegisters[i], WasmByte::kF64Store, 3);
+  }
+  __ AddPointerImm(kStackPointerRegister, kStackPointerRegister,
+                   -(kGpParamsSize + kGpParamsPadding));
+  for (int i = 0; i < kNumGpParams; ++i) {
+    __ StoreSystemPointer(kStackPointerRegister, i * kSystemPointerSize,
+                          wasm::kGpParamRegisters[i + 1]);
+  }
+  __ AddPointerImm(kStackPointerRegister, kStackPointerRegister,
+                   -kSystemPointerSize);
+  TailCallBuiltin(masm, Builtin::kWasmToJsWrapperCSA);
+}
 
 void Builtins::Generate_WasmTrapHandlerLandingPad(MacroAssembler* masm) {
   __ Trap();
@@ -1895,7 +1919,149 @@ void Builtins::Generate_WasmFXReturn(MacroAssembler* masm) { __ Trap(); }
 
 void Builtins::Generate_WasmOnStackReplace(MacroAssembler* masm) { __ Trap(); }
 
-void Builtins::Generate_JSToWasmWrapperAsm(MacroAssembler* masm) { __ Trap(); }
+namespace {
+
+void GetContextFromImplicitArg(MacroAssembler* masm, Register data) {
+  DCHECK(!AreAliased(data, w15));
+  __ LoadMap(w15, data);
+  LoadInstanceType(masm, w15, w15);
+  TestCondition(masm, w15, WasmByte::kI32Eq, WASM_TRUSTED_INSTANCE_DATA_TYPE);
+  __ If(WasmValType::kVoid);
+  __ LoadTaggedField(data, data, WasmTrustedInstanceData::kNativeContextOffset);
+  __ Else();
+  __ LoadTaggedField(data, data, offsetof(WasmImportData, native_context_));
+  __ End();
+}
+
+}  // namespace
+
+void Builtins::Generate_JSToWasmWrapperAsm(MacroAssembler* masm) {
+  __ EnterFrame(StackFrame::JS_TO_WASM);
+  __ AddPointerImm(
+      kStackPointerRegister, kStackPointerRegister,
+      -WasmJspiFrameConstants::kNumSpillSlots * kSystemPointerSize);
+  __ LoadSystemPointer(kWasmImplicitArgRegister, kFramePointerRegister,
+                       JSToWasmWrapperFrameConstants::kImplicitArgOffset);
+
+  Register wrapper_buffer =
+      WasmJSToWasmWrapperDescriptor::WrapperBufferRegister();
+  __ StoreSystemPointer(kFramePointerRegister,
+                        JSToWasmWrapperFrameConstants::kWrapperBufferOffset,
+                        wrapper_buffer);
+
+  Register result_size = w6;
+  __ LoadSystemPointer(
+      result_size, wrapper_buffer,
+      JSToWasmWrapperFrameConstants::kWrapperBufferStackReturnBufferSize);
+  __ Claim(result_size);
+  __ StoreSystemPointer(
+      wrapper_buffer,
+      JSToWasmWrapperFrameConstants::kWrapperBufferStackReturnBufferStart,
+      kStackPointerRegister);
+
+  Register params_start = w7;
+  Register params_end = w6;
+  Register call_target = w9;
+  Register last_stack_param = w10;
+  Register code_pointer = w14;
+  for (Register param : wasm::kGpParamRegisters) {
+    DCHECK(!AreAliased(param, params_start, params_end, call_target,
+                       last_stack_param, code_pointer));
+    USE(param);
+  }
+  __ LoadSystemPointer(params_start, wrapper_buffer,
+                       JSToWasmWrapperFrameConstants::kWrapperBufferParamStart);
+  __ LoadSystemPointer(params_end, wrapper_buffer,
+                       JSToWasmWrapperFrameConstants::kWrapperBufferParamEnd);
+  __ Load(code_pointer, wrapper_buffer,
+          JSToWasmWrapperFrameConstants::kWrapperBufferCallTarget,
+          WasmByte::kI32Load, 2);
+  __ LoadWasmCodePointerEntrypoint(call_target, code_pointer);
+
+  constexpr int kGpParamsSize =
+      (arraysize(wasm::kGpParamRegisters) - 1) * kSystemPointerSize;
+  constexpr int kParamPadding =
+      RoundUp<kDoubleSize>(kGpParamsSize) - kGpParamsSize;
+  constexpr int kStackParamsOffset =
+      kGpParamsSize + kParamPadding +
+      arraysize(wasm::kFpParamRegisters) * kDoubleSize;
+  __ AddPointerImm(last_stack_param, params_start, kStackParamsOffset);
+
+  __ Block(WasmValType::kVoid);
+  __ Loop(WasmValType::kVoid);
+  TestCondition(masm, params_end, WasmByte::kI32LeU, last_stack_param);
+  __ BrIf(1);
+  __ AddPointerImm(params_end, params_end, -kSystemPointerSize);
+  __ LoadSystemPointer(w15, params_end, 0);
+  __ PushSystemPointer(w15);
+  __ Br(0);
+  __ End();
+  __ End();
+
+  int next_offset = 0;
+  for (size_t i = 1; i < arraysize(wasm::kGpParamRegisters); ++i) {
+    __ LoadSystemPointer(wasm::kGpParamRegisters[i], params_start, next_offset);
+    next_offset += kSystemPointerSize;
+  }
+  next_offset += kParamPadding;
+  for (size_t i = 0; i < arraysize(wasm::kFpParamRegisters); ++i) {
+    __ LoadFp(wasm::kFpParamRegisters[i], params_start, next_offset,
+              WasmByte::kF64Load, 3);
+    next_offset += kDoubleSize;
+  }
+  DCHECK_EQ(next_offset, kStackParamsOffset);
+
+  __ PushUniformBuiltinArgs();
+  __ Call(call_target);
+  __ PopResultToRegister(wasm::kGpReturnRegisters[0]);
+  __ GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+  __ PopResultToRegister(wasm::kGpReturnRegisters[1]);
+  __ GlobalGet(wasm_builtin_abi::kFPReturn0GlobalIndex);
+  __ PopResultToDoubleRegister(wasm::kFpReturnRegisters[0]);
+  __ GlobalGet(wasm_builtin_abi::kFPReturn1GlobalIndex);
+  __ PopResultToDoubleRegister(wasm::kFpReturnRegisters[1]);
+
+  wrapper_buffer = w6;
+  for (Register reg : wasm::kGpReturnRegisters) {
+    DCHECK_NE(wrapper_buffer, reg);
+    USE(reg);
+  }
+  __ LoadSystemPointer(wrapper_buffer, kFramePointerRegister,
+                       JSToWasmWrapperFrameConstants::kWrapperBufferOffset);
+  __ StoreFp(wrapper_buffer,
+             JSToWasmWrapperFrameConstants::kWrapperBufferFPReturnRegister1,
+             wasm::kFpReturnRegisters[0], WasmByte::kF64Store, 3);
+  __ StoreFp(wrapper_buffer,
+             JSToWasmWrapperFrameConstants::kWrapperBufferFPReturnRegister2,
+             wasm::kFpReturnRegisters[1], WasmByte::kF64Store, 3);
+  __ StoreSystemPointer(
+      wrapper_buffer,
+      JSToWasmWrapperFrameConstants::kWrapperBufferGPReturnRegister1,
+      wasm::kGpReturnRegisters[0]);
+  __ StoreSystemPointer(
+      wrapper_buffer,
+      JSToWasmWrapperFrameConstants::kWrapperBufferGPReturnRegister2,
+      wasm::kGpReturnRegisters[1]);
+
+  const CallInterfaceDescriptor descriptor =
+      Builtins::CallInterfaceDescriptorFor(Builtin::kJSToWasmHandleReturns);
+  DCHECK_EQ(3, descriptor.GetRegisterParameterCount());
+  Register js_context = descriptor.GetRegisterParameter(0);
+  Register result_array = descriptor.GetRegisterParameter(1);
+  Register returns_buffer = descriptor.GetRegisterParameter(2);
+  DCHECK(!AreAliased(wrapper_buffer, js_context, result_array));
+  __ Move(returns_buffer, wrapper_buffer);
+  __ LoadSystemPointer(result_array, kFramePointerRegister,
+                       JSToWasmWrapperFrameConstants::kResultArrayParamOffset);
+  __ LoadSystemPointer(js_context, kFramePointerRegister,
+                       JSToWasmWrapperFrameConstants::kImplicitArgOffset);
+  GetContextFromImplicitArg(masm, js_context);
+  CallBuiltin(masm, Builtin::kJSToWasmHandleReturns);
+
+  __ LeaveFrame(StackFrame::JS_TO_WASM);
+  __ Drop(WasmJSToWasmWrapperDescriptor::GetStackParameterCount());
+  __ Ret();
+}
 
 void Builtins::Generate_WasmHandleStackOverflow(MacroAssembler* masm) {
   __ Trap();

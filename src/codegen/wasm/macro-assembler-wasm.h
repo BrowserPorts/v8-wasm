@@ -169,6 +169,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void TailCall(Register target);
   void TailCallBuiltin(Builtin builtin);
   void CallUniformIndirect(int return_address);
+  void LoadWasmCodePointerEntrypoint(Register destination,
+                                     Register code_pointer);
 
   void EmitWasmCodePrologue();
   int ReserveStackFrame();

@@ -163,7 +163,7 @@ class V8_EXPORT_PRIVATE JSToWasmWrapperCompilationUnit final {
 inline bool CanUseGenericJsToWasmWrapper(const CanonicalSig* sig) {
 #if (V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64 || V8_TARGET_ARCH_IA32 ||  \
      V8_TARGET_ARCH_ARM || V8_TARGET_ARCH_S390X || V8_TARGET_ARCH_PPC64 || \
-     V8_TARGET_ARCH_LOONG64 || V8_TARGET_ARCH_RISCV64)
+     V8_TARGET_ARCH_LOONG64 || V8_TARGET_ARCH_RISCV64 || V8_TARGET_ARCH_WASM)
   return v8_flags.wasm_generic_wrapper && IsJSCompatibleSignature(sig);
 #else
   return false;

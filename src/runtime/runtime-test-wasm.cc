@@ -165,8 +165,13 @@ RUNTIME_FUNCTION(Runtime_CountUnoptimizedWasmToJSWrapper) {
       Cast<WasmInstanceObject>(args[0]);
   Tagged<WasmTrustedInstanceData> trusted_data =
       instance_object->trusted_data(isolate);
+#if V8_TARGET_ARCH_WASM
+  Address wrapper_entry =
+      Builtins::CallEntrypointOf(Builtin::kWasmToJsWrapperAsm);
+#else
   Address wrapper_entry =
       Builtins::EmbeddedEntryOf(Builtin::kWasmToJsWrapperAsm);
+#endif
 
   int result = 0;
   Tagged<WasmDispatchTableForImports> dispatch_table =
@@ -210,8 +215,13 @@ RUNTIME_FUNCTION(Runtime_HasUnoptimizedWasmToJSWrapper) {
   Tagged<WasmFunctionData> func_data = sfi->wasm_function_data();
   WasmCodePointer call_target = func_data->internal()->call_target();
 
+#if V8_TARGET_ARCH_WASM
+  Address wrapper_entry =
+      Builtins::CallEntrypointOf(Builtin::kWasmToJsWrapperAsm);
+#else
   Address wrapper_entry =
       Builtins::EmbeddedEntryOf(Builtin::kWasmToJsWrapperAsm);
+#endif
   return isolate->heap()->ToBoolean(
       wasm::GetProcessWideWasmCodePointerTable()->EntrypointEqualTo(
           call_target, wrapper_entry));
