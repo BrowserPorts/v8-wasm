@@ -57,6 +57,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
     UNREACHABLE();
   }
   void Trap();
+  void Ret();
   void DebugBreak();
   void Jump(const ExternalReference& reference);
 
@@ -80,6 +81,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void SmiUntagField(Register destination, Register object, int offset);
   void CheckSmi(Register value);
   void Push(Tagged<Smi> smi);
+  void Push(Handle<HeapObject> object);
+  void Drop(int count);
 
   void PushRegisterLocal(Register reg, uint32_t bank = kI32Bank);
   void PushDoubleRegisterLocal(DoubleRegister reg);

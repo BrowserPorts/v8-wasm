@@ -174,6 +174,11 @@ void MacroAssembler::ExceptionHandler() {
 
 void MacroAssembler::Trap() { emit_op(WasmByte::kUnreachable); }
 
+void MacroAssembler::Ret() {
+  PushRegisterLocal(kReturnRegister0);
+  Return();
+}
+
 void MacroAssembler::DebugBreak() { emit_op(WasmByte::kUnreachable); }
 
 void MacroAssembler::Jump(const ExternalReference& reference) { Trap(); }
@@ -292,6 +297,21 @@ void MacroAssembler::CheckSmi(Register value) {
 
 void MacroAssembler::Push(Tagged<Smi> smi) {
   PushImm32(static_cast<int32_t>(smi.ptr()));
+}
+
+void MacroAssembler::Push(Handle<HeapObject> object) {
+  if (!root_array_available() || !options().isolate_independent_code) {
+    UNIMPLEMENTED();
+  }
+  IndirectLoadConstant(w15, object);
+  PushSystemPointer(w15);
+}
+
+void MacroAssembler::Drop(int count) {
+  if (count > 0) {
+    AddPointerImm(kStackPointerRegister, kStackPointerRegister,
+                  count * kSystemPointerSize);
+  }
 }
 
 void MacroAssembler::PushRegisterLocal(Register reg, uint32_t bank) {
