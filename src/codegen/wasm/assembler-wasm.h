@@ -413,7 +413,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void F64Const(double value);
   int PushCodeAddress(int target_offset);
   void PatchCodeAddress(int position, int target_offset);
-  int I32ConstPadded(int32_t value);
+  int I32ConstPadded(int32_t value, RelocInfo::Mode rmode = RelocInfo::NO_INFO);
   void PatchI32ConstPadded(int position, int32_t value);
   int32_t PaddedI32At(int position) const;
   void PointerConst(Address value);

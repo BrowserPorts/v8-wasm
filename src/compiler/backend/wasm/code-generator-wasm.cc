@@ -47,9 +47,26 @@ class WasmOperandConverter final : public InstructionOperandConverter {
             offset.offset()};
   }
 
+  static void PushInt32Constant(MacroAssembler* masm,
+                                const Constant& constant) {
+    const RelocInfo::Mode rmode = constant.rmode();
+    if (RelocInfo::IsNoInfo(rmode)) {
+      masm->I32Const(constant.ToInt32());
+    } else if (RelocInfo::IsWasmCanonicalSigId(rmode) ||
+               RelocInfo::IsWasmCodePointerTableEntry(rmode)) {
+      masm->I32ConstPadded(constant.ToInt32(), rmode);
+    } else {
+      DCHECK(RelocInfo::IsWasmCall(rmode) || RelocInfo::IsWasmStubCall(rmode) ||
+             RelocInfo::IsWasmCodePointer(rmode));
+      DCHECK_EQ(kSystemPointerSize, kInt32Size);
+      masm->PointerConstRelocated(static_cast<Address>(constant.ToInt32()),
+                                  rmode);
+    }
+  }
+
   void PushInt32Input(MacroAssembler* masm, size_t index) {
     if (instr_->InputAt(index)->IsImmediate()) {
-      masm->I32Const(InputInt32(index));
+      PushInt32Constant(masm, ToConstant(instr_->InputAt(index)));
     } else {
       masm->PushRegisterLocal(InputRegister(index));
     }
@@ -508,6 +525,29 @@ void LoadCodeEntrypoint(MacroAssembler* masm, Register code_object,
   masm->LoadWord(target, target, IsolateData::builtin_entry_table_offset());
 }
 
+#if V8_ENABLE_WEBASSEMBLY
+bool IsWasmStubCall(const Constant& constant) {
+  return constant.rmode() == RelocInfo::WASM_STUB_CALL;
+}
+
+void LoadWasmStubEntry(MacroAssembler* masm, Address builtin, Register target) {
+  masm->Move(target, builtin, RelocInfo::WASM_STUB_CALL);
+  masm->LoadSystemPointer(target, target, 0);
+}
+
+void LoadWasmCallTarget(MacroAssembler* masm, const Constant& constant,
+                        Register target) {
+  const Address address = static_cast<Address>(
+      constant.type() == Constant::kInt64 ? constant.ToInt64()
+                                          : constant.ToInt32());
+  if (IsWasmStubCall(constant)) {
+    LoadWasmStubEntry(masm, address, target);
+  } else {
+    masm->Move(target, address, constant.rmode());
+  }
+}
+#endif
+
 uint32_t FPReturnGlobalIndex(DoubleRegister reg) {
   if (reg == d0) return wasm_builtin_abi::kFPReturn0GlobalIndex;
   if (reg == d1) return wasm_builtin_abi::kFPReturn1GlobalIndex;
@@ -821,8 +861,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                StandardFrameConstants::kFixedSlotCountAboveFp) *
                   kSystemPointerSize);
     __ RestoreHostStackUsed();
-    __ IndirectLoadExternalReference(
-        w15, ExternalReference::exception_address(isolate()));
+    __ LoadAddress(w15, ExternalReference::Create(IsolateFieldId::kException));
     __ LoadWord(kReturnRegister0, w15, 0);
     __ PushRegisterLocal(kReturnRegister0);
     __ LoadRoot(w14, RootIndex::kTerminationException);
@@ -895,6 +934,52 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       frame_access_state()->SetFrameAccessToDefault();
       break;
     }
+#if V8_ENABLE_WEBASSEMBLY
+    case kArchCallWasmFunction:
+    case kArchCallWasmFunctionIndirect: {
+      RpoNumber handler = begin_call();
+      Register target = w15;
+      bool builtin_entry = false;
+      if (HasImmediateInput(instr, 0)) {
+        DCHECK_EQ(arch_opcode, kArchCallWasmFunction);
+        const Constant constant = i.ToConstant(instr->InputAt(0));
+        LoadWasmCallTarget(masm(), constant, target);
+        builtin_entry = IsWasmStubCall(constant);
+      } else if (arch_opcode == kArchCallWasmFunctionIndirect) {
+        __ LoadWasmCodePointerEntrypoint(target, i.InputRegister(0));
+      } else {
+        target = i.InputRegister(0);
+      }
+      __ PushUniformBuiltinArgs();
+      if (builtin_entry) {
+        __ CallBuiltinEntry(target);
+      } else {
+        __ Call(target);
+      }
+      RecordCallPosition(instr);
+      AssembleCallResults(masm(), instr);
+      end_call(handler);
+      frame_access_state()->ClearSPDelta();
+      break;
+    }
+    case kArchTailCallWasm:
+    case kArchTailCallWasmIndirect: {
+      Register target = w15;
+      if (HasImmediateInput(instr, 0)) {
+        DCHECK_EQ(arch_opcode, kArchTailCallWasm);
+        LoadWasmCallTarget(masm(), i.ToConstant(instr->InputAt(0)), target);
+      } else if (arch_opcode == kArchTailCallWasmIndirect) {
+        __ LoadWasmCodePointerEntrypoint(target, i.InputRegister(0));
+      } else {
+        target = i.InputRegister(0);
+      }
+      __ PushUniformBuiltinArgs();
+      __ TailCall(target);
+      frame_access_state()->ClearSPDelta();
+      frame_access_state()->SetFrameAccessToDefault();
+      break;
+    }
+#endif
     case kArchCallCFunction: {
       uint32_t param_counts = i.InputUint32(instr->InputCount() - 1);
       int const num_gp_parameters = ParamField::decode(param_counts);
@@ -906,7 +991,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
               : LocationOperand::cast(instr->OutputAt(0))->representation();
       Register function = w15;
       if (HasImmediateInput(instr, 0)) {
-        __ IndirectLoadExternalReference(function, i.InputExternalReference(0));
+        __ LoadAddress(function, i.InputExternalReference(0));
       } else {
         function = i.InputRegister(0);
       }
@@ -1019,8 +1104,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ emit_op(WasmByte::kI32Eqz);
       __ BrIf(0);
       __ PreCheckSkippedWriteBarrier(object, value, i.TempRegister(0), 0);
-      __ IndirectLoadExternalReference(
-          w15, ExternalReference::verify_skipped_write_barrier());
+      __ LoadAddress(w15, ExternalReference::verify_skipped_write_barrier());
       const Register arguments[] = {object, value};
       __ GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
       AssembleCallCFunction(masm(), w15, base::VectorOf(arguments), 0,
@@ -1032,18 +1116,16 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kArchCallJSFunction:
       UNIMPLEMENTED();
-#define IEEE754_CASE(Name, name, argument_count)              \
-  case kIeee754Float64##Name:                                 \
-    __ IndirectLoadExternalReference(                         \
-        w15, ExternalReference::ieee754_##name##_function()); \
-    AssembleCallCFunction(masm(), w15, {}, argument_count,    \
-                          MachineRepresentation::kFloat64);   \
+#define IEEE754_CASE(Name, name, argument_count)                         \
+  case kIeee754Float64##Name:                                            \
+    __ LoadAddress(w15, ExternalReference::ieee754_##name##_function()); \
+    AssembleCallCFunction(masm(), w15, {}, argument_count,               \
+                          MachineRepresentation::kFloat64);              \
     break;
       IEEE754_LIST(IEEE754_CASE)
 #undef IEEE754_CASE
     case kWasmF64Mod:
-      __ IndirectLoadExternalReference(
-          w15, ExternalReference::mod_two_doubles_operation());
+      __ LoadAddress(w15, ExternalReference::mod_two_doubles_operation());
       AssembleCallCFunction(masm(), w15, {}, 2,
                             MachineRepresentation::kFloat64);
       break;
@@ -1583,10 +1665,11 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
           destination->IsRegister() ? g.ToRegister(destination) : w15;
       switch (src.type()) {
         case Constant::kInt32:
-          __ Move(dst, src.ToInt32());
+          g.PushInt32Constant(masm(), src);
+          __ PopResultToRegister(dst);
           break;
         case Constant::kExternalReference:
-          __ IndirectLoadExternalReference(dst, src.ToExternalReference());
+          __ LoadAddress(dst, src.ToExternalReference());
           break;
         case Constant::kHeapObject:
           __ IndirectLoadConstant(dst, src.ToHeapObject());

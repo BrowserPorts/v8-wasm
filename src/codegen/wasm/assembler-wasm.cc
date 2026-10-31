@@ -863,10 +863,11 @@ int Assembler::PushEntryRelativeCodeAddress(int target_offset) {
   return position;
 }
 
-int Assembler::I32ConstPadded(int32_t value) {
+int Assembler::I32ConstPadded(int32_t value, RelocInfo::Mode rmode) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kI32Const);
   const int position = pc_offset();
+  if (!RelocInfo::IsNoInfo(rmode)) RecordRelocInfo(rmode);
   WritePaddedI32(pc_, value);
   pc_ += wasm::kPaddedVarInt32Size;
   PushOperands(1);
