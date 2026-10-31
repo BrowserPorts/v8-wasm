@@ -898,15 +898,34 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                StandardFrameConstants::kFixedSlotCountAboveFp) *
                   kSystemPointerSize);
     __ RestoreHostStackUsed();
+    bool wasm_function = false;
+#if V8_ENABLE_WEBASSEMBLY
+    wasm_function = info()->IsWasm();
+    if (wasm_function) {
+      __ LoadAddress(kCArgRegs[0], ExternalReference::isolate_address());
+      __ LoadAddress(w15, ExternalReference::wasm_exception_is_catchable());
+      const int pc_offset =
+          AssembleCallCFunction(masm(), w15, base::VectorOf(kCArgRegs, 1), 0,
+                                MachineRepresentation::kWord32);
+      RecordSafepoint(instr->reference_map(), pc_offset);
+      __ PushRegisterLocal(kReturnRegister0);
+      __ emit_op(WasmByte::kI32Eqz);
+      __ If();
+      __ Throw(wasm_builtin_abi::kExceptionTagIndex);
+      __ End();
+    }
+#endif
     __ LoadAddress(w15, ExternalReference::Create(IsolateFieldId::kException));
     __ LoadWord(kReturnRegister0, w15, 0);
-    __ PushRegisterLocal(kReturnRegister0);
-    __ LoadRoot(w14, RootIndex::kTerminationException);
-    __ PushRegisterLocal(w14);
-    __ emit_op(WasmByte::kI32Eq);
-    __ If();
-    __ Throw(wasm_builtin_abi::kExceptionTagIndex);
-    __ End();
+    if (!wasm_function) {
+      __ PushRegisterLocal(kReturnRegister0);
+      __ LoadRoot(w14, RootIndex::kTerminationException);
+      __ PushRegisterLocal(w14);
+      __ emit_op(WasmByte::kI32Eq);
+      __ If();
+      __ Throw(wasm_builtin_abi::kExceptionTagIndex);
+      __ End();
+    }
     __ LoadRoot(w14, RootIndex::kTheHoleValue);
     __ StoreWord(w15, 0, w14);
     __ BranchToBlock(AoNumber(instructions(), handler));
