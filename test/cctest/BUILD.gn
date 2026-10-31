@@ -248,6 +248,8 @@ v8_cluster_source_set("cctest_sources") {
     if (v8_enable_turbofan) {
       sources += [ "compiler/test-run-machops-select-loong64.cc" ]
     }
+  } else if (v8_current_cpu == "wasm") {
+    sources += [ "test-code-dispatch-wasm.cc" ]
   }
 
   if (v8_use_perfetto) {
