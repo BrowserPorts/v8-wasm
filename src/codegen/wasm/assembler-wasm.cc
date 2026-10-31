@@ -155,10 +155,17 @@ uint32_t HostFrameCharge(const HostFrameShape& shape) {
 
 }  // namespace
 
-bool CpuFeatures::SupportsSimd128() { return false; }
+bool CpuFeatures::SupportsSimd128() {
+#if V8_ENABLE_SIMD128
+  return true;
+#else
+  return false;
+#endif
+}
 
 void CpuFeatures::ProbeImpl(bool cross_compile) {
   CodeDispatch::CheckCallEntryTargetRange();
+  CpuFeatures::supports_simd_128_ = CpuFeatures::SupportsSimd128();
 }
 
 void CpuFeatures::PrintInformation() {}

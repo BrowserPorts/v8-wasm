@@ -10,6 +10,12 @@ namespace internal {
 namespace compiler {
 
 #define TARGET_ARCH_OPCODE_LIST(V)    \
+  V(WasmSimd)                         \
+  V(WasmSimdLane)                     \
+  V(WasmS128Const)                    \
+  V(WasmI8x16Shuffle)                 \
+  V(WasmS128MemOp)                    \
+  V(WasmS128MemLaneOp)                \
   V(WasmI32Add)                       \
   V(WasmI32Sub)                       \
   V(WasmI32Mul)                       \

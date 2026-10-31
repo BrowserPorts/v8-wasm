@@ -11,6 +11,9 @@
 #include "src/compiler/backend/instruction-selector-impl.h"
 #include "src/compiler/turboshaft/operations.h"
 #include "src/compiler/turboshaft/opmasks.h"
+#if V8_ENABLE_WEBASSEMBLY
+#include "src/wasm/wasm-opcodes.h"
+#endif
 
 namespace v8 {
 namespace internal {
@@ -336,13 +339,15 @@ void InstructionSelector::VisitLoad(OpIndex node) {
     case MachineRepresentation::kWord32:
       opcode = kWasmI32Load;
       break;
+    case MachineRepresentation::kSimd128:
+      opcode = kWasmS128MemOp;
+      break;
     case MachineRepresentation::kCompressedPointer:
     case MachineRepresentation::kCompressed:
     case MachineRepresentation::kSandboxedPointer:
     case MachineRepresentation::kMapWord:
     case MachineRepresentation::kWord64:
     case MachineRepresentation::kNone:
-    case MachineRepresentation::kSimd128:
     case MachineRepresentation::kSimd256:
     case MachineRepresentation::kProtectedPointer:
     case MachineRepresentation::kIndirectPointer:
@@ -357,8 +362,11 @@ void InstructionSelector::VisitLoad(OpIndex node) {
       load.base(), load.index(), load.displacement(), load.element_size_log2(),
       inputs, &input_count);
   InstructionOperand outputs[] = {g.DefineAsRegister(node)};
-  Emit(opcode | AddressingModeField::encode(mode), arraysize(outputs), outputs,
-       input_count, inputs);
+  InstructionCode code = opcode | AddressingModeField::encode(mode);
+  if (opcode == kWasmS128MemOp) {
+    code |= MiscField::encode(Assembler::kSimd128LoadOpcode);
+  }
+  Emit(code, arraysize(outputs), outputs, input_count, inputs);
 }
 
 void InstructionSelector::VisitStore(OpIndex node) {
@@ -395,13 +403,15 @@ void InstructionSelector::VisitStore(OpIndex node) {
     case MachineRepresentation::kWord32:
       opcode = kWasmI32Store;
       break;
+    case MachineRepresentation::kSimd128:
+      opcode = kWasmS128MemOp;
+      break;
     case MachineRepresentation::kCompressedPointer:
     case MachineRepresentation::kCompressed:
     case MachineRepresentation::kSandboxedPointer:
     case MachineRepresentation::kMapWord:
     case MachineRepresentation::kWord64:
     case MachineRepresentation::kNone:
-    case MachineRepresentation::kSimd128:
     case MachineRepresentation::kSimd256:
     case MachineRepresentation::kProtectedPointer:
     case MachineRepresentation::kIndirectPointer:
@@ -413,8 +423,11 @@ void InstructionSelector::VisitStore(OpIndex node) {
       store.base(), store.index(), store.displacement(),
       store.element_size_log2(), inputs, &input_count);
   inputs[input_count++] = g.UseRegister(store.value());
-  Emit(opcode | AddressingModeField::encode(mode), 0, nullptr, input_count,
-       inputs);
+  InstructionCode code = opcode | AddressingModeField::encode(mode);
+  if (opcode == kWasmS128MemOp) {
+    code |= MiscField::encode(Assembler::kSimd128StoreOpcode);
+  }
+  Emit(code, 0, nullptr, input_count, inputs);
 }
 
 #define RR_OP_LIST(V)                                  \
@@ -955,6 +968,413 @@ void InstructionSelector::VisitSimd128ReverseBytes(OpIndex node) {
   UNREACHABLE();
 }
 
+namespace {
+
+constexpr uint32_t SimdOpcodeIndex(wasm::WasmOpcode opcode) {
+  return opcode > 0xffff ? (opcode & 0xfff) : (opcode & 0xff);
+}
+
+InstructionCode SimdCode(ArchOpcode arch_opcode, uint32_t index) {
+  DCHECK(MiscField::is_valid(index));
+  return arch_opcode | MiscField::encode(index);
+}
+
+void VisitSimd(InstructionSelector* selector, OpIndex node,
+               wasm::WasmOpcode opcode,
+               std::initializer_list<int> input_order = {}) {
+  WasmOperandGenerator g(selector);
+  const Operation& op = selector->Get(node);
+  InstructionOperand inputs[3];
+  size_t input_count = 0;
+  if (input_order.size() == 0) {
+    for (OpIndex input : op.inputs()) {
+      inputs[input_count++] = g.UseRegister(input);
+    }
+  } else {
+    for (int index : input_order) {
+      inputs[input_count++] = g.UseRegister(op.input(index));
+    }
+  }
+  InstructionOperand output = g.DefineAsRegister(node);
+  selector->Emit(SimdCode(kWasmSimd, SimdOpcodeIndex(opcode)), 1, &output,
+                 input_count, inputs);
+}
+
+void VisitSimdLane(InstructionSelector* selector, OpIndex node,
+                   wasm::WasmOpcode opcode, uint8_t lane) {
+  WasmOperandGenerator g(selector);
+  const Operation& op = selector->Get(node);
+  InstructionOperand inputs[3];
+  size_t input_count = 0;
+  for (OpIndex input : op.inputs()) {
+    inputs[input_count++] = g.UseRegister(input);
+  }
+  inputs[input_count++] = g.UseImmediate(lane);
+  InstructionOperand output = g.DefineAsRegister(node);
+  selector->Emit(SimdCode(kWasmSimdLane, SimdOpcodeIndex(opcode)), 1, &output,
+                 input_count, inputs);
+}
+
+void VisitSimdMemory(InstructionSelector* selector, OpIndex node,
+                     uint32_t opcode_index, OpIndex base, OpIndex index,
+                     int offset, OptionalOpIndex value,
+                     std::optional<uint8_t> lane) {
+  WasmOperandGenerator g(selector);
+  InstructionOperand inputs[6];
+  size_t input_count = 0;
+  AddressingMode mode = g.GetEffectiveAddressMemoryOperand(
+      base, index, offset, 0, inputs, &input_count);
+  if (value.valid()) inputs[input_count++] = g.UseRegister(value.value());
+  if (lane.has_value()) inputs[input_count++] = g.UseImmediate(*lane);
+  const InstructionCode code =
+      SimdCode(lane.has_value() ? kWasmS128MemLaneOp : kWasmS128MemOp,
+               opcode_index) |
+      AddressingModeField::encode(mode);
+  if (selector->Get(node).outputs_rep().empty()) {
+    selector->Emit(code, 0, nullptr, input_count, inputs);
+  } else {
+    InstructionOperand output = g.DefineAsRegister(node);
+    selector->Emit(code, 1, &output, input_count, inputs);
+  }
+}
+
+}  // namespace
+
+#define SIMD_PLAIN_LIST(V)       \
+  V(F32x4Abs)                    \
+  V(F32x4Add)                    \
+  V(F32x4Ceil)                   \
+  V(F32x4DemoteF64x2Zero)        \
+  V(F32x4Div)                    \
+  V(F32x4Eq)                     \
+  V(F32x4Floor)                  \
+  V(F32x4Ge)                     \
+  V(F32x4Gt)                     \
+  V(F32x4Le)                     \
+  V(F32x4Lt)                     \
+  V(F32x4Max)                    \
+  V(F32x4Min)                    \
+  V(F32x4Mul)                    \
+  V(F32x4Ne)                     \
+  V(F32x4NearestInt)             \
+  V(F32x4Neg)                    \
+  V(F32x4Pmax)                   \
+  V(F32x4Pmin)                   \
+  V(F32x4Qfma)                   \
+  V(F32x4Qfms)                   \
+  V(F32x4RelaxedMax)             \
+  V(F32x4RelaxedMin)             \
+  V(F32x4SConvertI32x4)          \
+  V(F32x4Splat)                  \
+  V(F32x4Sqrt)                   \
+  V(F32x4Sub)                    \
+  V(F32x4Trunc)                  \
+  V(F32x4UConvertI32x4)          \
+  V(F64x2Abs)                    \
+  V(F64x2Add)                    \
+  V(F64x2Ceil)                   \
+  V(F64x2ConvertLowI32x4S)       \
+  V(F64x2ConvertLowI32x4U)       \
+  V(F64x2Div)                    \
+  V(F64x2Eq)                     \
+  V(F64x2Floor)                  \
+  V(F64x2Le)                     \
+  V(F64x2Lt)                     \
+  V(F64x2Max)                    \
+  V(F64x2Min)                    \
+  V(F64x2Mul)                    \
+  V(F64x2Ne)                     \
+  V(F64x2NearestInt)             \
+  V(F64x2Neg)                    \
+  V(F64x2Pmax)                   \
+  V(F64x2Pmin)                   \
+  V(F64x2PromoteLowF32x4)        \
+  V(F64x2Qfma)                   \
+  V(F64x2Qfms)                   \
+  V(F64x2RelaxedMax)             \
+  V(F64x2RelaxedMin)             \
+  V(F64x2Splat)                  \
+  V(F64x2Sqrt)                   \
+  V(F64x2Sub)                    \
+  V(F64x2Trunc)                  \
+  V(I16x8Abs)                    \
+  V(I16x8Add)                    \
+  V(I16x8AddSatS)                \
+  V(I16x8AddSatU)                \
+  V(I16x8AllTrue)                \
+  V(I16x8BitMask)                \
+  V(I16x8DotI8x16I7x16S)         \
+  V(I16x8Eq)                     \
+  V(I16x8ExtAddPairwiseI8x16S)   \
+  V(I16x8ExtAddPairwiseI8x16U)   \
+  V(I16x8ExtMulHighI8x16S)       \
+  V(I16x8ExtMulHighI8x16U)       \
+  V(I16x8ExtMulLowI8x16S)        \
+  V(I16x8ExtMulLowI8x16U)        \
+  V(I16x8GeS)                    \
+  V(I16x8GeU)                    \
+  V(I16x8GtS)                    \
+  V(I16x8GtU)                    \
+  V(I16x8LeS)                    \
+  V(I16x8LeU)                    \
+  V(I16x8LtS)                    \
+  V(I16x8LtU)                    \
+  V(I16x8MaxS)                   \
+  V(I16x8MaxU)                   \
+  V(I16x8MinS)                   \
+  V(I16x8MinU)                   \
+  V(I16x8Mul)                    \
+  V(I16x8Ne)                     \
+  V(I16x8Neg)                    \
+  V(I16x8Q15MulRSatS)            \
+  V(I16x8RelaxedQ15MulRS)        \
+  V(I16x8RoundingAverageU)       \
+  V(I16x8SConvertI32x4)          \
+  V(I16x8SConvertI8x16High)      \
+  V(I16x8SConvertI8x16Low)       \
+  V(I16x8Shl)                    \
+  V(I16x8ShrS)                   \
+  V(I16x8ShrU)                   \
+  V(I16x8Splat)                  \
+  V(I16x8Sub)                    \
+  V(I16x8SubSatS)                \
+  V(I16x8SubSatU)                \
+  V(I16x8UConvertI32x4)          \
+  V(I16x8UConvertI8x16High)      \
+  V(I16x8UConvertI8x16Low)       \
+  V(I32x4Abs)                    \
+  V(I32x4Add)                    \
+  V(I32x4AllTrue)                \
+  V(I32x4BitMask)                \
+  V(I32x4DotI16x8S)              \
+  V(I32x4DotI8x16I7x16AddS)      \
+  V(I32x4Eq)                     \
+  V(I32x4ExtAddPairwiseI16x8S)   \
+  V(I32x4ExtAddPairwiseI16x8U)   \
+  V(I32x4ExtMulHighI16x8S)       \
+  V(I32x4ExtMulHighI16x8U)       \
+  V(I32x4ExtMulLowI16x8S)        \
+  V(I32x4ExtMulLowI16x8U)        \
+  V(I32x4GeS)                    \
+  V(I32x4GeU)                    \
+  V(I32x4GtS)                    \
+  V(I32x4GtU)                    \
+  V(I32x4LeS)                    \
+  V(I32x4LeU)                    \
+  V(I32x4LtS)                    \
+  V(I32x4LtU)                    \
+  V(I32x4MaxS)                   \
+  V(I32x4MaxU)                   \
+  V(I32x4MinS)                   \
+  V(I32x4MinU)                   \
+  V(I32x4Mul)                    \
+  V(I32x4Ne)                     \
+  V(I32x4Neg)                    \
+  V(I32x4RelaxedTruncF32x4S)     \
+  V(I32x4RelaxedTruncF32x4U)     \
+  V(I32x4RelaxedTruncF64x2SZero) \
+  V(I32x4RelaxedTruncF64x2UZero) \
+  V(I32x4SConvertF32x4)          \
+  V(I32x4SConvertI16x8High)      \
+  V(I32x4SConvertI16x8Low)       \
+  V(I32x4Shl)                    \
+  V(I32x4ShrS)                   \
+  V(I32x4ShrU)                   \
+  V(I32x4Splat)                  \
+  V(I32x4Sub)                    \
+  V(I32x4TruncSatF64x2SZero)     \
+  V(I32x4TruncSatF64x2UZero)     \
+  V(I32x4UConvertF32x4)          \
+  V(I32x4UConvertI16x8High)      \
+  V(I32x4UConvertI16x8Low)       \
+  V(I64x2Abs)                    \
+  V(I64x2Add)                    \
+  V(I64x2AllTrue)                \
+  V(I64x2BitMask)                \
+  V(I64x2Eq)                     \
+  V(I64x2ExtMulHighI32x4S)       \
+  V(I64x2ExtMulHighI32x4U)       \
+  V(I64x2ExtMulLowI32x4S)        \
+  V(I64x2ExtMulLowI32x4U)        \
+  V(I64x2GeS)                    \
+  V(I64x2GtS)                    \
+  V(I64x2Mul)                    \
+  V(I64x2Ne)                     \
+  V(I64x2Neg)                    \
+  V(I64x2SConvertI32x4High)      \
+  V(I64x2SConvertI32x4Low)       \
+  V(I64x2Shl)                    \
+  V(I64x2ShrS)                   \
+  V(I64x2ShrU)                   \
+  V(I64x2Sub)                    \
+  V(I64x2UConvertI32x4High)      \
+  V(I64x2UConvertI32x4Low)       \
+  V(I8x16Abs)                    \
+  V(I8x16Add)                    \
+  V(I8x16AddSatS)                \
+  V(I8x16AddSatU)                \
+  V(I8x16AllTrue)                \
+  V(I8x16BitMask)                \
+  V(I8x16Eq)                     \
+  V(I8x16GeS)                    \
+  V(I8x16GeU)                    \
+  V(I8x16GtS)                    \
+  V(I8x16GtU)                    \
+  V(I8x16LeS)                    \
+  V(I8x16LeU)                    \
+  V(I8x16LtS)                    \
+  V(I8x16LtU)                    \
+  V(I8x16MaxS)                   \
+  V(I8x16MaxU)                   \
+  V(I8x16MinS)                   \
+  V(I8x16MinU)                   \
+  V(I8x16Ne)                     \
+  V(I8x16Neg)                    \
+  V(I8x16Popcnt)                 \
+  V(I8x16RoundingAverageU)       \
+  V(I8x16SConvertI16x8)          \
+  V(I8x16Shl)                    \
+  V(I8x16ShrS)                   \
+  V(I8x16ShrU)                   \
+  V(I8x16Splat)                  \
+  V(I8x16Sub)                    \
+  V(I8x16SubSatS)                \
+  V(I8x16SubSatU)                \
+  V(I8x16Swizzle)                \
+  V(I8x16UConvertI16x8)          \
+  V(S128And)                     \
+  V(S128AndNot)                  \
+  V(S128Not)                     \
+  V(S128Or)                      \
+  V(S128Xor)                     \
+  V(V128AnyTrue)
+
+#define SIMD_PLAIN_VISITOR(Name)                        \
+  void InstructionSelector::Visit##Name(OpIndex node) { \
+    VisitSimd(this, node, wasm::kExpr##Name);           \
+  }
+SIMD_PLAIN_LIST(SIMD_PLAIN_VISITOR)
+#undef SIMD_PLAIN_VISITOR
+#undef SIMD_PLAIN_LIST
+
+#define SIMD_MASK_LIST(V)   \
+  V(S128Select)             \
+  V(I8x16RelaxedLaneSelect) \
+  V(I16x8RelaxedLaneSelect) \
+  V(I32x4RelaxedLaneSelect) \
+  V(I64x2RelaxedLaneSelect)
+
+#define SIMD_MASK_VISITOR(Name)                          \
+  void InstructionSelector::Visit##Name(OpIndex node) {  \
+    VisitSimd(this, node, wasm::kExpr##Name, {1, 2, 0}); \
+  }
+SIMD_MASK_LIST(SIMD_MASK_VISITOR)
+#undef SIMD_MASK_VISITOR
+#undef SIMD_MASK_LIST
+
+#define SIMD_EXTRACT_LANE_LIST(V) \
+  V(F32x4ExtractLane)             \
+  V(F64x2ExtractLane)             \
+  V(I16x8ExtractLaneS)            \
+  V(I16x8ExtractLaneU)            \
+  V(I32x4ExtractLane)             \
+  V(I8x16ExtractLaneS)            \
+  V(I8x16ExtractLaneU)
+
+#define SIMD_EXTRACT_LANE_VISITOR(Name)                               \
+  void InstructionSelector::Visit##Name(OpIndex node) {               \
+    VisitSimdLane(this, node, wasm::kExpr##Name,                      \
+                  Cast<turboshaft::Simd128ExtractLaneOp>(node).lane); \
+  }
+SIMD_EXTRACT_LANE_LIST(SIMD_EXTRACT_LANE_VISITOR)
+#undef SIMD_EXTRACT_LANE_VISITOR
+#undef SIMD_EXTRACT_LANE_LIST
+
+#define SIMD_REPLACE_LANE_LIST(V) \
+  V(F32x4ReplaceLane)             \
+  V(F64x2ReplaceLane)             \
+  V(I16x8ReplaceLane)             \
+  V(I32x4ReplaceLane)             \
+  V(I8x16ReplaceLane)
+
+#define SIMD_REPLACE_LANE_VISITOR(Name)                               \
+  void InstructionSelector::Visit##Name(OpIndex node) {               \
+    VisitSimdLane(this, node, wasm::kExpr##Name,                      \
+                  Cast<turboshaft::Simd128ReplaceLaneOp>(node).lane); \
+  }
+SIMD_REPLACE_LANE_LIST(SIMD_REPLACE_LANE_VISITOR)
+#undef SIMD_REPLACE_LANE_VISITOR
+#undef SIMD_REPLACE_LANE_LIST
+
+void InstructionSelector::VisitS128Const(OpIndex node) {
+  WasmOperandGenerator g(this);
+  uint32_t words[kSimd128Size / sizeof(uint32_t)];
+  memcpy(words, Cast<turboshaft::Simd128ConstantOp>(node).value, kSimd128Size);
+  InstructionOperand output = g.DefineAsRegister(node);
+  InstructionOperand inputs[] = {
+      g.UseImmediate(words[0]), g.UseImmediate(words[1]),
+      g.UseImmediate(words[2]), g.UseImmediate(words[3])};
+  Emit(kWasmS128Const, 1, &output, arraysize(inputs), inputs);
+}
+
+void InstructionSelector::VisitS128Zero(OpIndex node) {
+  WasmOperandGenerator g(this);
+  InstructionOperand output = g.DefineAsRegister(node);
+  InstructionOperand inputs[] = {g.UseImmediate(0), g.UseImmediate(0),
+                                 g.UseImmediate(0), g.UseImmediate(0)};
+  Emit(kWasmS128Const, 1, &output, arraysize(inputs), inputs);
+}
+
+void InstructionSelector::VisitI8x16Shuffle(OpIndex node) {
+  WasmOperandGenerator g(this);
+  const turboshaft::Simd128ShuffleOp& shuffle =
+      Cast<turboshaft::Simd128ShuffleOp>(node);
+  DCHECK_EQ(shuffle.kind, turboshaft::Simd128ShuffleOp::Kind::kI8x16);
+  uint32_t words[kSimd128Size / sizeof(uint32_t)];
+  memcpy(words, shuffle.shuffle, kSimd128Size);
+  InstructionOperand output = g.DefineAsRegister(node);
+  InstructionOperand inputs[] = {
+      g.UseRegister(shuffle.left()), g.UseRegister(shuffle.right()),
+      g.UseImmediate(words[0]),      g.UseImmediate(words[1]),
+      g.UseImmediate(words[2]),      g.UseImmediate(words[3])};
+  Emit(kWasmI8x16Shuffle, 1, &output, arraysize(inputs), inputs);
+}
+
+void InstructionSelector::VisitLoadTransform(OpIndex node) {
+  using Transform = turboshaft::Simd128LoadTransformOp::TransformKind;
+  const turboshaft::Simd128LoadTransformOp& op =
+      Cast<turboshaft::Simd128LoadTransformOp>(node);
+  wasm::WasmOpcode opcode;
+  switch (op.transform_kind) {
+#define TRANSFORM_CASE(Kind)            \
+  case Transform::k##Kind:              \
+    opcode = wasm::kExprS128Load##Kind; \
+    break;
+    FOREACH_SIMD_128_LOAD_TRANSFORM_OPCODE(TRANSFORM_CASE)
+#undef TRANSFORM_CASE
+  }
+  VisitSimdMemory(this, node, SimdOpcodeIndex(opcode), op.base(), op.index(),
+                  op.offset, OptionalOpIndex::Nullopt(), std::nullopt);
+}
+
+void InstructionSelector::VisitLoadLane(OpIndex node) {
+  const turboshaft::Simd128LaneMemoryOp& op =
+      Cast<turboshaft::Simd128LaneMemoryOp>(node);
+  VisitSimdMemory(this, node,
+                  SimdOpcodeIndex(wasm::kExprS128Load8Lane) +
+                      static_cast<uint32_t>(op.lane_kind),
+                  op.base(), op.index(), op.offset, op.value(), op.lane);
+}
+
+void InstructionSelector::VisitStoreLane(OpIndex node) {
+  const turboshaft::Simd128LaneMemoryOp& op =
+      Cast<turboshaft::Simd128LaneMemoryOp>(node);
+  VisitSimdMemory(this, node,
+                  SimdOpcodeIndex(wasm::kExprS128Store8Lane) +
+                      static_cast<uint32_t>(op.lane_kind),
+                  op.base(), op.index(), op.offset, op.value(), op.lane);
+}
+
 #define SIMD_UNIMPLEMENTED_LIST(V) \
   V(F16x8Abs)                      \
   V(F16x8Add)                      \
@@ -986,239 +1406,9 @@ void InstructionSelector::VisitSimd128ReverseBytes(OpIndex node) {
   V(F16x8Sub)                      \
   V(F16x8Trunc)                    \
   V(F16x8UConvertI16x8)            \
-  V(F32x4Abs)                      \
-  V(F32x4Add)                      \
-  V(F32x4Ceil)                     \
-  V(F32x4DemoteF64x2Zero)          \
-  V(F32x4Div)                      \
-  V(F32x4Eq)                       \
-  V(F32x4ExtractLane)              \
-  V(F32x4Floor)                    \
-  V(F32x4Ge)                       \
-  V(F32x4Gt)                       \
-  V(F32x4Le)                       \
-  V(F32x4Lt)                       \
-  V(F32x4Max)                      \
-  V(F32x4Min)                      \
-  V(F32x4Mul)                      \
-  V(F32x4Ne)                       \
-  V(F32x4NearestInt)               \
-  V(F32x4Neg)                      \
-  V(F32x4Pmax)                     \
-  V(F32x4Pmin)                     \
   V(F32x4PromoteLowF16x8)          \
-  V(F32x4Qfma)                     \
-  V(F32x4Qfms)                     \
-  V(F32x4RelaxedMax)               \
-  V(F32x4RelaxedMin)               \
-  V(F32x4ReplaceLane)              \
-  V(F32x4SConvertI32x4)            \
-  V(F32x4Splat)                    \
-  V(F32x4Sqrt)                     \
-  V(F32x4Sub)                      \
-  V(F32x4Trunc)                    \
-  V(F32x4UConvertI32x4)            \
-  V(F64x2Abs)                      \
-  V(F64x2Add)                      \
-  V(F64x2Ceil)                     \
-  V(F64x2ConvertLowI32x4S)         \
-  V(F64x2ConvertLowI32x4U)         \
-  V(F64x2Div)                      \
-  V(F64x2Eq)                       \
-  V(F64x2ExtractLane)              \
-  V(F64x2Floor)                    \
-  V(F64x2Le)                       \
-  V(F64x2Lt)                       \
-  V(F64x2Max)                      \
-  V(F64x2Min)                      \
-  V(F64x2Mul)                      \
-  V(F64x2Ne)                       \
-  V(F64x2NearestInt)               \
-  V(F64x2Neg)                      \
-  V(F64x2Pmax)                     \
-  V(F64x2Pmin)                     \
-  V(F64x2PromoteLowF32x4)          \
-  V(F64x2Qfma)                     \
-  V(F64x2Qfms)                     \
-  V(F64x2RelaxedMax)               \
-  V(F64x2RelaxedMin)               \
-  V(F64x2ReplaceLane)              \
-  V(F64x2Splat)                    \
-  V(F64x2Sqrt)                     \
-  V(F64x2Sub)                      \
-  V(F64x2Trunc)                    \
-  V(I16x8Abs)                      \
-  V(I16x8Add)                      \
-  V(I16x8AddSatS)                  \
-  V(I16x8AddSatU)                  \
-  V(I16x8AllTrue)                  \
-  V(I16x8BitMask)                  \
-  V(I16x8DotI8x16I7x16S)           \
-  V(I16x8Eq)                       \
-  V(I16x8ExtAddPairwiseI8x16S)     \
-  V(I16x8ExtAddPairwiseI8x16U)     \
-  V(I16x8ExtMulHighI8x16S)         \
-  V(I16x8ExtMulHighI8x16U)         \
-  V(I16x8ExtMulLowI8x16S)          \
-  V(I16x8ExtMulLowI8x16U)          \
-  V(I16x8ExtractLaneS)             \
-  V(I16x8ExtractLaneU)             \
-  V(I16x8GeS)                      \
-  V(I16x8GeU)                      \
-  V(I16x8GtS)                      \
-  V(I16x8GtU)                      \
-  V(I16x8LeS)                      \
-  V(I16x8LeU)                      \
-  V(I16x8LtS)                      \
-  V(I16x8LtU)                      \
-  V(I16x8MaxS)                     \
-  V(I16x8MaxU)                     \
-  V(I16x8MinS)                     \
-  V(I16x8MinU)                     \
-  V(I16x8Mul)                      \
-  V(I16x8Ne)                       \
-  V(I16x8Neg)                      \
-  V(I16x8Q15MulRSatS)              \
-  V(I16x8RelaxedLaneSelect)        \
-  V(I16x8RelaxedQ15MulRS)          \
-  V(I16x8ReplaceLane)              \
-  V(I16x8RoundingAverageU)         \
   V(I16x8SConvertF16x8)            \
-  V(I16x8SConvertI32x4)            \
-  V(I16x8SConvertI8x16High)        \
-  V(I16x8SConvertI8x16Low)         \
-  V(I16x8Shl)                      \
-  V(I16x8ShrS)                     \
-  V(I16x8ShrU)                     \
-  V(I16x8Splat)                    \
-  V(I16x8Sub)                      \
-  V(I16x8SubSatS)                  \
-  V(I16x8SubSatU)                  \
-  V(I16x8UConvertF16x8)            \
-  V(I16x8UConvertI32x4)            \
-  V(I16x8UConvertI8x16High)        \
-  V(I16x8UConvertI8x16Low)         \
-  V(I32x4Abs)                      \
-  V(I32x4Add)                      \
-  V(I32x4AllTrue)                  \
-  V(I32x4BitMask)                  \
-  V(I32x4DotI16x8S)                \
-  V(I32x4DotI8x16I7x16AddS)        \
-  V(I32x4Eq)                       \
-  V(I32x4ExtAddPairwiseI16x8S)     \
-  V(I32x4ExtAddPairwiseI16x8U)     \
-  V(I32x4ExtMulHighI16x8S)         \
-  V(I32x4ExtMulHighI16x8U)         \
-  V(I32x4ExtMulLowI16x8S)          \
-  V(I32x4ExtMulLowI16x8U)          \
-  V(I32x4ExtractLane)              \
-  V(I32x4GeS)                      \
-  V(I32x4GeU)                      \
-  V(I32x4GtS)                      \
-  V(I32x4GtU)                      \
-  V(I32x4LeS)                      \
-  V(I32x4LeU)                      \
-  V(I32x4LtS)                      \
-  V(I32x4LtU)                      \
-  V(I32x4MaxS)                     \
-  V(I32x4MaxU)                     \
-  V(I32x4MinS)                     \
-  V(I32x4MinU)                     \
-  V(I32x4Mul)                      \
-  V(I32x4Ne)                       \
-  V(I32x4Neg)                      \
-  V(I32x4RelaxedLaneSelect)        \
-  V(I32x4RelaxedTruncF32x4S)       \
-  V(I32x4RelaxedTruncF32x4U)       \
-  V(I32x4RelaxedTruncF64x2SZero)   \
-  V(I32x4RelaxedTruncF64x2UZero)   \
-  V(I32x4ReplaceLane)              \
-  V(I32x4SConvertF32x4)            \
-  V(I32x4SConvertI16x8High)        \
-  V(I32x4SConvertI16x8Low)         \
-  V(I32x4Shl)                      \
-  V(I32x4ShrS)                     \
-  V(I32x4ShrU)                     \
-  V(I32x4Splat)                    \
-  V(I32x4Sub)                      \
-  V(I32x4TruncSatF64x2SZero)       \
-  V(I32x4TruncSatF64x2UZero)       \
-  V(I32x4UConvertF32x4)            \
-  V(I32x4UConvertI16x8High)        \
-  V(I32x4UConvertI16x8Low)         \
-  V(I64x2Abs)                      \
-  V(I64x2Add)                      \
-  V(I64x2AllTrue)                  \
-  V(I64x2BitMask)                  \
-  V(I64x2Eq)                       \
-  V(I64x2ExtMulHighI32x4S)         \
-  V(I64x2ExtMulHighI32x4U)         \
-  V(I64x2ExtMulLowI32x4S)          \
-  V(I64x2ExtMulLowI32x4U)          \
-  V(I64x2GeS)                      \
-  V(I64x2GtS)                      \
-  V(I64x2Mul)                      \
-  V(I64x2Ne)                       \
-  V(I64x2Neg)                      \
-  V(I64x2RelaxedLaneSelect)        \
-  V(I64x2SConvertI32x4High)        \
-  V(I64x2SConvertI32x4Low)         \
-  V(I64x2Shl)                      \
-  V(I64x2ShrS)                     \
-  V(I64x2ShrU)                     \
-  V(I64x2Sub)                      \
-  V(I64x2UConvertI32x4High)        \
-  V(I64x2UConvertI32x4Low)         \
-  V(I8x16Abs)                      \
-  V(I8x16Add)                      \
-  V(I8x16AddSatS)                  \
-  V(I8x16AddSatU)                  \
-  V(I8x16AllTrue)                  \
-  V(I8x16BitMask)                  \
-  V(I8x16Eq)                       \
-  V(I8x16ExtractLaneS)             \
-  V(I8x16ExtractLaneU)             \
-  V(I8x16GeS)                      \
-  V(I8x16GeU)                      \
-  V(I8x16GtS)                      \
-  V(I8x16GtU)                      \
-  V(I8x16LeS)                      \
-  V(I8x16LeU)                      \
-  V(I8x16LtS)                      \
-  V(I8x16LtU)                      \
-  V(I8x16MaxS)                     \
-  V(I8x16MaxU)                     \
-  V(I8x16MinS)                     \
-  V(I8x16MinU)                     \
-  V(I8x16Ne)                       \
-  V(I8x16Neg)                      \
-  V(I8x16Popcnt)                   \
-  V(I8x16RelaxedLaneSelect)        \
-  V(I8x16ReplaceLane)              \
-  V(I8x16RoundingAverageU)         \
-  V(I8x16SConvertI16x8)            \
-  V(I8x16Shl)                      \
-  V(I8x16ShrS)                     \
-  V(I8x16ShrU)                     \
-  V(I8x16Shuffle)                  \
-  V(I8x16Splat)                    \
-  V(I8x16Sub)                      \
-  V(I8x16SubSatS)                  \
-  V(I8x16SubSatU)                  \
-  V(I8x16Swizzle)                  \
-  V(I8x16UConvertI16x8)            \
-  V(LoadLane)                      \
-  V(LoadTransform)                 \
-  V(S128And)                       \
-  V(S128AndNot)                    \
-  V(S128Const)                     \
-  V(S128Not)                       \
-  V(S128Or)                        \
-  V(S128Select)                    \
-  V(S128Xor)                       \
-  V(S128Zero)                      \
-  V(StoreLane)                     \
-  V(V128AnyTrue)
+  V(I16x8UConvertF16x8)
 
 SIMD_UNIMPLEMENTED_LIST(UNIMPLEMENTED_VISITOR)
 #undef SIMD_UNIMPLEMENTED_LIST

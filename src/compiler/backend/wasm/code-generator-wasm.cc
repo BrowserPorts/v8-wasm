@@ -373,6 +373,53 @@ void AssembleI32ReverseBytes(MacroAssembler* masm, WasmOperandConverter& i) {
   i.PopInt32Output(masm);
 }
 
+constexpr uint32_t kSimdMemoryAlignLog2 = 0;
+
+void PushSimdInput(MacroAssembler* masm, WasmOperandConverter& i,
+                   Instruction* instr, size_t index) {
+  switch (LocationOperand::cast(instr->InputAt(index))->representation()) {
+    case MachineRepresentation::kSimd128:
+      masm->PushSimd128RegisterLocal(i.InputDoubleRegister(index));
+      return;
+    case MachineRepresentation::kFloat64:
+      i.PushFloatInput(masm, index, false);
+      return;
+    case MachineRepresentation::kFloat32:
+      i.PushFloatInput(masm, index, true);
+      return;
+    default:
+      i.PushInt32Input(masm, index);
+      return;
+  }
+}
+
+void PopSimdOutput(MacroAssembler* masm, WasmOperandConverter& i,
+                   Instruction* instr) {
+  if (instr->OutputCount() == 0) return;
+  switch (LocationOperand::cast(instr->OutputAt(0))->representation()) {
+    case MachineRepresentation::kSimd128:
+      masm->PopResultToSimd128Register(i.OutputDoubleRegister());
+      return;
+    case MachineRepresentation::kFloat64:
+      i.PopFloatOutput(masm, false);
+      return;
+    case MachineRepresentation::kFloat32:
+      i.PopFloatOutput(masm, true);
+      return;
+    default:
+      i.PopInt32Output(masm);
+      return;
+  }
+}
+
+void Simd128Immediate(WasmOperandConverter& i, size_t first,
+                      uint8_t bytes[kSimd128Size]) {
+  for (size_t word = 0; word < kSimd128Size / sizeof(uint32_t); ++word) {
+    const uint32_t value = i.InputUint32(first + word);
+    memcpy(bytes + word * sizeof(uint32_t), &value, sizeof(uint32_t));
+  }
+}
+
 void AssembleLoad(MacroAssembler* masm, WasmOperandConverter& i, WasmByte op,
                   uint32_t align_log2) {
   size_t index = 0;
@@ -1381,6 +1428,57 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ emit_op(WasmByte::kF64ReinterpretI64);
       i.PopFloatOutput(masm(), false);
       break;
+    case kWasmSimd:
+      for (size_t index = 0; index < instr->InputCount(); ++index) {
+        PushSimdInput(masm(), i, instr, index);
+      }
+      __ SimdOp(MiscField::decode(opcode));
+      PopSimdOutput(masm(), i, instr);
+      break;
+    case kWasmSimdLane: {
+      const size_t lane_index = instr->InputCount() - 1;
+      for (size_t index = 0; index < lane_index; ++index) {
+        PushSimdInput(masm(), i, instr, index);
+      }
+      __ SimdLaneOp(MiscField::decode(opcode),
+                    static_cast<uint8_t>(i.InputInt32(lane_index)));
+      PopSimdOutput(masm(), i, instr);
+      break;
+    }
+    case kWasmS128Const: {
+      uint8_t bytes[kSimd128Size];
+      Simd128Immediate(i, 0, bytes);
+      __ V128Const(bytes);
+      PopSimdOutput(masm(), i, instr);
+      break;
+    }
+    case kWasmI8x16Shuffle: {
+      uint8_t lanes[kSimd128Size];
+      Simd128Immediate(i, 2, lanes);
+      PushSimdInput(masm(), i, instr, 0);
+      PushSimdInput(masm(), i, instr, 1);
+      __ SimdShuffle(lanes);
+      PopSimdOutput(masm(), i, instr);
+      break;
+    }
+    case kWasmS128MemOp:
+    case kWasmS128MemLaneOp: {
+      const bool lane = arch_opcode == kWasmS128MemLaneOp;
+      size_t index = 0;
+      const uint32_t offset = i.PushMemoryOperand(masm(), &index);
+      const size_t value_end = instr->InputCount() - (lane ? 1 : 0);
+      for (; index < value_end; ++index) {
+        PushSimdInput(masm(), i, instr, index);
+      }
+      if (lane) {
+        __ SimdMemLaneOp(MiscField::decode(opcode), kSimdMemoryAlignLog2,
+                         offset, static_cast<uint8_t>(i.InputInt32(value_end)));
+      } else {
+        __ SimdMemOp(MiscField::decode(opcode), kSimdMemoryAlignLog2, offset);
+      }
+      PopSimdOutput(masm(), i, instr);
+      break;
+    }
 #define LOAD_CASE(arch_opcode, op, align_log2)         \
   case arch_opcode:                                    \
     AssembleLoad(masm(), i, WasmByte::op, align_log2); \
