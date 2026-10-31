@@ -9,6 +9,8 @@
 #error This header must be included via macro-assembler.h
 #endif
 
+#include <vector>
+
 #include "src/codegen/assembler.h"
 #include "src/codegen/bailout-reason.h"
 #include "src/codegen/macro-assembler-base.h"
@@ -62,9 +64,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void ExceptionHandler();
   void CallForDeoptimization(Builtin target, int deopt_id, Label* exit,
                              DeoptimizeKind kind, Label* ret,
-                             Label* jump_deoptimization_entry_label) {
-    UNREACHABLE();
-  }
+                             Label* jump_deoptimization_entry_label);
+  void CallDeoptimizationEntry(Builtin target, Label* exit, int exit_size);
   void Trap();
   void Ret();
   void DebugBreak();
@@ -184,6 +185,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void CallJSDispatchEntry(JSDispatchHandle dispatch_handle,
                            uint16_t argument_count);
   void ComputeCodeStartAddress(Register destination);
+  void LoadCodeObjectFromCodeStart(Register destination);
+  void TestCodeIsMarkedForDeoptimization(Register code, Register scratch);
   void AssertNotDeoptimized();
 
   void EmitWasmCodePrologue();
@@ -252,6 +255,13 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   int simd128_local_count_position_ = -1;
   bool uses_simd128_registers_ = false;
   uint32_t wasm_code_reentry_depth_ = 0;
+
+  struct PendingDeoptExitAddress {
+    Label* exit;
+    int position;
+    int exit_size;
+  };
+  std::vector<PendingDeoptExitAddress> pending_deopt_exit_addresses_;
 
   DISALLOW_IMPLICIT_CONSTRUCTORS(MacroAssembler);
 };

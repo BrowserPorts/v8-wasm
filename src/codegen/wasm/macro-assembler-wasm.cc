@@ -16,6 +16,7 @@
 #include "src/codegen/macro-assembler.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
 #include "src/codegen/wasm/float32-local-wasm.h"
+#include "src/deoptimizer/deoptimizer.h"
 #include "src/execution/frame-constants.h"
 #include "src/execution/isolate.h"
 #include "src/heap/memory-chunk.h"
@@ -274,6 +275,32 @@ void MacroAssembler::ExceptionHandler() {
 }
 
 void MacroAssembler::Trap() { emit_op(WasmByte::kUnreachable); }
+
+void MacroAssembler::CallDeoptimizationEntry(Builtin target, Label* exit,
+                                             int exit_size) {
+  if (options().is_wasm) UNIMPLEMENTED();
+  const int position = PushCodeAddress(0);
+  GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  pending_deopt_exit_addresses_.push_back({exit, position, exit_size});
+  PushUniformBuiltinArgs();
+  Call(static_cast<uint32_t>(Builtins::ToInt(target)));
+  PopResultToRegister(kReturnRegister0);
+}
+
+void MacroAssembler::CallForDeoptimization(Builtin, int, Label* exit,
+                                           DeoptimizeKind kind, Label*,
+                                           Label*) {
+  DCHECK_EQ(exit->pos(), pc_offset());
+  const int exit_size = kind == DeoptimizeKind::kEager
+                            ? Deoptimizer::kEagerDeoptExitSize
+                            : Deoptimizer::kLazyDeoptExitSize;
+  for (int i = 0; i < exit_size; ++i) nop();
+  for (const PendingDeoptExitAddress& pending : pending_deopt_exit_addresses_) {
+    if (pending.exit != exit) continue;
+    CHECK_EQ(pending.exit_size, exit_size);
+    PatchCodeAddress(pending.position, pc_offset());
+  }
+}
 
 void MacroAssembler::Ret() {
   PushRegisterLocal(kReturnRegister0);
@@ -980,14 +1007,23 @@ void MacroAssembler::ComputeCodeStartAddress(Register destination) {
   PopPointerToRegister(destination);
 }
 
-void MacroAssembler::AssertNotDeoptimized() {
-  ComputeCodeStartAddress(w15);
-  LoadWord(w15, w15,
+void MacroAssembler::LoadCodeObjectFromCodeStart(Register destination) {
+  ComputeCodeStartAddress(destination);
+  LoadWord(destination, destination,
            InstructionStream::kCodeOffset - InstructionStream::kHeaderSize);
-  LoadWord(w15, w15, Code::kFlagsOffset - kHeapObjectTag);
-  PushRegisterLocal(w15);
+}
+
+void MacroAssembler::TestCodeIsMarkedForDeoptimization(Register code,
+                                                       Register scratch) {
+  LoadWord(scratch, code, Code::kFlagsOffset - kHeapObjectTag);
+  PushRegisterLocal(scratch);
   I32Const(1 << Code::kMarkedForDeoptimizationBit);
   emit_op(WasmByte::kI32And);
+}
+
+void MacroAssembler::AssertNotDeoptimized() {
+  LoadCodeObjectFromCodeStart(w15);
+  TestCodeIsMarkedForDeoptimization(w15, w15);
   If();
   Abort(AbortReason::kInvalidDeoptimizedCode);
   End();

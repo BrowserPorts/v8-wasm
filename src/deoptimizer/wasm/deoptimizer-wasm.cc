@@ -16,7 +16,7 @@ const int Deoptimizer::kAdaptShadowStackOffsetToSubtract = 0;
 
 void Deoptimizer::ZapCode(Address start, Address end, RelocIterator& it) {}
 
-void Deoptimizer::PatchToJump(Address pc, Address new_pc) { UNREACHABLE(); }
+void Deoptimizer::PatchToJump(Address pc, Address new_pc) {}
 
 Float32 RegisterValues::GetFloatRegister(unsigned n) const {
   V8_ASSUME(n < arraysize(simd128_registers_));

@@ -18,6 +18,7 @@
 #include "src/compiler/backend/code-generator.h"
 #include "src/compiler/backend/gap-resolver.h"
 #include "src/compiler/backend/instruction-codes.h"
+#include "src/deoptimizer/deoptimizer.h"
 #include "src/execution/frame-constants.h"
 #include "src/execution/isolate-data.h"
 #include "src/numbers/conversions-inl.h"
@@ -691,6 +692,21 @@ void AssembleReturnValues(MacroAssembler* masm,
   masm->Return();
 }
 
+int DeoptimizationExitSize(DeoptimizeKind kind) {
+  return kind == DeoptimizeKind::kEager ? Deoptimizer::kEagerDeoptExitSize
+                                        : Deoptimizer::kLazyDeoptExitSize;
+}
+
+void AssembleDeoptimizationEntryCall(MacroAssembler* masm,
+                                     DeoptimizationExit* exit,
+                                     const CallDescriptor* call_descriptor) {
+  masm->CallDeoptimizationEntry(
+      Deoptimizer::GetDeoptimizationEntry(exit->kind()), exit->label(),
+      DeoptimizationExitSize(exit->kind()));
+  masm->ReleaseHostFrame();
+  AssembleReturnValues(masm, call_descriptor);
+}
+
 uint32_t CCallTypeIndex(int num_gp, int num_fp,
                         MachineRepresentation return_rep) {
   const int max_arity = static_cast<int>(wasm_builtin_abi::kMaxCCallArity);
@@ -1031,6 +1047,21 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     __ End();
   };
 
+  auto lazy_deopt_check = [&]() {
+    if (!instr->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState)) {
+      return;
+    }
+    DeoptimizationExit* exit = deoptimization_exits_.back();
+    DCHECK(exit->kind() == DeoptimizeKind::kLazy ||
+           exit->kind() == DeoptimizeKind::kLazyAfterFastCall);
+    __ LoadCodeObjectFromCodeStart(w15);
+    __ TestCodeIsMarkedForDeoptimization(w15, w15);
+    __ If();
+    AssembleDeoptimizationEntryCall(masm(), exit,
+                                    linkage()->GetIncomingDescriptor());
+    __ End();
+  };
+
   auto builtin_target = [&]() {
     Builtin builtin = Builtin::kNoBuiltinId;
     CHECK(isolate()->builtins()->IsBuiltinHandle(i.InputCode(0), &builtin));
@@ -1052,6 +1083,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RecordCallPosition(instr);
       AssembleCallResults(masm(), instr);
       end_call(handler);
+      lazy_deopt_check();
       frame_access_state()->ClearSPDelta();
       break;
     }
@@ -1064,6 +1096,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RecordCallPosition(instr);
       AssembleCallResults(masm(), instr);
       end_call(handler);
+      lazy_deopt_check();
       frame_access_state()->ClearSPDelta();
       break;
     }
@@ -1114,6 +1147,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RecordCallPosition(instr);
       AssembleCallResults(masm(), instr);
       end_call(handler);
+      lazy_deopt_check();
       frame_access_state()->ClearSPDelta();
       break;
     }
@@ -1185,6 +1219,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
       if (instr->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState)) {
         RecordDeoptInfo(instr, pc_offset);
+        lazy_deopt_check();
       }
       frame_access_state()->SetFrameAccessToDefault();
       frame_access_state()->ClearSPDelta();
@@ -1294,8 +1329,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                                  : Builtin::kRecordWriteIgnoreFP);
       break;
     }
-    case kArchDeoptimize:
-      UNREACHABLE();
+    case kArchDeoptimize: {
+      DeoptimizationExit* exit =
+          BuildTranslation(instr, -1, 0, 0, OutputFrameStateCombine::Ignore());
+      AssembleDeoptimizationEntryCall(masm(), exit,
+                                      linkage()->GetIncomingDescriptor());
+      break;
+    }
     case kArchStoreSkippedWriteBarrier:
     case kArchAtomicStoreSkippedWriteBarrier: {
       DCHECK(v8_flags.verify_write_barriers);
@@ -1370,6 +1410,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RecordCallPosition(instr);
       AssembleCallResults(masm(), instr);
       end_call(handler);
+      lazy_deopt_check();
       frame_access_state()->ClearSPDelta();
       break;
     }
@@ -1807,7 +1848,14 @@ void CodeGenerator::AssembleArchConditionalBranch(Instruction* instr,
 
 void CodeGenerator::AssembleArchDeoptBranch(Instruction* instr,
                                             BranchInfo* branch) {
-  UNREACHABLE();
+  DCHECK(branch->fallthru);
+  DeoptimizationExit* exit = deoptimization_exits_.back();
+  DCHECK_EQ(exit->label(), branch->true_label);
+  PushConditionValue(this, instr, branch->condition);
+  __ If();
+  AssembleDeoptimizationEntryCall(masm(), exit,
+                                  linkage()->GetIncomingDescriptor());
+  __ End();
 }
 
 void CodeGenerator::AssembleArchJumpRegardlessOfAssemblyOrder(
