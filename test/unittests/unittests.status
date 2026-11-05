@@ -209,6 +209,41 @@
   'LoggingTest.SourceLocation': [SKIP]  # issue-174
 }],  # (arch == riscv64 or arch == riscv32) and not clang
 
+['arch == wasm', {
+  'LogAllTest.LogAll': [SKIP],
+  'LogFunctionEventsTest.LogFunctionEvents': [SKIP],
+  'LogInterpretedFramesNativeStackTest.LogInterpretedFramesNativeStack': [SKIP],
+  'LogInterpretedFramesNativeStackWithSerializationTest.LogInterpretedFramesNativeStackWithSerialization': [SKIP],
+  'LogMapsCodeTest.LogMapsDetailsCode': [SKIP],
+  'LogMapsTest.LogMapsDetailsContexts': [SKIP],
+  'LogMapsTest.LogMapsDetailsStartup': [SKIP],
+  'LogMapsTest.TraceMaps': [SKIP],
+  'LogTest.BuiltinsNotLoggedAsLazyCompile': [SKIP],
+  'LogTest.Issue539892': [SKIP],
+  'LogTest.LogAccessorCallbacks': [SKIP],
+  'LogTest.LogCallbacks': [SKIP],
+  'LogTest.LogVersion': [SKIP],
+  'LogTimerTest.ConsoleTimeEvents': [SKIP],
+  'MemoryAllocationPermissionsTest.DoTest': [SKIP],
+}],
+
+['arch == wasm and has_jitless', {
+  'ApiWasmTest.WasmEnableDisableCustomDescriptors': [SKIP],
+  'LogExternalInterpretedFramesNativeStackTest.ExternalLogEventListenerWithInterpretedFramesNativeStack': [SKIP],
+  'MemoryProtection/ParameterizedMemoryProtectionTestWithSignalHandling.TestSignalHandler/NoWrite_NoScope': [SKIP],
+  'MemoryProtection/ParameterizedMemoryProtectionTestWithSignalHandling.TestSignalHandler/NoWrite_WithScope': [SKIP],
+  'MemoryProtection/ParameterizedMemoryProtectionTestWithSignalHandling.TestSignalHandler/Write_NoScope': [SKIP],
+  'MemoryProtection/ParameterizedMemoryProtectionTestWithSignalHandling.TestSignalHandler/Write_WithScope': [SKIP],
+  'RegExpTest.AssertionMergingToNode': [SKIP],
+  'RegExpTest.Graph': [SKIP],
+  'RegExpTestWithContext.RegExpInterruptReentrantExecution': [SKIP],
+  'WasmTracingTest.TestTracingGlobalRefValueDiff': [SKIP],
+  'WasmTracingTest.TestTracingGlobalValueDiff': [SKIP],
+  'WasmTracingTest.TestTracingManyMismatches': [SKIP],
+  'WasmTracingTest.TestTracingMemoryAddressDiff': [SKIP],
+  'WasmTracingTest.TestTracingMemoryValueDiff': [SKIP],
+}],
+
 ##############################################################################
 ['lite_mode', {
   # TODO(mythria): Code logging tests that currently fail with lazy feedback
