@@ -1843,6 +1843,10 @@ config("toolchain") {
   }
   if (v8_current_cpu == "wasm") {
     defines += [ "V8_TARGET_ARCH_WASM" ]
+    cflags += [
+      "-sSUPPORT_LONGJMP=wasm",
+      "-sWASM_LEGACY_EXCEPTIONS=0",
+    ]
     ldflags += [
       "-fwasm-exceptions",
       "-sDEFAULT_PTHREAD_STACK_SIZE=2MB",
