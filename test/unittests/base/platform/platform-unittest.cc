@@ -38,6 +38,8 @@ constexpr size_t kMaxPageSize = 4096;
 // Native PPC linux has large (64KB) physical pages.
 constexpr size_t kMaxPageSize = 65536;
 #endif
+#elif V8_HOST_ARCH_WASM
+constexpr size_t kMaxPageSize = 65536;
 #else
 constexpr size_t kMaxPageSize = 16384;
 #endif
