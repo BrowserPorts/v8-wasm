@@ -46,6 +46,10 @@ namespace internal {
 #elif V8_HOST_ARCH_LOONG64
 #define GET_STACK_POINTER_TO(sp_addr) \
   __asm__ __volatile__("st.d $sp, %0" : "=m"(sp_addr))
+#elif V8_HOST_ARCH_WASM
+#define GET_STACK_POINTER_TO(sp_addr)                               \
+  __asm__ __volatile__("global.get __stack_pointer\n\tlocal.set %0" \
+                       : "=r"(sp_addr))
 #else
 #error Host architecture was not detected as supported by v8
 #endif
