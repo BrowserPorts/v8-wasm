@@ -169,6 +169,7 @@ constexpr DoubleRegister kFPReturnRegister0 = d0;
 constexpr DoubleRegister kScratchDoubleReg = d15;
 
 constexpr Register kCArgRegs[] = {w0, w1, w2, w3, w4, w5, w6, w7, w8};
+constexpr int kRegisterPassedArguments = arraysize(kCArgRegs);
 
 }  // namespace internal
 }  // namespace v8

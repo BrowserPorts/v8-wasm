@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "src/base/logging.h"
 #include "src/codegen/register.h"
 #include "src/common/globals.h"
 
@@ -22,15 +23,40 @@ class WasmBuiltinDispatch : public AllStatic {
  public:
   template <typename Return, typename... Args>
   static Return Call(Isolate* isolate, Address entry, Args... args) {
-    static_assert(sizeof...(Args) <= kNumRegs);
-    std::array<intptr_t, sizeof...(Args)> argv{{ConvertArg(args)...}};
-    return ConvertReturn<Return>(
-        CallImpl(isolate, entry, argv.size(), argv.data()));
+    if constexpr (sizeof...(Args) > kRegisterPassedArguments ||
+                  !(IsGeneral<Args>() && ...) || !IsGeneral<Return>()) {
+      FATAL(
+          "C++ call into wasm-target code has more than %d arguments or a "
+          "floating-point or wider-than-pointer argument or result",
+          kRegisterPassedArguments);
+    } else {
+      std::array<intptr_t, sizeof...(Args)> argv{{ConvertArg(args)...}};
+      return ConvertReturn<Return>(
+          CallImpl(isolate, entry, argv.size(), argv.data()));
+    }
   }
 
  private:
+  static_assert(kRegisterPassedArguments <= kNumRegs);
+  static_assert([] {
+    for (int index = 0; index < kRegisterPassedArguments; ++index) {
+      if (kCArgRegs[index].code() != index) return false;
+    }
+    return true;
+  }());
+
   V8_EXPORT_PRIVATE static Address CallImpl(Isolate* isolate, Address entry,
                                             size_t argc, const intptr_t* argv);
+
+  template <typename T>
+  static constexpr bool IsGeneral() {
+    if constexpr (std::is_void_v<T> || std::is_pointer_v<T>) {
+      return true;
+    } else {
+      static_assert(std::is_arithmetic_v<T>);
+      return std::is_integral_v<T> && sizeof(T) <= sizeof(intptr_t);
+    }
+  }
 
   template <typename T>
   static intptr_t ConvertArg(T arg) {
