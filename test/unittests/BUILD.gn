@@ -44,6 +44,12 @@ config("gcc_warnings_not_errors") {
   }
 }
 
+config("wasm_initial_memory") {
+  if (is_wasm) {
+    ldflags = [ "-sINITIAL_MEMORY=40MB" ]
+  }
+}
+
 v8_executable("v8_heap_base_unittests") {
   testonly = true
 
@@ -263,6 +269,7 @@ v8_executable("v8_unittests") {
     "../..:external_config",
     "../..:internal_config_base",
     "../..:v8_tracing_config",
+    ":wasm_initial_memory",
   ]
 }
 
