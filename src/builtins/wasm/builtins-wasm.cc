@@ -2126,16 +2126,18 @@ void Builtins::Generate_RestartFrameTrampoline(MacroAssembler* masm) {
               StandardFrameConstants::kFunctionOffset);
   __ LoadWord(kJavaScriptCallArgCountRegister, kFramePointerRegister,
               StandardFrameConstants::kArgCOffset);
+  __ LoadWord(w1, kFramePointerRegister,
+              InterpreterFrameConstants::kBytecodeArrayFromFp);
+  __ Load(w1, w1, offsetof(BytecodeArray, parameter_size_) - kHeapObjectTag,
+          WasmByte::kI32Load16U, 1);
+  TestCondition(masm, kJavaScriptCallArgCountRegister, WasmByte::kI32LtS, w1);
+  __ If(WasmValType::kVoid);
+  __ Move(kJavaScriptCallArgCountRegister, w1);
+  __ End();
   __ LeaveFrame(StackFrame::INTERPRETED);
   __ LoadTaggedField(kContextRegister, kJSFunctionRegister,
                      offsetof(JSFunction, context_));
-  __ LoadRoot(kJavaScriptCallNewTargetRegister, RootIndex::kUndefinedValue);
-  __ LoadWord(w5, kJSFunctionRegister,
-              offsetof(JSFunction, dispatch_handle_) - kHeapObjectTag);
-  LoadEntrypointAndParameterCountFromJSDispatchTable(
-      masm, kJavaScriptCallCodeStartRegister, w6, w5);
-  __ PushUniformBuiltinArgs();
-  __ TailCall(kJavaScriptCallCodeStartRegister);
+  InvokeFunctionCode(masm, no_reg, InvokeType::kJump);
 }
 
 #undef __
