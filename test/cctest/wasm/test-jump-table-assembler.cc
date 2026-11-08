@@ -155,6 +155,17 @@ void CompileJumpTableThunk(Address thunk, Address jump_target) {
   __ Lw(scratch, MemOperand(scratch, 0));
   __ Branch(&exit, ne, scratch, Operand(zero_reg));
   __ Jump(jump_target, RelocInfo::NO_INFO);
+#elif V8_TARGET_ARCH_WASM
+  __ CodeEntry();
+  __ Move(scratch, stop_bit_address, RelocInfo::NO_INFO);
+  __ LoadWord(scratch, scratch, 0);
+  __ PushRegisterLocal(scratch);
+  __ I32Const(1);
+  __ emit_op(WasmByte::kI32And);
+  __ emit_op(WasmByte::kI32Eqz);
+  __ If();
+  __ Jump(jump_target, RelocInfo::NO_INFO);
+  __ End();
 #else
 #error Unsupported architecture
 #endif
@@ -166,6 +177,11 @@ void CompileJumpTableThunk(Address thunk, Address jump_target) {
   // in the constant pool of the assembler. Make sure to give the assembler
   // a chance to emit them.
   masm.FinishCode();
+#endif
+
+#if V8_TARGET_ARCH_WASM
+  CodeDesc desc;
+  masm.GetCode(CcTest::i_isolate(), &desc);
 #endif
 
   FlushInstructionCache(thunk, kThunkBufferSize);

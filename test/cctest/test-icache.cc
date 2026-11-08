@@ -71,6 +71,11 @@ static void FloodWithInc(Isolate* isolate, TestingAssemblerBuffer* buffer) {
   for (int i = 0; i < kNumInstr; ++i) {
     __ Add32(a0, a0, Operand(1));
   }
+#elif V8_TARGET_ARCH_WASM
+  __ CodeEntry();
+  for (int i = 0; i < kNumInstr; ++i) {
+    __ AddImm(w0, w0, 1);
+  }
 #else
 #error Unsupported architecture
 #endif
@@ -89,6 +94,8 @@ static void FloodWithNop(Isolate* isolate, TestingAssemblerBuffer* buffer) {
   __ CodeEntry();
 #elif V8_TARGET_ARCH_MIPS64
   __ mov(v0, a0);
+#elif V8_TARGET_ARCH_WASM
+  __ CodeEntry();
 #endif
   for (int i = 0; i < kNumInstr; ++i) {
     __ nop();
