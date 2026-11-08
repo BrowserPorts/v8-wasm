@@ -9,6 +9,7 @@
 #include <iterator>
 
 #include "src/base/bits.h"
+#include "src/codegen/macro-assembler.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
 #include "src/snapshot/embedded/embedded-data-inl.h"
 #include "src/wasm/leb-helper.h"
@@ -223,7 +224,21 @@ void PlatformEmbeddedFileWriterWasm::Write(FILE* fp) {
   EmitLinkingSection();
   EmitRelocationSection("reloc.CODE", code_section_index, code_relocations_);
   EmitRelocationSection("reloc.DATA", data_section_index, data_relocations_);
+  EmitHostFrameBoundSection();
   CHECK_EQ(module_.size(), fwrite(module_.data(), 1, module_.size(), fp));
+}
+
+void PlatformEmbeddedFileWriterWasm::EmitHostFrameBoundSection() {
+  Builtin builtin = Builtin::kNoBuiltinId;
+  const uint32_t cost = MacroAssembler::LargestBuiltinHostFrameCost(&builtin);
+  if (!Builtins::IsBuiltinId(builtin)) return;
+  const std::string record =
+      BuiltinSymbolName(builtin) + " " + std::to_string(cost) + " " +
+      std::to_string(wasm_builtin_abi::kHostBuiltinFrameSize);
+  std::vector<uint8_t> payload;
+  EmitName(&payload, "v8.host_frame_bound");
+  payload.insert(payload.end(), record.begin(), record.end());
+  EmitSection(kCustomSectionId, payload);
 }
 
 void PlatformEmbeddedFileWriterWasm::EmitSection(

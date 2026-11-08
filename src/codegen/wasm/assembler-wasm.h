@@ -454,6 +454,12 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
 
  protected:
   void BeginFunctionBody();
+  void RecordHostFrameCharge(int position) {
+    host_frame_charge_positions_.push_back(position);
+  }
+  virtual uint32_t BuiltinHostFrameCharge(uint32_t cost);
+  void PushOperands(uint32_t count);
+  void PopOperands(uint32_t count);
   void emit(WasmByte opcode) { emit_u8(static_cast<uint8_t>(opcode)); }
   void emit_u8(uint8_t value) { *pc_++ = value; }
   void emit_u32v(uint32_t value);
@@ -473,6 +479,14 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void EmitCodeHeader();
   void PatchCodeBodySize();
   int PushEntryRelativeCodeAddress(int target_offset);
+  void PatchHostFrameCharges();
+  void ApplyOperandEffect(uint32_t pops, uint32_t pushes);
+  void TrackOperandEffect(WasmByte opcode);
+  void BeginOperandFrame(WasmValType type);
+  void ElseOperandFrame();
+  void EndOperandFrame();
+  void MarkOperandsUnreachable();
+  void EmitSimdOpcode(uint32_t opcode);
   void PushConstantPoolSlot(uint32_t slot);
   void EmitConstantPool();
   void emit_memarg_offset_padded(uint64_t value);
@@ -485,6 +499,11 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   struct ConstantPoolUse {
     int position;
     uint32_t slot;
+  };
+  struct OperandFrame {
+    uint32_t entry_depth;
+    uint32_t results;
+    bool unreachable;
   };
 
   void PatchInHeapNumberRequest(Address pc,
@@ -510,6 +529,11 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
 
   uint32_t control_depth_ = 0;
   bool has_code_header_ = false;
+  std::vector<int> host_frame_charge_positions_;
+  std::vector<OperandFrame> operand_frames_;
+  uint32_t operand_depth_ = 0;
+  uint32_t max_operand_depth_ = 0;
+  bool uses_simd128_ = false;
   std::vector<ConstantPoolSlot> constant_pool_slots_;
   std::vector<ConstantPoolUse> constant_pool_uses_;
   std::map<EmbeddedObjectIndex, uint32_t> constant_pool_object_slots_;

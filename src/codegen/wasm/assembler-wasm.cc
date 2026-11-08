@@ -10,6 +10,7 @@
 #include <limits>
 
 #include "src/base/bits.h"
+#include "src/base/lazy-instance.h"
 #include "src/base/memory.h"
 #include "src/codegen/assembler-inl.h"
 #include "src/codegen/code-desc.h"
@@ -22,6 +23,7 @@
 
 #if V8_ENABLE_WEBASSEMBLY
 #include "src/wasm/wasm-limits.h"
+#include "src/wasm/wasm-opcodes-inl.h"
 #endif
 
 namespace v8 {
@@ -44,6 +46,111 @@ bool IsRewrittenAtInstall(WasmRelocation::Kind kind) {
       return false;
   }
   UNREACHABLE();
+}
+
+struct TypeArity {
+  uint32_t parameters;
+  uint32_t results;
+};
+
+const std::vector<TypeArity>& AbiTypeArities() {
+  static base::LeakyObject<std::vector<TypeArity>> arities([] {
+    std::vector<TypeArity> result;
+    wasm_builtin_abi::ForEachType([&](base::Vector<const uint8_t> parameters,
+                                      base::Vector<const uint8_t> results) {
+      result.push_back({static_cast<uint32_t>(parameters.size()),
+                        static_cast<uint32_t>(results.size())});
+    });
+    return result;
+  }());
+  return *arities.get();
+}
+
+const TypeArity& AbiTypeArity(uint32_t type_index) {
+  const std::vector<TypeArity>& arities = AbiTypeArities();
+  CHECK_LT(type_index, arities.size());
+  return arities[type_index];
+}
+
+struct OperandEffect {
+  uint32_t pops;
+  uint32_t pushes;
+};
+
+OperandEffect OperandEffectOf(const wasm::FunctionSig* signature) {
+  CHECK_NOT_NULL(signature);
+  return {static_cast<uint32_t>(signature->parameter_count()),
+          static_cast<uint32_t>(signature->return_count())};
+}
+
+wasm::WasmOpcode FullSimdOpcode(uint32_t index) {
+  CHECK_LE(index, 0x1ff);
+  return static_cast<wasm::WasmOpcode>(index > 0xff
+                                           ? (wasm::kSimdPrefix << 12) | index
+                                           : (wasm::kSimdPrefix << 8) | index);
+}
+
+bool IsSimdReplaceLane(uint32_t index) {
+  switch (FullSimdOpcode(index)) {
+    case wasm::kExprI8x16ReplaceLane:
+    case wasm::kExprI16x8ReplaceLane:
+    case wasm::kExprI32x4ReplaceLane:
+    case wasm::kExprI64x2ReplaceLane:
+    case wasm::kExprF32x4ReplaceLane:
+    case wasm::kExprF64x2ReplaceLane:
+    case wasm::kExprF16x8ReplaceLane:
+      return true;
+    default:
+      return false;
+  }
+}
+
+struct HostFrameShape {
+  uint32_t scalar_locals = 0;
+  uint32_t simd128_locals = 0;
+  uint32_t max_operand_depth = 0;
+  bool uses_simd128 = false;
+};
+
+uint32_t ReadU32V(const uint8_t** pc, const uint8_t* end) {
+  uint32_t result = 0;
+  int shift = 0;
+  uint8_t byte;
+  do {
+    CHECK_LT(*pc, end);
+    byte = *(*pc)++;
+    if (shift < 32) result |= static_cast<uint32_t>(byte & 0x7f) << shift;
+    shift += 7;
+  } while ((byte & 0x80) != 0);
+  return result;
+}
+
+HostFrameShape LocalsOf(base::Vector<const uint8_t> body) {
+  HostFrameShape shape;
+  const uint8_t* pc = body.begin();
+  const uint8_t* const end = body.end();
+  for (uint32_t groups = ReadU32V(&pc, end); groups > 0; --groups) {
+    const uint32_t count = ReadU32V(&pc, end);
+    CHECK_LT(pc, end);
+    if (*pc++ == static_cast<uint8_t>(WasmValType::kV128)) {
+      shape.simd128_locals += count;
+    } else {
+      shape.scalar_locals += count;
+    }
+  }
+  return shape;
+}
+
+uint32_t HostFrameCharge(const HostFrameShape& shape) {
+  const uint32_t operand_slot_size =
+      shape.uses_simd128 || shape.simd128_locals > 0
+          ? wasm_builtin_abi::kHostSimd128OperandSlotSize
+          : wasm_builtin_abi::kHostOperandSlotSize;
+  return wasm_builtin_abi::kHostLocalSlotSize *
+             (V8_WASM_UNIFORM_PARAMETER_COUNT + shape.scalar_locals) +
+         wasm_builtin_abi::kHostSimd128LocalSlotSize * shape.simd128_locals +
+         operand_slot_size * shape.max_operand_depth +
+         wasm_builtin_abi::kHostFrameFixedSize;
 }
 
 }  // namespace
@@ -260,6 +367,116 @@ void Assembler::BeginFunctionBody() {
   DCHECK_EQ(0, control_depth_);
   if (!options().generating_embedded_builtin) EmitCodeHeader();
   control_depth_ = 1;
+  operand_frames_.assign(
+      1, {0, AbiTypeArity(wasm_builtin_abi::kBuiltinTypeIndex).results, false});
+  operand_depth_ = 0;
+  max_operand_depth_ = 0;
+  uses_simd128_ = false;
+}
+
+void Assembler::PushOperands(uint32_t count) {
+  if (operand_frames_.empty()) return;
+  operand_depth_ += count;
+  max_operand_depth_ = std::max(max_operand_depth_, operand_depth_);
+}
+
+void Assembler::PopOperands(uint32_t count) {
+  if (operand_frames_.empty()) return;
+  const OperandFrame& frame = operand_frames_.back();
+  DCHECK(frame.unreachable || operand_depth_ - frame.entry_depth >= count);
+  operand_depth_ = operand_depth_ - frame.entry_depth >= count
+                       ? operand_depth_ - count
+                       : frame.entry_depth;
+}
+
+void Assembler::ApplyOperandEffect(uint32_t pops, uint32_t pushes) {
+  PopOperands(pops);
+  PushOperands(pushes);
+}
+
+void Assembler::TrackOperandEffect(WasmByte opcode) {
+  switch (opcode) {
+    case WasmByte::kUnreachable:
+    case WasmByte::kReturn:
+      MarkOperandsUnreachable();
+      return;
+    case WasmByte::kNop:
+      return;
+    case WasmByte::kDrop:
+      PopOperands(1);
+      return;
+    case WasmByte::kSelect:
+      ApplyOperandEffect(3, 1);
+      return;
+    case WasmByte::kI32Extend8S:
+    case WasmByte::kI32Extend16S:
+    case WasmByte::kI64Extend8S:
+    case WasmByte::kI64Extend16S:
+    case WasmByte::kI64Extend32S:
+      ApplyOperandEffect(1, 1);
+      return;
+    default: {
+      const OperandEffect effect = OperandEffectOf(
+          wasm::WasmOpcodes::Signature(static_cast<wasm::WasmOpcode>(opcode)));
+      ApplyOperandEffect(effect.pops, effect.pushes);
+      return;
+    }
+  }
+}
+
+void Assembler::BeginOperandFrame(WasmValType type) {
+  if (operand_frames_.empty()) return;
+  operand_frames_.push_back(
+      {operand_depth_, type == WasmValType::kVoid ? 0u : 1u, false});
+}
+
+void Assembler::ElseOperandFrame() {
+  if (operand_frames_.empty()) return;
+  OperandFrame& frame = operand_frames_.back();
+  DCHECK(frame.unreachable ||
+         operand_depth_ == frame.entry_depth + frame.results);
+  operand_depth_ = frame.entry_depth;
+  frame.unreachable = false;
+}
+
+void Assembler::EndOperandFrame() {
+  if (operand_frames_.empty()) return;
+  const OperandFrame frame = operand_frames_.back();
+  DCHECK(frame.unreachable ||
+         operand_depth_ == frame.entry_depth + frame.results);
+  operand_frames_.pop_back();
+  operand_depth_ = frame.entry_depth;
+  PushOperands(frame.results);
+}
+
+void Assembler::MarkOperandsUnreachable() {
+  if (operand_frames_.empty()) return;
+  operand_depth_ = operand_frames_.back().entry_depth;
+  operand_frames_.back().unreachable = true;
+}
+
+void Assembler::PatchHostFrameCharges() {
+  if (host_frame_charge_positions_.empty()) return;
+  const int body_start =
+      has_code_header_ ? wasm_builtin_abi::kCodeHeaderSize : 0;
+  HostFrameShape shape =
+      LocalsOf({buffer_start_ + body_start,
+                static_cast<size_t>(pc_offset() - body_start)});
+  shape.max_operand_depth = max_operand_depth_;
+  shape.uses_simd128 = uses_simd128_;
+  uint32_t charge = HostFrameCharge(shape);
+  if (options().generating_embedded_builtin) {
+    charge = BuiltinHostFrameCharge(charge);
+  }
+  CHECK_LE(charge, static_cast<uint32_t>(kMaxInt));
+  for (int position : host_frame_charge_positions_) {
+    PatchI32ConstPadded(position, static_cast<int32_t>(charge));
+  }
+}
+
+uint32_t Assembler::BuiltinHostFrameCharge(uint32_t cost) {
+  CHECK_LE(cost, wasm_builtin_abi::kHostBuiltinFrameSize);
+  return wasm_builtin_abi::kHostBuiltinFrameSize;
 }
 
 void Assembler::EmitCodeHeader() {
@@ -444,12 +661,22 @@ void Assembler::RecordRelocInfo(RelocInfo::Mode rmode, intptr_t data) {
 void Assembler::emit_op(WasmByte opcode) {
   EnsureSpace ensure_space(this);
   emit(opcode);
+  TrackOperandEffect(opcode);
 }
 
 void Assembler::emit_op(WasmNumericOpcode opcode) {
   EnsureSpace ensure_space(this);
   emit_u8(0xfc);
   emit_u32v(static_cast<uint8_t>(opcode));
+  if (opcode == WasmNumericOpcode::kMemoryCopy ||
+      opcode == WasmNumericOpcode::kMemoryFill) {
+    PopOperands(3);
+    return;
+  }
+  const OperandEffect effect = OperandEffectOf(
+      wasm::WasmOpcodes::Signature(static_cast<wasm::WasmOpcode>(
+          (wasm::kNumericPrefix << 8) | static_cast<uint8_t>(opcode))));
+  ApplyOperandEffect(effect.pops, effect.pushes);
 }
 
 void Assembler::MemoryCopy() {
@@ -472,24 +699,36 @@ void Assembler::AtomicFence() {
   emit_u8(0);
 }
 
-void Assembler::SimdOp(uint32_t opcode) {
+void Assembler::EmitSimdOpcode(uint32_t opcode) {
   EnsureSpace ensure_space(this);
   emit_u8(0xfd);
   emit_u32v(opcode);
+  uses_simd128_ = true;
+}
+
+void Assembler::SimdOp(uint32_t opcode) {
+  EmitSimdOpcode(opcode);
+  const OperandEffect effect =
+      OperandEffectOf(wasm::WasmOpcodes::Signature(FullSimdOpcode(opcode)));
+  ApplyOperandEffect(effect.pops, effect.pushes);
 }
 
 void Assembler::SimdLaneOp(uint32_t opcode, uint8_t lane) {
-  SimdOp(opcode);
+  EmitSimdOpcode(opcode);
   EnsureSpace ensure_space(this);
   emit_u8(lane);
+  ApplyOperandEffect(IsSimdReplaceLane(opcode) ? 2 : 1, 1);
 }
 
 void Assembler::SimdMemOp(uint32_t opcode, uint32_t align_log2,
                           uint32_t offset) {
-  SimdOp(opcode);
+  EmitSimdOpcode(opcode);
   EnsureSpace ensure_space(this);
   emit_u32v(align_log2);
   emit_u32v(offset);
+  const OperandEffect effect =
+      OperandEffectOf(wasm::WasmOpcodes::Signature(FullSimdOpcode(opcode)));
+  ApplyOperandEffect(effect.pops, effect.pushes);
 }
 
 void Assembler::SimdMemLaneOp(uint32_t opcode, uint32_t align_log2,
@@ -500,15 +739,17 @@ void Assembler::SimdMemLaneOp(uint32_t opcode, uint32_t align_log2,
 }
 
 void Assembler::SimdShuffle(const uint8_t lanes[kSimd128Size]) {
-  SimdOp(0x0d);
+  EmitSimdOpcode(0x0d);
   EnsureSpace ensure_space(this);
   for (int i = 0; i < kSimd128Size; ++i) emit_u8(lanes[i]);
+  ApplyOperandEffect(2, 1);
 }
 
 void Assembler::V128Const(const uint8_t bytes[kSimd128Size]) {
-  SimdOp(0x0c);
+  EmitSimdOpcode(0x0c);
   EnsureSpace ensure_space(this);
   for (int i = 0; i < kSimd128Size; ++i) emit_u8(bytes[i]);
+  PushOperands(1);
 }
 
 void Assembler::emit_u32v(uint32_t value) {
@@ -540,36 +781,42 @@ void Assembler::LocalGet(uint32_t index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kLocalGet);
   emit_u32v(index);
+  PushOperands(1);
 }
 
 void Assembler::LocalSet(uint32_t index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kLocalSet);
   emit_u32v(index);
+  PopOperands(1);
 }
 
 void Assembler::GlobalGet(uint32_t index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kGlobalGet);
   emit_relocatable_u32v(WasmRelocation::Kind::kGlobalIndex, index);
+  PushOperands(1);
 }
 
 void Assembler::GlobalSet(uint32_t index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kGlobalSet);
   emit_relocatable_u32v(WasmRelocation::Kind::kGlobalIndex, index);
+  PopOperands(1);
 }
 
 void Assembler::I32Const(int32_t value) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kI32Const);
   wasm::LEBHelper::write_i32v(&pc_, value);
+  PushOperands(1);
 }
 
 void Assembler::I64Const(int64_t value) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kI64Const);
   wasm::LEBHelper::write_i64v(&pc_, value);
+  PushOperands(1);
 }
 
 void Assembler::F32Const(float value) {
@@ -577,6 +824,7 @@ void Assembler::F32Const(float value) {
   emit(WasmByte::kF32Const);
   base::WriteLittleEndianValue(reinterpret_cast<Address>(pc_), value);
   pc_ += sizeof(value);
+  PushOperands(1);
 }
 
 void Assembler::F64Const(double value) {
@@ -584,6 +832,7 @@ void Assembler::F64Const(double value) {
   emit(WasmByte::kF64Const);
   base::WriteLittleEndianValue(reinterpret_cast<Address>(pc_), value);
   pc_ += sizeof(value);
+  PushOperands(1);
 }
 
 int Assembler::PushCodeAddress(int target_offset) {
@@ -595,6 +844,7 @@ int Assembler::PushCodeAddress(int target_offset) {
   const int position = pc_offset();
   emit_relocatable_u32v(WasmRelocation::Kind::kCodeAddress,
                         static_cast<uint32_t>(target_offset));
+  PushOperands(1);
   return position;
 }
 
@@ -608,6 +858,7 @@ int Assembler::PushEntryRelativeCodeAddress(int target_offset) {
                   static_cast<intptr_t>(WasmRelocation::Kind::kCodeOffset));
   WritePaddedPointer(pc_, static_cast<Address>(target_offset));
   pc_ += kWasmPointerOps.padded_constant_size;
+  PushOperands(1);
   emit_op(kWasmPointerOps.add);
   return position;
 }
@@ -618,6 +869,7 @@ int Assembler::I32ConstPadded(int32_t value) {
   const int position = pc_offset();
   WritePaddedI32(pc_, value);
   pc_ += wasm::kPaddedVarInt32Size;
+  PushOperands(1);
   return position;
 }
 
@@ -649,6 +901,7 @@ int Assembler::PointerConstPadded(Address value) {
   const int position = pc_offset();
   WritePaddedPointer(pc_, value);
   pc_ += kWasmPointerOps.padded_constant_size;
+  PushOperands(1);
   return position;
 }
 
@@ -665,6 +918,7 @@ void Assembler::PointerConstRelocated(Address value, RelocInfo::Mode rmode) {
   RecordRelocInfo(rmode);
   WritePaddedPointer(pc_, value);
   pc_ += kWasmPointerOps.padded_constant_size;
+  PushOperands(1);
 }
 
 void Assembler::PointerLoad(uint32_t offset) {
@@ -772,6 +1026,14 @@ void Assembler::MemOp(WasmByte opcode, uint32_t align_log2, uint32_t offset) {
   emit(opcode);
   emit_u32v(align_log2);
   emit_u32v(offset);
+  const uint8_t code = static_cast<uint8_t>(opcode);
+  CHECK_GE(code, static_cast<uint8_t>(WasmByte::kI32Load));
+  CHECK_LE(code, static_cast<uint8_t>(WasmByte::kI64Store32));
+  if (code >= static_cast<uint8_t>(WasmByte::kI32Store)) {
+    PopOperands(2);
+  } else {
+    ApplyOperandEffect(1, 1);
+  }
 }
 
 void Assembler::AtomicMemOp(WasmAtomicOpcode opcode, uint32_t align_log2,
@@ -781,6 +1043,12 @@ void Assembler::AtomicMemOp(WasmAtomicOpcode opcode, uint32_t align_log2,
   emit_u32v(static_cast<uint8_t>(opcode));
   emit_u32v(align_log2);
   emit_u32v(offset);
+  const OperandEffect effect =
+      OperandEffectOf(wasm::WasmOpcodes::SignatureForAtomicOp(
+          static_cast<wasm::WasmOpcode>((wasm::kAtomicPrefix << 8) |
+                                        static_cast<uint8_t>(opcode)),
+          kSystemPointerSize == kInt64Size));
+  ApplyOperandEffect(effect.pops, effect.pushes);
 }
 
 void Assembler::Block(WasmValType type) {
@@ -788,6 +1056,7 @@ void Assembler::Block(WasmValType type) {
   emit(WasmByte::kBlock);
   emit_valtype(type);
   ++control_depth_;
+  BeginOperandFrame(type);
 }
 
 void Assembler::Loop(WasmValType type) {
@@ -795,6 +1064,7 @@ void Assembler::Loop(WasmValType type) {
   emit(WasmByte::kLoop);
   emit_valtype(type);
   ++control_depth_;
+  BeginOperandFrame(type);
 }
 
 void Assembler::If(WasmValType type) {
@@ -802,11 +1072,14 @@ void Assembler::If(WasmValType type) {
   emit(WasmByte::kIf);
   emit_valtype(type);
   ++control_depth_;
+  PopOperands(1);
+  BeginOperandFrame(type);
 }
 
 void Assembler::Else() {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kElse);
+  ElseOperandFrame();
 }
 
 void Assembler::End() {
@@ -820,7 +1093,10 @@ void Assembler::End() {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kEnd);
   --control_depth_;
-  if (control_depth_ == 0 && has_code_header_) {
+  EndOperandFrame();
+  if (control_depth_ != 0) return;
+  PatchHostFrameCharges();
+  if (has_code_header_) {
     PatchCodeBodySize();
     EmitConstantPool();
   }
@@ -838,29 +1114,35 @@ void Assembler::TryTable(WasmValType type, CatchKind kind, uint32_t tag,
   }
   emit_u32v(depth);
   ++control_depth_;
+  BeginOperandFrame(type);
 }
 
 void Assembler::Throw(uint32_t tag) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kThrow);
   emit_relocatable_u32v(WasmRelocation::Kind::kTagIndex, tag);
+  MarkOperandsUnreachable();
 }
 
 void Assembler::ThrowRef() {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kThrowRef);
+  PopOperands(1);
+  MarkOperandsUnreachable();
 }
 
 void Assembler::Br(uint32_t depth) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kBr);
   emit_u32v(depth);
+  MarkOperandsUnreachable();
 }
 
 void Assembler::BrIf(uint32_t depth) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kBrIf);
   emit_u32v(depth);
+  PopOperands(1);
 }
 
 void Assembler::BrTable(base::Vector<const uint32_t> depths,
@@ -876,17 +1158,22 @@ void Assembler::BrTable(base::Vector<const uint32_t> depths,
   }
   EnsureSpace ensure_space(this);
   emit_u32v(default_depth);
+  PopOperands(1);
+  MarkOperandsUnreachable();
 }
 
 void Assembler::Return() {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kReturn);
+  MarkOperandsUnreachable();
 }
 
 void Assembler::Call(uint32_t function_index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kCall);
   emit_relocatable_u32v(WasmRelocation::Kind::kFunctionIndex, function_index);
+  const TypeArity& arity = AbiTypeArity(wasm_builtin_abi::kBuiltinTypeIndex);
+  ApplyOperandEffect(arity.parameters, arity.results);
 }
 
 void Assembler::CallIndirect(uint32_t type_index, uint32_t table_index) {
@@ -894,12 +1181,16 @@ void Assembler::CallIndirect(uint32_t type_index, uint32_t table_index) {
   emit(WasmByte::kCallIndirect);
   emit_relocatable_u32v(WasmRelocation::Kind::kTypeIndex, type_index);
   emit_relocatable_u32v(WasmRelocation::Kind::kTableNumber, table_index);
+  const TypeArity& arity = AbiTypeArity(type_index);
+  ApplyOperandEffect(1 + arity.parameters, arity.results);
 }
 
 void Assembler::ReturnCall(uint32_t function_index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kReturnCall);
   emit_relocatable_u32v(WasmRelocation::Kind::kFunctionIndex, function_index);
+  PopOperands(AbiTypeArity(wasm_builtin_abi::kBuiltinTypeIndex).parameters);
+  MarkOperandsUnreachable();
 }
 
 void Assembler::ReturnCallIndirect(uint32_t type_index, uint32_t table_index) {
@@ -907,18 +1198,24 @@ void Assembler::ReturnCallIndirect(uint32_t type_index, uint32_t table_index) {
   emit(WasmByte::kReturnCallIndirect);
   emit_relocatable_u32v(WasmRelocation::Kind::kTypeIndex, type_index);
   emit_relocatable_u32v(WasmRelocation::Kind::kTableNumber, table_index);
+  PopOperands(1 + AbiTypeArity(type_index).parameters);
+  MarkOperandsUnreachable();
 }
 
 void Assembler::CallCallEntry() {
   if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
   emit(WasmByte::kCall);
   emit_relocatable_u32v(WasmRelocation::Kind::kCallEntryFunctionIndex, 0);
+  const TypeArity& arity = AbiTypeArity(wasm_builtin_abi::kCallEntryTypeIndex);
+  ApplyOperandEffect(arity.parameters, arity.results);
 }
 
 void Assembler::ReturnCallCallEntry() {
   if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
   emit(WasmByte::kReturnCall);
   emit_relocatable_u32v(WasmRelocation::Kind::kCallEntryFunctionIndex, 0);
+  PopOperands(AbiTypeArity(wasm_builtin_abi::kCallEntryTypeIndex).parameters);
+  MarkOperandsUnreachable();
 }
 
 void Assembler::GrowBuffer() {

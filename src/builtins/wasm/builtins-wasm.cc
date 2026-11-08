@@ -794,6 +794,7 @@ void Generate_JSEntryVariant(MacroAssembler* masm, StackFrame::Type type,
   __ RestoreHostStackUsed();
   __ LoadRoot(kReturnRegister0, RootIndex::kException);
   __ End();
+  __ AssertHostStackUsedRestored();
 
   __ PopWord(w10);
   StoreIsolateField(masm, IsolateFieldId::kHandler, w10);

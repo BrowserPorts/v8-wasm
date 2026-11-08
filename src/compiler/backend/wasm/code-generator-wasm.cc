@@ -726,8 +726,7 @@ void CodeGenerator::AssembleDeconstructFrame() {
 
 void CodeGenerator::AssemblePrepareTailCall() {
   if (frame_access_state()->has_frame()) {
-    __ AdjustHostStackUsed(
-        -static_cast<int32_t>(wasm_builtin_abi::kHostFrameSize));
+    __ ReleaseHostFrame();
     __ PublishCallerPCFromFrame();
     __ LoadWord(kFramePointerRegister, kFramePointerRegister,
                 StandardFrameConstants::kCallerFPOffset);

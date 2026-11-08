@@ -43,8 +43,12 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PublishCallerPCFromFrame();
 
   void AdjustHostStackUsed(int32_t delta);
+  void ChargeHostFrame();
+  void ReleaseHostFrame();
   void SaveHostStackUsed();
   void RestoreHostStackUsed();
+  void AssertHostStackUsedRestored();
+  static uint32_t LargestBuiltinHostFrameCost(Builtin* builtin);
   void PushHostStackAvailable();
 
   void MaybeEmitOutOfLineConstantPool() {}
@@ -213,6 +217,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   }
 
   void PatchInHeapNumberRequest(Address pc, Handle<HeapNumber> object) final;
+  uint32_t BuiltinHostFrameCharge(uint32_t cost) final;
 
   void EmitRegisterLocalDeclarations(uint32_t group_count);
   void CopyUniformParametersToRegisters();

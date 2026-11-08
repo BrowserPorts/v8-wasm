@@ -696,7 +696,7 @@ void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
 
 void LiftoffAssembler::PrepareTailCall(int num_callee_stack_params,
                                        int stack_param_delta) {
-  AdjustHostStackUsed(-static_cast<int32_t>(wasm_builtin_abi::kHostFrameSize));
+  ReleaseHostFrame();
   PublishCallerPCFromFrame();
   LoadFullPointer(liftoff::kScratchGp, kFramePointerRegister,
                   CommonFrameConstants::kCallerFPOffset);

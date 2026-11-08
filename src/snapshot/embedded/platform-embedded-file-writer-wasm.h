@@ -58,6 +58,7 @@ class PlatformEmbeddedFileWriterWasm {
   void EmitLinkingSection();
   void EmitRelocationSection(const char* name, uint32_t section_index,
                              const std::vector<Relocation>& relocations);
+  void EmitHostFrameBoundSection();
 
   const char* const embedded_variant_;
   const EmbeddedData* const blob_;

@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "src/base/bits.h"
+#include "src/base/lazy-instance.h"
+#include "src/base/platform/mutex.h"
 #include "src/builtins/builtins.h"
 #include "src/builtins/constants-table-builder.h"
 #include "src/codegen/interface-descriptors-inl.h"
@@ -26,6 +28,18 @@
 
 namespace v8 {
 namespace internal {
+
+namespace {
+
+struct BuiltinHostFrameCosts {
+  base::Mutex mutex;
+  uint32_t largest_cost = 0;
+  Builtin largest = Builtin::kNoBuiltinId;
+};
+
+DEFINE_LAZY_LEAKY_OBJECT_GETTER(BuiltinHostFrameCosts, GetBuiltinHostFrameCosts)
+
+}  // namespace
 
 void MacroAssembler::CodeEntry() {
   if (Builtins::IsBuiltinId(builtin())) {
@@ -97,7 +111,7 @@ void MacroAssembler::PushCommonFrame() {
   MemOp(WasmByte::kI32Store, 2, 0);
   PushWord(kFramePointerRegister);
   Move(kFramePointerRegister, kStackPointerRegister);
-  AdjustHostStackUsed(wasm_builtin_abi::kHostFrameSize);
+  ChargeHostFrame();
 }
 
 void MacroAssembler::Prologue() {
@@ -118,7 +132,7 @@ void MacroAssembler::EnterFrame(StackFrame::Type type) {
 }
 
 void MacroAssembler::LeaveFrame(StackFrame::Type type) {
-  AdjustHostStackUsed(-static_cast<int32_t>(wasm_builtin_abi::kHostFrameSize));
+  ReleaseHostFrame();
   PublishCallerPCFromFrame();
   Move(kStackPointerRegister, kFramePointerRegister);
   PopWord(kFramePointerRegister);
@@ -132,6 +146,20 @@ void MacroAssembler::AdjustHostStackUsed(int32_t delta) {
   GlobalSet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
 }
 
+void MacroAssembler::ChargeHostFrame() {
+  GlobalGet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+  RecordHostFrameCharge(I32ConstPadded(0));
+  emit_op(WasmByte::kI32Add);
+  GlobalSet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+}
+
+void MacroAssembler::ReleaseHostFrame() {
+  GlobalGet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+  RecordHostFrameCharge(I32ConstPadded(0));
+  emit_op(WasmByte::kI32Sub);
+  GlobalSet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+}
+
 void MacroAssembler::SaveHostStackUsed() {
   GlobalGet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
   LocalSet(kHostStackLocal);
@@ -140,6 +168,38 @@ void MacroAssembler::SaveHostStackUsed() {
 void MacroAssembler::RestoreHostStackUsed() {
   LocalGet(kHostStackLocal);
   GlobalSet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+}
+
+void MacroAssembler::AssertHostStackUsedRestored() {
+  if (!v8_flags.debug_code) return;
+  GlobalGet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+  LocalGet(kHostStackLocal);
+  emit_op(WasmByte::kI32Ne);
+  If();
+  Abort(AbortReason::kUnbalancedHostStackCharge);
+  End();
+}
+
+uint32_t MacroAssembler::BuiltinHostFrameCharge(uint32_t cost) {
+  CHECK(Builtins::IsBuiltinId(builtin()));
+  if (cost > wasm_builtin_abi::kHostBuiltinFrameSize) {
+    FATAL("Host frame cost %u of builtin %s exceeds the builtin bound %u", cost,
+          Builtins::name(builtin()), wasm_builtin_abi::kHostBuiltinFrameSize);
+  }
+  BuiltinHostFrameCosts* costs = GetBuiltinHostFrameCosts();
+  base::MutexGuard guard(&costs->mutex);
+  if (cost > costs->largest_cost) {
+    costs->largest_cost = cost;
+    costs->largest = builtin();
+  }
+  return wasm_builtin_abi::kHostBuiltinFrameSize;
+}
+
+uint32_t MacroAssembler::LargestBuiltinHostFrameCost(Builtin* builtin) {
+  BuiltinHostFrameCosts* costs = GetBuiltinHostFrameCosts();
+  base::MutexGuard guard(&costs->mutex);
+  *builtin = costs->largest;
+  return costs->largest_cost;
 }
 
 void MacroAssembler::PushHostStackAvailable() {

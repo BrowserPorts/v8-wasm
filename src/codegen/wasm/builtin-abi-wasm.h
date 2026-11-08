@@ -107,8 +107,13 @@ inline constexpr uint32_t kHostStackUsedGlobalIndex = 5;
 inline constexpr uint32_t kHostStackSize = 944 * 1024;
 inline constexpr uint32_t kHostStackGap = 128 * 1024;
 inline constexpr uint32_t kHostStackLimit = kHostStackSize - kHostStackGap;
-inline constexpr uint32_t kHostFrameSize = 768;
 inline constexpr uint32_t kHostEntrySize = 2048;
+inline constexpr uint32_t kHostLocalSlotSize = 9;
+inline constexpr uint32_t kHostSimd128LocalSlotSize = 18;
+inline constexpr uint32_t kHostOperandSlotSize = 8;
+inline constexpr uint32_t kHostSimd128OperandSlotSize = 16;
+inline constexpr uint32_t kHostFrameFixedSize = 244;
+inline constexpr uint32_t kHostBuiltinFrameSize = 1254;
 
 inline constexpr uint32_t kMaxCCallArity = 8;
 

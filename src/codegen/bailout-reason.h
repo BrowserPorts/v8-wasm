@@ -131,6 +131,8 @@ namespace internal {
   V(kUnexpectedSandboxMode, "The sandboxing mode is not as expected")         \
   IF_TARGET_ARCH_X64(V, kOSREmptyCheckFailed,                                 \
                      "OSR target slot should be empty")                       \
+  IF_TARGET_ARCH_WASM(V, kUnbalancedHostStackCharge,                          \
+                      "Host stack charge is not balanced")                    \
   V(kLastReason, "")
 
 #define TERMINAL_BAILOUT_MESSAGES_LIST(V)                                  \

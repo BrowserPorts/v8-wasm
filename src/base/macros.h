@@ -615,6 +615,12 @@ static_assert(V8_ENABLE_SIMD128);
 #define IF_TARGET_ARCH_X64(V, ...)
 #endif  // V8_TARGET_ARCH_X64
 
+#if V8_TARGET_ARCH_WASM
+#define IF_TARGET_ARCH_WASM(V, ...) EXPAND(V(__VA_ARGS__))
+#else
+#define IF_TARGET_ARCH_WASM(V, ...)
+#endif
+
 // Defines IF_V8_WASM_RANDOM_FUZZERS and IF_NO_V8_WASM_RANDOM_FUZZERS, to be
 // used in macro lists for elements that should only be there/absent when
 // building the Wasm fuzzers.
