@@ -722,6 +722,9 @@ extern "C" void v8_wasm_install_generated_code_on_this_thread(uint32_t id) {
       v8::internal::GetRegistry()->Lookup(id, &start);
   if (!record) FATAL("Call into released Wasm generated code %u", id);
   const std::vector<uint8_t>& module = v8::internal::ModuleOf(record, start);
+  V8WasmGrowGeneratedCodeTable(id + 1, v8::internal::InstallerAddress(),
+                               v8::internal::kPointerBits,
+                               v8::internal::kMaxCodeIds);
   V8WasmInstallGeneratedCode(id, reinterpret_cast<uintptr_t>(module.data()),
                              module.size(), v8::internal::kPointerBits);
 }
