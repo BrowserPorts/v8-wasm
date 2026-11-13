@@ -1,0 +1,10 @@
+V8-wasm
+Copyright (C) 2026 Ryan Wilson
+
+V8-wasm is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. See COPYING.
+
+V8-wasm is based on V8. Code from V8 keeps its own copyright notices and
+licence terms, in LICENSE and beside the code.
