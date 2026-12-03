@@ -281,15 +281,60 @@ void MacroAssembler::ExceptionHandler() {
 
 void MacroAssembler::Trap() { emit_op(WasmByte::kUnreachable); }
 
-void MacroAssembler::CallDeoptimizationEntry(Builtin target, Label* exit,
-                                             int exit_size) {
+void MacroAssembler::PublishDeoptExitAddress(Label* exit, int exit_size) {
   if (options().is_wasm) UNIMPLEMENTED();
   const int position = PushCodeAddress(0);
   GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   pending_deopt_exit_addresses_.push_back({exit, position, exit_size});
+}
+
+void MacroAssembler::CallDeoptimizationEntryPublished(Builtin target) {
+  if (options().is_wasm) UNIMPLEMENTED();
   PushUniformBuiltinArgs();
   Call(static_cast<uint32_t>(Builtins::ToInt(target)));
   PopResultToRegister(kReturnRegister0);
+}
+
+void MacroAssembler::CallDeoptimizationEntry(Builtin target, Label* exit,
+                                             int exit_size) {
+  PublishDeoptExitAddress(exit, exit_size);
+  CallDeoptimizationEntryPublished(target);
+}
+
+void MacroAssembler::BeginDeoptStubs() {
+  DCHECK(!deopt_stubs_active_);
+  deopt_stubs_active_ = true;
+  deopt_stub_used_.fill(false);
+  Block();
+  deopt_stub_depths_[static_cast<size_t>(DeoptimizeKind::kLazyAfterFastCall)] =
+      control_depth();
+  Block();
+  deopt_stub_depths_[static_cast<size_t>(DeoptimizeKind::kLazy)] =
+      control_depth();
+  Block();
+  deopt_stub_depths_[static_cast<size_t>(DeoptimizeKind::kEager)] =
+      control_depth();
+}
+
+void MacroAssembler::BranchToDeoptStub(DeoptimizeKind kind) {
+  DCHECK(deopt_stubs_active_);
+  const size_t slot = static_cast<size_t>(kind);
+  DCHECK_LT(slot, deopt_stub_depths_.size());
+  DCHECK_LE(deopt_stub_depths_[slot], control_depth());
+  deopt_stub_used_[slot] = true;
+  Br(control_depth() - deopt_stub_depths_[slot]);
+}
+
+bool MacroAssembler::EndDeoptStub(DeoptimizeKind kind) {
+  DCHECK(deopt_stubs_active_);
+  const size_t slot = static_cast<size_t>(kind);
+  DCHECK_LT(slot, deopt_stub_depths_.size());
+  DCHECK_EQ(deopt_stub_depths_[slot], control_depth());
+  End();
+  if (kind == DeoptimizeKind::kLazyAfterFastCall) {
+    deopt_stubs_active_ = false;
+  }
+  return deopt_stub_used_[slot];
 }
 
 #ifndef V8_JITLESS
@@ -1209,6 +1254,7 @@ void MacroAssembler::EmitRecordWriteSlot(Register object, Register slot,
   If();
   PushPageFlags(object, static_cast<int>(
                             MemoryChunk::kPointersFromHereAreInterestingMask));
+  RecordBranchHint(false);
   If();
   PushRegisterLocal(object);
   PushRegisterLocal(slot);

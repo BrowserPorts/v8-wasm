@@ -700,6 +700,12 @@ int DeoptimizationExitSize(DeoptimizeKind kind) {
 void AssembleDeoptimizationEntryCall(MacroAssembler* masm,
                                      DeoptimizationExit* exit,
                                      const CallDescriptor* call_descriptor) {
+  if (masm->deopt_stubs_active()) {
+    masm->PublishDeoptExitAddress(exit->label(),
+                                  DeoptimizationExitSize(exit->kind()));
+    masm->BranchToDeoptStub(exit->kind());
+    return;
+  }
   masm->CallDeoptimizationEntry(
       Deoptimizer::GetDeoptimizationEntry(exit->kind()), exit->label(),
       DeoptimizationExitSize(exit->kind()));
@@ -997,7 +1003,10 @@ void CodeGenerator::AssembleBlockEntry(const InstructionBlock* block) {
     }
     if (__ control_depth() == 0) __ EmitUniformPrologue();
 #ifndef V8_JITLESS
-    if (info()->IsOptimizing()) __ BeginRestartFrameCatch();
+    if (info()->IsOptimizing()) {
+      __ BeginRestartFrameCatch();
+      __ BeginDeoptStubs();
+    }
 #endif
     __ BeginBlockGraph(block_count, edges);
   }
@@ -1048,6 +1057,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     __ Move(w15, 1);
     __ Store(w14, 0, w15, WasmByte::kI32Store8, 0);
 #endif
+    if (masm()->deopt_stubs_active()) {
+      __ PublishDeoptExitAddress(exit->label(),
+                                 Deoptimizer::kLazyDeoptExitSize);
+      __ BranchToDeoptStub(DeoptimizeKind::kLazy);
+      return;
+    }
     __ CallDeoptimizationEntry(Builtin::kDeoptimizationEntry_Lazy,
                                exit->label(), Deoptimizer::kLazyDeoptExitSize);
     __ ReleaseHostFrame();
@@ -1101,6 +1116,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       if (instr->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState)) {
         __ LoadCodeObjectFromCodeStart(w15);
         __ TestCodeIsMarkedForDeoptimization(w15, w15);
+        __ RecordBranchHint(false);
         __ If();
         lazy_throw_deopt(kReturnRegister0);
         __ End();
@@ -1119,6 +1135,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
            exit->kind() == DeoptimizeKind::kLazyAfterFastCall);
     __ LoadCodeObjectFromCodeStart(w15);
     __ TestCodeIsMarkedForDeoptimization(w15, w15);
+    __ RecordBranchHint(false);
     __ If();
     if (exit->kind() == DeoptimizeKind::kLazyAfterFastCall &&
         instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
@@ -1129,11 +1146,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ PushRegisterLocal(kInterpreterAccumulatorRegister);
       __ PushRegisterLocal(w14);
       __ emit_op(WasmByte::kI32Ne);
+      __ RecordBranchHint(false);
       __ If();
       __ PushRegisterLocal(kInterpreterAccumulatorRegister);
       __ LoadRoot(w14, RootIndex::kTerminationException);
       __ PushRegisterLocal(w14);
       __ emit_op(WasmByte::kI32Eq);
+      __ RecordBranchHint(false);
       __ If();
       __ Throw(wasm_builtin_abi::kExceptionTagIndex);
       __ End();
@@ -2161,6 +2180,23 @@ void CodeGenerator::FinishCode() {
   __ FinishBlockGraph();
 #ifndef V8_JITLESS
   if (info()->IsOptimizing()) {
+    static constexpr DeoptimizeKind kDeoptKinds[] = {
+        DeoptimizeKind::kEager,
+        DeoptimizeKind::kLazy,
+        DeoptimizeKind::kLazyAfterFastCall,
+    };
+    bool ended_with_return = false;
+    for (DeoptimizeKind kind : kDeoptKinds) {
+      const bool used = __ EndDeoptStub(kind);
+      if (used) {
+        __ CallDeoptimizationEntryPublished(
+            Deoptimizer::GetDeoptimizationEntry(kind));
+        __ ReleaseHostFrame();
+        AssembleReturnValues(masm(), linkage()->GetIncomingDescriptor());
+      }
+      ended_with_return = used;
+    }
+    if (!ended_with_return) __ Trap();
     __ End();
     __ End();
     __ LoadRoot(kInterpreterAccumulatorRegister,

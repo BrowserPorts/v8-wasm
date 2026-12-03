@@ -343,6 +343,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void bind(Label* label);
   void jmp(Label* label);
   void BranchIf(Label* label);
+  void BranchIfUnlikely(Label* label);
   void PushDispatchSegment(Label* label);
   void JumpToDispatchSegment();
   void nop();

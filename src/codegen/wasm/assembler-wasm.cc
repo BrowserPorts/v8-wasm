@@ -551,6 +551,13 @@ void Assembler::BranchIf(Label* label) {
   BrIf(control_depth_ - loop_depth);
 }
 
+void Assembler::BranchIfUnlikely(Label* label) {
+  CHECK(label_dispatch_active_);
+  const uint32_t loop_depth = EmitDispatchTarget(label);
+  RecordBranchHint(false);
+  BrIf(control_depth_ - loop_depth);
+}
+
 void Assembler::PushDispatchSegment(Label* label) {
   CHECK(label_dispatch_active_);
   if (label->is_bound()) {

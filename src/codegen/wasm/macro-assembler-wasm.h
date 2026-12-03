@@ -9,6 +9,7 @@
 #error This header must be included via macro-assembler.h
 #endif
 
+#include <array>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -70,7 +71,13 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void CallForDeoptimization(Builtin target, int deopt_id, Label* exit,
                              DeoptimizeKind kind, Label* ret,
                              Label* jump_deoptimization_entry_label);
+  void PublishDeoptExitAddress(Label* exit, int exit_size);
+  void CallDeoptimizationEntryPublished(Builtin target);
   void CallDeoptimizationEntry(Builtin target, Label* exit, int exit_size);
+  void BeginDeoptStubs();
+  void BranchToDeoptStub(DeoptimizeKind kind);
+  bool EndDeoptStub(DeoptimizeKind kind);
+  bool deopt_stubs_active() const { return deopt_stubs_active_; }
 #ifndef V8_JITLESS
   void BeginRestartFrameCatch();
   void LoadCallReturnAddress(Register destination);
@@ -303,6 +310,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
     int exit_size;
   };
   std::vector<PendingDeoptExitAddress> pending_deopt_exit_addresses_;
+  bool deopt_stubs_active_ = false;
+  std::array<uint32_t, kDeoptimizeKindCount> deopt_stub_depths_{};
+  std::array<bool, kDeoptimizeKindCount> deopt_stub_used_{};
 
   DISALLOW_IMPLICIT_CONSTRUCTORS(MacroAssembler);
 };

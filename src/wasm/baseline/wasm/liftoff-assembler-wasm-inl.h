@@ -76,13 +76,6 @@ inline void PushF32Bits(LiftoffAssembler* assm, DoubleRegister reg) {
   assm->emit_op(WasmByte::kI64ReinterpretF64);
 }
 
-inline void PopF32Bits(LiftoffAssembler* assm, DoubleRegister reg) {
-  assm->I64Const(0xffffffff);
-  assm->emit_op(WasmByte::kI64And);
-  assm->emit_op(WasmByte::kF64ReinterpretI64);
-  assm->PopResultToDoubleRegister(reg);
-}
-
 inline void PushValue(LiftoffAssembler* assm, LiftoffRegister reg,
                       ValueKind kind) {
   switch (kind) {
@@ -388,13 +381,6 @@ inline void EmitI64Shift(LiftoffAssembler* assm, WasmByte op,
   PopI64(assm, dst);
 }
 
-inline void EmitI64Unop(LiftoffAssembler* assm, WasmByte op,
-                        LiftoffRegister dst, LiftoffRegister src) {
-  PushI64(assm, src);
-  assm->emit_op(op);
-  PopI64(assm, dst);
-}
-
 inline void EmitF32Binop(LiftoffAssembler* assm, WasmByte op,
                          DoubleRegister dst, DoubleRegister lhs,
                          DoubleRegister rhs) {
@@ -427,18 +413,17 @@ inline void EmitF64Unop(LiftoffAssembler* assm, WasmByte op, DoubleRegister dst,
   assm->PopResultToDoubleRegister(dst);
 }
 
-inline void EmitF32BitsBinop(LiftoffAssembler* assm, WasmByte op,
-                             DoubleRegister dst, DoubleRegister src,
-                             int64_t mask) {
-  PushF32Bits(assm, src);
-  assm->I64Const(mask);
-  assm->emit_op(op);
-  PopF32Bits(assm, dst);
-}
-
 inline void BranchIfZero(LiftoffAssembler* assm, Label* label) {
   assm->emit_op(WasmByte::kI32Eqz);
-  assm->BranchIf(label);
+  assm->BranchIfUnlikely(label);
+}
+
+inline void BranchIfI64Zero(LiftoffAssembler* assm, LiftoffRegister value,
+                            Label* label) {
+  assm->PushRegisterLocal(value.low_gp());
+  assm->PushRegisterLocal(value.high_gp());
+  assm->emit_op(WasmByte::kI32Or);
+  BranchIfZero(assm, label);
 }
 
 inline void EmitSimdUnop(LiftoffAssembler* assm, WasmOpcode opcode,
@@ -1811,7 +1796,7 @@ void LiftoffAssembler::emit_i32_divs(Register dst, Register lhs, Register rhs,
   I32Const(-1);
   emit_op(WasmByte::kI32Eq);
   emit_op(WasmByte::kI32And);
-  BranchIf(trap_div_unrepresentable);
+  BranchIfUnlikely(trap_div_unrepresentable);
   liftoff::EmitI32Binop(this, WasmByte::kI32DivS, dst, lhs, rhs);
 }
 
@@ -1932,17 +1917,20 @@ bool LiftoffAssembler::emit_i64_divs(LiftoffRegister dst, LiftoffRegister lhs,
                                      LiftoffRegister rhs,
                                      Label* trap_div_by_zero,
                                      Label* trap_div_unrepresentable) {
-  liftoff::PushI64(this, rhs);
-  emit_op(WasmByte::kI64Eqz);
-  BranchIf(trap_div_by_zero);
-  liftoff::PushI64(this, lhs);
-  I64Const(std::numeric_limits<int64_t>::min());
-  emit_op(WasmByte::kI64Eq);
-  liftoff::PushI64(this, rhs);
-  I64Const(-1);
-  emit_op(WasmByte::kI64Eq);
+  liftoff::BranchIfI64Zero(this, rhs, trap_div_by_zero);
+  PushRegisterLocal(lhs.high_gp());
+  I32Const(kMinInt);
+  emit_op(WasmByte::kI32Xor);
+  PushRegisterLocal(lhs.low_gp());
+  emit_op(WasmByte::kI32Or);
+  emit_op(WasmByte::kI32Eqz);
+  PushRegisterLocal(rhs.low_gp());
+  PushRegisterLocal(rhs.high_gp());
   emit_op(WasmByte::kI32And);
-  BranchIf(trap_div_unrepresentable);
+  I32Const(-1);
+  emit_op(WasmByte::kI32Eq);
+  emit_op(WasmByte::kI32And);
+  BranchIfUnlikely(trap_div_unrepresentable);
   liftoff::EmitI64Binop(this, WasmByte::kI64DivS, dst, lhs, rhs);
   return true;
 }
@@ -1950,9 +1938,7 @@ bool LiftoffAssembler::emit_i64_divs(LiftoffRegister dst, LiftoffRegister lhs,
 bool LiftoffAssembler::emit_i64_divu(LiftoffRegister dst, LiftoffRegister lhs,
                                      LiftoffRegister rhs,
                                      Label* trap_div_by_zero) {
-  liftoff::PushI64(this, rhs);
-  emit_op(WasmByte::kI64Eqz);
-  BranchIf(trap_div_by_zero);
+  liftoff::BranchIfI64Zero(this, rhs, trap_div_by_zero);
   liftoff::EmitI64Binop(this, WasmByte::kI64DivU, dst, lhs, rhs);
   return true;
 }
@@ -1960,9 +1946,7 @@ bool LiftoffAssembler::emit_i64_divu(LiftoffRegister dst, LiftoffRegister lhs,
 bool LiftoffAssembler::emit_i64_rems(LiftoffRegister dst, LiftoffRegister lhs,
                                      LiftoffRegister rhs,
                                      Label* trap_rem_by_zero) {
-  liftoff::PushI64(this, rhs);
-  emit_op(WasmByte::kI64Eqz);
-  BranchIf(trap_rem_by_zero);
+  liftoff::BranchIfI64Zero(this, rhs, trap_rem_by_zero);
   liftoff::EmitI64Binop(this, WasmByte::kI64RemS, dst, lhs, rhs);
   return true;
 }
@@ -1970,9 +1954,7 @@ bool LiftoffAssembler::emit_i64_rems(LiftoffRegister dst, LiftoffRegister lhs,
 bool LiftoffAssembler::emit_i64_remu(LiftoffRegister dst, LiftoffRegister lhs,
                                      LiftoffRegister rhs,
                                      Label* trap_rem_by_zero) {
-  liftoff::PushI64(this, rhs);
-  emit_op(WasmByte::kI64Eqz);
-  BranchIf(trap_rem_by_zero);
+  liftoff::BranchIfI64Zero(this, rhs, trap_rem_by_zero);
   liftoff::EmitI64Binop(this, WasmByte::kI64RemU, dst, lhs, rhs);
   return true;
 }
@@ -1984,7 +1966,27 @@ void LiftoffAssembler::emit_i64_shl(LiftoffRegister dst, LiftoffRegister src,
 
 void LiftoffAssembler::emit_i64_shli(LiftoffRegister dst, LiftoffRegister src,
                                      int32_t amount) {
-  liftoff::EmitI64BinopImm(this, WasmByte::kI64Shl, dst, src, amount & 63);
+  const int32_t shift = amount & 63;
+  if (shift == 0) {
+    if (dst.low_gp() != src.low_gp() || dst.high_gp() != src.high_gp()) {
+      PushRegisterLocal(src.low_gp());
+      PushRegisterLocal(src.high_gp());
+      PopResultToRegister(dst.high_gp());
+      PopResultToRegister(dst.low_gp());
+    }
+    return;
+  }
+  if (shift >= 32) {
+    PushRegisterLocal(src.low_gp());
+    if (shift > 32) {
+      I32Const(shift - 32);
+      emit_op(WasmByte::kI32Shl);
+    }
+    PopResultToRegister(dst.high_gp());
+    MacroAssembler::Move(dst.low_gp(), 0);
+    return;
+  }
+  liftoff::EmitI64BinopImm(this, WasmByte::kI64Shl, dst, src, shift);
 }
 
 void LiftoffAssembler::emit_i64_sar(LiftoffRegister dst, LiftoffRegister src,
@@ -1994,7 +1996,30 @@ void LiftoffAssembler::emit_i64_sar(LiftoffRegister dst, LiftoffRegister src,
 
 void LiftoffAssembler::emit_i64_sari(LiftoffRegister dst, LiftoffRegister src,
                                      int32_t amount) {
-  liftoff::EmitI64BinopImm(this, WasmByte::kI64ShrS, dst, src, amount & 63);
+  const int32_t shift = amount & 63;
+  if (shift == 0) {
+    if (dst.low_gp() != src.low_gp() || dst.high_gp() != src.high_gp()) {
+      PushRegisterLocal(src.low_gp());
+      PushRegisterLocal(src.high_gp());
+      PopResultToRegister(dst.high_gp());
+      PopResultToRegister(dst.low_gp());
+    }
+    return;
+  }
+  if (shift >= 32) {
+    PushRegisterLocal(src.high_gp());
+    if (shift > 32) {
+      I32Const(shift - 32);
+      emit_op(WasmByte::kI32ShrS);
+    }
+    PushRegisterLocal(src.high_gp());
+    I32Const(31);
+    emit_op(WasmByte::kI32ShrS);
+    PopResultToRegister(dst.high_gp());
+    PopResultToRegister(dst.low_gp());
+    return;
+  }
+  liftoff::EmitI64BinopImm(this, WasmByte::kI64ShrS, dst, src, shift);
 }
 
 void LiftoffAssembler::emit_i64_shr(LiftoffRegister dst, LiftoffRegister src,
@@ -2004,7 +2029,27 @@ void LiftoffAssembler::emit_i64_shr(LiftoffRegister dst, LiftoffRegister src,
 
 void LiftoffAssembler::emit_i64_shri(LiftoffRegister dst, LiftoffRegister src,
                                      int32_t amount) {
-  liftoff::EmitI64BinopImm(this, WasmByte::kI64ShrU, dst, src, amount & 63);
+  const int32_t shift = amount & 63;
+  if (shift == 0) {
+    if (dst.low_gp() != src.low_gp() || dst.high_gp() != src.high_gp()) {
+      PushRegisterLocal(src.low_gp());
+      PushRegisterLocal(src.high_gp());
+      PopResultToRegister(dst.high_gp());
+      PopResultToRegister(dst.low_gp());
+    }
+    return;
+  }
+  if (shift >= 32) {
+    PushRegisterLocal(src.high_gp());
+    if (shift > 32) {
+      I32Const(shift - 32);
+      emit_op(WasmByte::kI32ShrU);
+    }
+    PopResultToRegister(dst.low_gp());
+    MacroAssembler::Move(dst.high_gp(), 0);
+    return;
+  }
+  liftoff::EmitI64BinopImm(this, WasmByte::kI64ShrU, dst, src, shift);
 }
 
 void LiftoffAssembler::emit_i64_rol(LiftoffRegister dst, LiftoffRegister src,
@@ -2028,16 +2073,30 @@ void LiftoffAssembler::emit_i64_rori(LiftoffRegister dst, LiftoffRegister src,
 }
 
 void LiftoffAssembler::emit_i64_clz(LiftoffRegister dst, LiftoffRegister src) {
-  liftoff::EmitI64Unop(this, WasmByte::kI64Clz, dst, src);
+  liftoff::PushI64(this, src);
+  emit_op(WasmByte::kI64Clz);
+  emit_op(WasmByte::kI32WrapI64);
+  PopResultToRegister(dst.low_gp());
+  MacroAssembler::Move(dst.high_gp(), 0);
 }
 
 void LiftoffAssembler::emit_i64_ctz(LiftoffRegister dst, LiftoffRegister src) {
-  liftoff::EmitI64Unop(this, WasmByte::kI64Ctz, dst, src);
+  liftoff::PushI64(this, src);
+  emit_op(WasmByte::kI64Ctz);
+  emit_op(WasmByte::kI32WrapI64);
+  PopResultToRegister(dst.low_gp());
+  MacroAssembler::Move(dst.high_gp(), 0);
 }
 
 bool LiftoffAssembler::emit_i64_popcnt(LiftoffRegister dst,
                                        LiftoffRegister src) {
-  liftoff::EmitI64Unop(this, WasmByte::kI64Popcnt, dst, src);
+  PushRegisterLocal(src.low_gp());
+  emit_op(WasmByte::kI32Popcnt);
+  PushRegisterLocal(src.high_gp());
+  emit_op(WasmByte::kI32Popcnt);
+  emit_op(WasmByte::kI32Add);
+  PopResultToRegister(dst.low_gp());
+  MacroAssembler::Move(dst.high_gp(), 0);
   return true;
 }
 
@@ -2080,15 +2139,26 @@ void LiftoffAssembler::emit_f32_copysign(DoubleRegister dst, DoubleRegister lhs,
   I64Const(0x80000000);
   emit_op(WasmByte::kI64And);
   emit_op(WasmByte::kI64Or);
-  liftoff::PopF32Bits(this, dst);
+  emit_op(WasmByte::kF64ReinterpretI64);
+  PopResultToDoubleRegister(dst);
 }
 
 void LiftoffAssembler::emit_f32_abs(DoubleRegister dst, DoubleRegister src) {
-  liftoff::EmitF32BitsBinop(this, WasmByte::kI64And, dst, src, 0x7fffffff);
+  liftoff::PushF32Bits(this, src);
+  I64Const(0x7fffffff);
+  emit_op(WasmByte::kI64And);
+  emit_op(WasmByte::kF64ReinterpretI64);
+  PopResultToDoubleRegister(dst);
 }
 
 void LiftoffAssembler::emit_f32_neg(DoubleRegister dst, DoubleRegister src) {
-  liftoff::EmitF32BitsBinop(this, WasmByte::kI64Xor, dst, src, 0x80000000);
+  liftoff::PushF32Bits(this, src);
+  emit_op(WasmByte::kI32WrapI64);
+  I32Const(kMinInt);
+  emit_op(WasmByte::kI32Xor);
+  emit_op(WasmByte::kI64ExtendI32U);
+  emit_op(WasmByte::kF64ReinterpretI64);
+  PopResultToDoubleRegister(dst);
 }
 
 bool LiftoffAssembler::emit_f32_ceil(DoubleRegister dst, DoubleRegister src) {
@@ -2289,8 +2359,11 @@ bool LiftoffAssembler::emit_type_conversion(WasmOpcode opcode,
       return true;
     case kExprI64SConvertI32:
       PushRegisterLocal(src.gp());
-      emit_op(WasmByte::kI64ExtendI32S);
-      liftoff::PopI64(this, dst);
+      PushRegisterLocal(src.gp());
+      I32Const(31);
+      emit_op(WasmByte::kI32ShrS);
+      PopResultToRegister(dst.high_gp());
+      PopResultToRegister(dst.low_gp());
       return true;
     case kExprI64UConvertI32:
       if (dst.low_gp() != src.gp()) {
@@ -2427,17 +2500,34 @@ void LiftoffAssembler::emit_i32_signextend_i16(Register dst, Register src) {
 
 void LiftoffAssembler::emit_i64_signextend_i8(LiftoffRegister dst,
                                               LiftoffRegister src) {
-  liftoff::EmitI64Unop(this, WasmByte::kI64Extend8S, dst, src);
+  PushRegisterLocal(src.low_gp());
+  emit_op(WasmByte::kI32Extend8S);
+  PopResultToRegister(dst.low_gp());
+  PushRegisterLocal(dst.low_gp());
+  I32Const(31);
+  emit_op(WasmByte::kI32ShrS);
+  PopResultToRegister(dst.high_gp());
 }
 
 void LiftoffAssembler::emit_i64_signextend_i16(LiftoffRegister dst,
                                                LiftoffRegister src) {
-  liftoff::EmitI64Unop(this, WasmByte::kI64Extend16S, dst, src);
+  PushRegisterLocal(src.low_gp());
+  emit_op(WasmByte::kI32Extend16S);
+  PopResultToRegister(dst.low_gp());
+  PushRegisterLocal(dst.low_gp());
+  I32Const(31);
+  emit_op(WasmByte::kI32ShrS);
+  PopResultToRegister(dst.high_gp());
 }
 
 void LiftoffAssembler::emit_i64_signextend_i32(LiftoffRegister dst,
                                                LiftoffRegister src) {
-  liftoff::EmitI64Unop(this, WasmByte::kI64Extend32S, dst, src);
+  PushRegisterLocal(src.low_gp());
+  PushRegisterLocal(src.low_gp());
+  I32Const(31);
+  emit_op(WasmByte::kI32ShrS);
+  PopResultToRegister(dst.high_gp());
+  PopResultToRegister(dst.low_gp());
 }
 
 void LiftoffAssembler::emit_jump(Label* label) { jmp(label); }
@@ -2479,14 +2569,33 @@ void LiftoffAssembler::emit_i32_set_cond(Condition cond, Register dst,
 }
 
 void LiftoffAssembler::emit_i64_eqz(Register dst, LiftoffRegister src) {
-  liftoff::PushI64(this, src);
-  emit_op(WasmByte::kI64Eqz);
+  PushRegisterLocal(src.low_gp());
+  PushRegisterLocal(src.high_gp());
+  emit_op(WasmByte::kI32Or);
+  emit_op(WasmByte::kI32Eqz);
   PopResultToRegister(dst);
 }
 
 void LiftoffAssembler::emit_i64_set_cond(Condition cond, Register dst,
                                          LiftoffRegister lhs,
                                          LiftoffRegister rhs) {
+  if (cond == kEqual || cond == kNotEqual) {
+    PushRegisterLocal(lhs.low_gp());
+    PushRegisterLocal(rhs.low_gp());
+    emit_op(WasmByte::kI32Xor);
+    PushRegisterLocal(lhs.high_gp());
+    PushRegisterLocal(rhs.high_gp());
+    emit_op(WasmByte::kI32Xor);
+    emit_op(WasmByte::kI32Or);
+    if (cond == kEqual) {
+      emit_op(WasmByte::kI32Eqz);
+    } else {
+      I32Const(0);
+      emit_op(WasmByte::kI32Ne);
+    }
+    PopResultToRegister(dst);
+    return;
+  }
   liftoff::PushI64(this, lhs);
   liftoff::PushI64(this, rhs);
   emit_op(liftoff::I64CompareOp(cond));
@@ -2526,11 +2635,16 @@ bool LiftoffAssembler::emit_select(LiftoffRegister dst, Register condition,
       PopResultToRegister(dst.gp());
       return true;
     case kI64:
-      liftoff::PushI64(this, true_value);
-      liftoff::PushI64(this, false_value);
+      PushRegisterLocal(true_value.low_gp());
+      PushRegisterLocal(false_value.low_gp());
       PushRegisterLocal(condition);
       emit_op(WasmByte::kSelect);
-      liftoff::PopI64(this, dst);
+      PushRegisterLocal(true_value.high_gp());
+      PushRegisterLocal(false_value.high_gp());
+      PushRegisterLocal(condition);
+      emit_op(WasmByte::kSelect);
+      PopResultToRegister(dst.high_gp());
+      PopResultToRegister(dst.low_gp());
       return true;
     case kF32:
     case kF64:
@@ -2579,7 +2693,7 @@ void LiftoffAssembler::StackCheck(Label* ool_code) {
   PushHostStackAvailable();
   emit_op(WasmByte::kI32Eqz);
   emit_op(WasmByte::kI32Or);
-  BranchIf(ool_code);
+  BranchIfUnlikely(ool_code);
 }
 
 void LiftoffAssembler::AssertUnreachable(AbortReason reason) {
