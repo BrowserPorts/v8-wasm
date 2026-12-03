@@ -42,38 +42,42 @@ void BaselineCompiler::PrologueFillFrame() {
     __ masm() -> Abort(AbortReason::kUnexpectedValue);
     __ masm() -> End();
   }
-  int register_count = bytecode_->register_count();
-  const int kLoopUnrollSize = 8;
+  const int register_count = bytecode_->register_count();
+  if (register_count == 0) return;
   const int new_target_index = new_target_or_generator_register.index();
   const bool has_new_target = new_target_index != kMaxInt;
-  if (has_new_target) {
-    DCHECK_LE(new_target_index, register_count);
-    for (int i = 0; i < new_target_index; i++) {
-      __ Push(kInterpreterAccumulatorRegister);
-    }
-    __ Push(kJavaScriptCallNewTargetRegister);
-    register_count -= new_target_index + 1;
-  }
-  if (register_count < 2 * kLoopUnrollSize) {
+  __ masm()->SubImm(kStackPointerRegister, kStackPointerRegister,
+                    register_count * kSystemPointerSize);
+  const int new_target_offset =
+      has_new_target ? (register_count - 1 - new_target_index) *
+                           kSystemPointerSize
+                     : -1;
+  if (register_count <= 16) {
     for (int i = 0; i < register_count; ++i) {
-      __ Push(kInterpreterAccumulatorRegister);
+      const int offset = (register_count - 1 - i) * kSystemPointerSize;
+      __ masm()->StoreWord(
+          kStackPointerRegister, offset,
+          has_new_target && i == new_target_index
+              ? kJavaScriptCallNewTargetRegister
+              : kInterpreterAccumulatorRegister);
     }
   } else {
-    int first_registers = register_count % kLoopUnrollSize;
-    for (int i = 0; i < first_registers; ++i) {
-      __ Push(kInterpreterAccumulatorRegister);
+    __ masm()->Move(w15, kStackPointerRegister);
+    __ masm()->AddImm(w14, kStackPointerRegister,
+                      register_count * kSystemPointerSize);
+    __ masm()->Loop();
+    __ masm()->StoreWord(w15, 0, kInterpreterAccumulatorRegister);
+    __ masm()->AddImm(w15, w15, kSystemPointerSize);
+    __ masm()->PushRegisterLocal(w15);
+    __ masm()->PushRegisterLocal(w14);
+    __ masm()->emit_op(WasmByte::kI32LtU);
+    __ masm()->BrIf(0);
+    __ masm()->End();
+    if (has_new_target) {
+      DCHECK_LE(new_target_index, register_count);
+      __ masm()->StoreWord(kStackPointerRegister, new_target_offset,
+                           kJavaScriptCallNewTargetRegister);
     }
-    BaselineAssembler::ScratchRegisterScope temps(&basm_);
-    Register scratch = temps.AcquireScratch();
-    __ Move(scratch, register_count / kLoopUnrollSize);
-    DCHECK_GT(register_count / kLoopUnrollSize, 0);
-    Label loop;
-    __ Bind(&loop);
-    for (int i = 0; i < kLoopUnrollSize; ++i) {
-      __ Push(kInterpreterAccumulatorRegister);
-    }
-    __ masm() -> SubImm(scratch, scratch, 1);
-    __ masm() -> CompareAndBranch(kGreaterThan, scratch, Operand(0), &loop);
   }
 }
 

@@ -93,9 +93,6 @@ void MaglevAssembler::Allocate(RegisterSnapshot register_snapshot,
 }
 
 void MaglevAssembler::OSRPrologue(Graph* graph) {
-  TemporaryRegisterScope temps(this);
-  Register scratch = temps.AcquireScratch();
-
   DCHECK(graph->is_osr());
   CHECK(!graph->has_recursive_calls());
 
@@ -104,6 +101,8 @@ void MaglevAssembler::OSRPrologue(Graph* graph) {
       graph->min_maglev_stackslots_for_unoptimized_frame_size();
 
   if (v8_flags.debug_code) {
+    TemporaryRegisterScope temps(this);
+    Register scratch = temps.AcquireScratch();
     AddImm(scratch, kStackPointerRegister,
            static_cast<int32_t>(source_frame_size * kSystemPointerSize +
                                 StandardFrameConstants::kFixedFrameSizeFromFp));
@@ -120,18 +119,31 @@ void MaglevAssembler::OSRPrologue(Graph* graph) {
         source_frame_size < graph->tagged_stack_slots()
             ? graph->tagged_stack_slots() - source_frame_size
             : 0;
-    if (additional_tagged) {
-      Move(scratch, 0);
-    }
-    for (size_t i = 0; i < additional_tagged; ++i) {
-      Push(scratch);
-    }
-    uint32_t size_so_far = source_frame_size + additional_tagged;
-    CHECK_LE(size_so_far, target_frame_size);
-    if (size_so_far < target_frame_size) {
-      SubImm(kStackPointerRegister, kStackPointerRegister,
-             static_cast<int32_t>((target_frame_size - size_so_far) *
-                                  kSystemPointerSize));
+    uint32_t total_additional = target_frame_size - source_frame_size;
+    SubImm(kStackPointerRegister, kStackPointerRegister,
+           static_cast<int32_t>(total_additional * kSystemPointerSize));
+    if (additional_tagged >= 4) {
+      uint32_t untagged_bytes =
+          (total_additional - additional_tagged) * kSystemPointerSize;
+      if (untagged_bytes > 0) {
+        AddImm(w15, kStackPointerRegister,
+               static_cast<int32_t>(untagged_bytes));
+        PushRegisterLocal(w15);
+      } else {
+        PushRegisterLocal(kStackPointerRegister);
+      }
+      I32Const(0);
+      I32Const(static_cast<int32_t>(additional_tagged * kSystemPointerSize));
+      MemoryFill();
+    } else if (additional_tagged > 0) {
+      Move(w15, 0);
+      uint32_t base_offset =
+          (total_additional - additional_tagged) * kSystemPointerSize;
+      for (uint32_t i = 0; i < additional_tagged; ++i) {
+        StoreWord(kStackPointerRegister,
+                  static_cast<int32_t>(base_offset + i * kSystemPointerSize),
+                  w15);
+      }
     }
   }
 }
@@ -148,39 +160,29 @@ void MaglevAssembler::Prologue(Graph* graph) {
   }
 
   EnterFrame(StackFrame::MAGLEV);
-  Push(kContextRegister);
-  Push(kJSFunctionRegister);
-  Push(kJavaScriptCallArgCountRegister);
-
-  if (graph->tagged_stack_slots() > 0) {
-    TemporaryRegisterScope temps(this);
-    Register scratch = temps.AcquireScratch();
-    Move(scratch, 0);
-    const int kLoopUnrollSize = 8;
-    int tagged_slots = graph->tagged_stack_slots();
-    if (tagged_slots < kLoopUnrollSize) {
-      for (int i = 0; i < tagged_slots; ++i) {
-        Push(scratch);
-      }
-    } else {
-      int first_slots = tagged_slots % kLoopUnrollSize;
-      for (int i = 0; i < first_slots; ++i) {
-        Push(scratch);
-      }
-      Move(w15, tagged_slots / kLoopUnrollSize);
-      DCHECK_GT(tagged_slots / kLoopUnrollSize, 0);
-      Label loop;
-      bind(&loop);
-      for (int i = 0; i < kLoopUnrollSize; ++i) {
-        Push(scratch);
-      }
-      SubImm(w15, w15, 1);
-      CompareInt32AndJumpIf(w15, 0, kGreaterThan, &loop);
+  const int tagged_slots = graph->tagged_stack_slots();
+  const int untagged_slots = graph->untagged_stack_slots();
+  const int total_slots = 3 + tagged_slots + untagged_slots;
+  SubImm(kStackPointerRegister, kStackPointerRegister,
+         total_slots * kSystemPointerSize);
+  StoreWord(kFramePointerRegister, StandardFrameConstants::kContextOffset,
+            kContextRegister);
+  StoreWord(kFramePointerRegister, StandardFrameConstants::kFunctionOffset,
+            kJSFunctionRegister);
+  StoreWord(kFramePointerRegister, StandardFrameConstants::kArgCOffset,
+            kJavaScriptCallArgCountRegister);
+  if (tagged_slots >= 4) {
+    AddImm(w15, kFramePointerRegister,
+           -(3 + tagged_slots) * kSystemPointerSize);
+    PushRegisterLocal(w15);
+    I32Const(0);
+    I32Const(tagged_slots * kSystemPointerSize);
+    MemoryFill();
+  } else if (tagged_slots > 0) {
+    Move(w15, 0);
+    for (int i = 0; i < tagged_slots; ++i) {
+      StoreWord(kFramePointerRegister, -(4 + i) * kSystemPointerSize, w15);
     }
-  }
-  if (graph->untagged_stack_slots() > 0) {
-    SubImm(kStackPointerRegister, kStackPointerRegister,
-           graph->untagged_stack_slots() * kSystemPointerSize);
   }
 }
 

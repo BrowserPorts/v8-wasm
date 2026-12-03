@@ -1089,21 +1089,37 @@ inline void MaglevAssembler::EmitEagerDeoptIf(Condition cond,
                                               DeoptimizeReason reason,
                                               NodeT* node) {
   RecordComment("-- Jump to eager deopt");
+#if V8_TARGET_ARCH_WASM
+  PushMaglevFlagCondition(cond);
+  BranchIfUnlikely(GetDeoptLabel(node, reason));
+#else
   JumpIf(cond, GetDeoptLabel(node, reason));
+#endif
 }
 
 template <typename NodeT>
 void MaglevAssembler::EmitEagerDeoptIfSmi(NodeT* node, Register object,
                                           DeoptimizeReason reason) {
   RecordComment("-- Jump to eager deopt");
+#if V8_TARGET_ARCH_WASM
+  CheckSmi(object);
+  emit_op(WasmByte::kI32Eqz);
+  BranchIfUnlikely(GetDeoptLabel(node, reason));
+#else
   JumpIfSmi(object, GetDeoptLabel(node, reason));
+#endif
 }
 
 template <typename NodeT>
 void MaglevAssembler::EmitEagerDeoptIfNotSmi(NodeT* node, Register object,
                                              DeoptimizeReason reason) {
   RecordComment("-- Jump to eager deopt");
+#if V8_TARGET_ARCH_WASM
+  CheckSmi(object);
+  BranchIfUnlikely(GetDeoptLabel(node, reason));
+#else
   JumpIfNotSmi(object, GetDeoptLabel(node, reason));
+#endif
 }
 
 

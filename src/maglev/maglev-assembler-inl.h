@@ -262,9 +262,15 @@ inline void MaglevAssembler::JumpToDeferredIf(Condition cond,
   if (v8_flags.code_comments) {
     RecordComment("-- Jump to deferred code");
   }
+#if V8_TARGET_ARCH_WASM
+  PushMaglevFlagCondition(cond);
+  BranchIfUnlikely(MakeDeferredCode<Function, Args...>(
+      std::forward<Function>(deferred_code_gen), std::forward<Args>(args)...));
+#else
   JumpIf(cond, MakeDeferredCode<Function, Args...>(
                    std::forward<Function>(deferred_code_gen),
                    std::forward<Args>(args)...));
+#endif
 }
 
 template <typename T>

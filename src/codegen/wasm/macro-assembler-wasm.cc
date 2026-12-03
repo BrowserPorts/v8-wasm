@@ -166,9 +166,10 @@ void MacroAssembler::PushCommonFrame() {
 
 void MacroAssembler::Prologue() {
   PushCommonFrame();
-  PushWord(kContextRegister);
-  PushWord(kJSFunctionRegister);
-  PushWord(kJavaScriptCallArgCountRegister);
+  SubImm(kStackPointerRegister, kStackPointerRegister, 3 * kSystemPointerSize);
+  StoreWord(kStackPointerRegister, 2 * kSystemPointerSize, kContextRegister);
+  StoreWord(kStackPointerRegister, kSystemPointerSize, kJSFunctionRegister);
+  StoreWord(kStackPointerRegister, 0, kJavaScriptCallArgCountRegister);
 }
 
 void MacroAssembler::EnterFrame(StackFrame::Type type) {
