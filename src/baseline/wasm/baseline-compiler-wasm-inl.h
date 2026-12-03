@@ -26,8 +26,8 @@ void BaselineCompiler::Prologue() {
   CallBuiltin<Builtin::kBaselineOutOfLinePrologue>(
       kContextRegister, kJSFunctionRegister, kJavaScriptCallArgCountRegister,
       max_frame_size, kJavaScriptCallNewTargetRegister, bytecode_);
-  __ masm() -> GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
-  __ masm() -> PopResultToRegister(kJavaScriptCallNewTargetRegister);
+  __ masm()->GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+  __ masm()->PopResultToRegister(kJavaScriptCallNewTargetRegister);
   PrologueFillFrame();
 }
 

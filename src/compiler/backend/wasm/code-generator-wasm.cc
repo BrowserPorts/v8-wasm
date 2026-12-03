@@ -1466,7 +1466,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ emit_op(WasmByte::kI32And);
       __ emit_op(WasmByte::kI32Eqz);
       __ BrIf(0);
-      __ PreCheckSkippedWriteBarrier(object, value, i.TempRegister(0), 0);
+      __ PreCheckSkippedWriteBarrier(object, value, i.TempRegister(0), 0u);
       __ LoadAddress(w15, ExternalReference::verify_skipped_write_barrier());
       const Register arguments[] = {object, value};
       __ GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
