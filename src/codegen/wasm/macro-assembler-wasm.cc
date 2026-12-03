@@ -990,13 +990,18 @@ void MacroAssembler::CallCFunction(uint32_t type_index) {
 }
 
 void MacroAssembler::TailCall(Register target) {
-  PushRegisterLocal(target);
 #ifdef V8_JITLESS
-  ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
-                     wasm_builtin_abi::kFunctionTableIndex);
+  TailCallBuiltinEntry(target);
 #else
+  PushRegisterLocal(target);
   ReturnCallCallEntry();
 #endif
+}
+
+void MacroAssembler::TailCallBuiltinEntry(Register entry) {
+  PushRegisterLocal(entry);
+  ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
+                     wasm_builtin_abi::kFunctionTableIndex);
 }
 
 void MacroAssembler::TailCallBuiltin(Builtin builtin) {

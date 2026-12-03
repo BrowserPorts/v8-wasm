@@ -1038,12 +1038,9 @@ void GenerateInterpreterDispatch(MacroAssembler* masm) {
               StandardFrameConstants::kFunctionOffset);
   __ LoadWord(kJavaScriptCallArgCountRegister, kFramePointerRegister,
               StandardFrameConstants::kArgCOffset);
-  __ PushUniformBuiltinArgs();
-  __ Call(kJavaScriptCallCodeStartRegister);
-  __ PopResultToRegister(kReturnRegister0);
   __ ReleaseHostFrame();
-  __ PushRegisterLocal(kReturnRegister0);
-  __ Return();
+  __ PushUniformBuiltinArgs();
+  __ TailCall(kJavaScriptCallCodeStartRegister);
   __ End();
   __ End();
 #endif
@@ -1451,7 +1448,7 @@ void Generate_ContinueToBuiltinHelper(MacroAssembler* masm,
   __ LoadSystemPointer(kFramePointerRegister, frame,
                        StandardFrameConstants::kCallerFPOffset);
   __ PushUniformBuiltinArgs();
-  __ TailCall(w15);
+  __ TailCallBuiltinEntry(w15);
 #endif
 }
 

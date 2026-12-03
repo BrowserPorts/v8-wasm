@@ -1181,7 +1181,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArchTailCallAddress: {
       CHECK(!HasImmediateInput(instr, 0));
       __ PushUniformBuiltinArgs();
-      __ TailCall(i.InputRegister(0));
+      __ TailCallBuiltinEntry(i.InputRegister(0));
       frame_access_state()->ClearSPDelta();
       frame_access_state()->SetFrameAccessToDefault();
       break;
@@ -1218,16 +1218,23 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArchTailCallWasm:
     case kArchTailCallWasmIndirect: {
       Register target = w15;
+      bool builtin_entry = false;
       if (HasImmediateInput(instr, 0)) {
         DCHECK_EQ(arch_opcode, kArchTailCallWasm);
-        LoadWasmCallTarget(masm(), i.ToConstant(instr->InputAt(0)), target);
+        const Constant constant = i.ToConstant(instr->InputAt(0));
+        LoadWasmCallTarget(masm(), constant, target);
+        builtin_entry = IsWasmStubCall(constant);
       } else if (arch_opcode == kArchTailCallWasmIndirect) {
         __ LoadWasmCodePointerEntrypoint(target, i.InputRegister(0));
       } else {
         target = i.InputRegister(0);
       }
       __ PushUniformBuiltinArgs();
-      __ TailCall(target);
+      if (builtin_entry) {
+        __ TailCallBuiltinEntry(target);
+      } else {
+        __ TailCall(target);
+      }
       frame_access_state()->ClearSPDelta();
       frame_access_state()->SetFrameAccessToDefault();
       break;

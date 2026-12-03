@@ -186,6 +186,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void CallBuiltinWithPublishedCallerPc(Builtin builtin);
   void CallCFunction(uint32_t type_index);
   void TailCall(Register target);
+  void TailCallBuiltinEntry(Register entry);
   void TailCallBuiltin(Builtin builtin);
   void CallUniformIndirect(int return_address);
   void LoadWasmCodePointerEntrypoint(Register destination,
