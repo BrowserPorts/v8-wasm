@@ -735,13 +735,21 @@ void LiftoffAssembler::PatchPrepareStackFrame(
   RecordComment("OOL: stack check for large frame");
   Label continuation;
   if (max_stack_space < v8_flags.stack_size * 1024) {
-    PushRegisterLocal(kStackPointerRegister);
-    liftoff::PushPointerOffset(this, max_stack_space);
-    emit_op(kWasmPointerOps.sub);
-    LoadWord(liftoff::kScratchGp, kRootRegister,
-             IsolateData::real_jslimit_offset());
+    LoadSystemPointer(liftoff::kScratchGp, kRootRegister,
+                      IsolateData::real_jslimit_offset());
+    MacroAssembler::Move(liftoff::kScratchI64, kStackPointerRegister);
+    PushRegisterLocal(liftoff::kScratchI64);
     PushRegisterLocal(liftoff::kScratchGp);
+    emit_op(kSystemPointerSize == kInt64Size ? WasmByte::kI64GtU
+                                             : WasmByte::kI32GtU);
+    PushRegisterLocal(liftoff::kScratchI64);
+    PushRegisterLocal(liftoff::kScratchGp);
+    emit_op(kWasmPointerOps.sub);
+    liftoff::PushPointerOffset(this, max_stack_space);
     emit_op(kWasmPointerOps.greater_equal_unsigned);
+    emit_op(WasmByte::kI32And);
+    PushHostStackAvailable();
+    emit_op(WasmByte::kI32And);
     BranchIf(&continuation);
   }
 
