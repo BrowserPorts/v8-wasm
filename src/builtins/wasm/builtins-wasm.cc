@@ -1006,7 +1006,6 @@ void GenerateInterpreterDispatch(MacroAssembler* masm) {
   __ CallBuiltinEntry(kJavaScriptCallCodeStartRegister);
   __ PopResultToRegister(kReturnRegister0);
   __ End();
-  __ Move(kInterpreterAccumulatorRegister, kReturnRegister0);
   LoadBytecodeArrayAndOffsetFromFrame(masm);
   AdvanceBytecodeOffsetOrReturn(masm, 2);
   __ Br(1);
@@ -1049,7 +1048,6 @@ void GenerateInterpreterDispatch(MacroAssembler* masm) {
   __ If(WasmValType::kVoid);
   TailCallBuiltin(masm, Builtin::kRestartFrameTrampoline);
   __ End();
-  __ Move(kInterpreterAccumulatorRegister, kReturnRegister0);
   LoadBytecodeArrayAndOffsetFromFrame(masm);
   __ Br(0);
   __ End();
@@ -1193,6 +1191,7 @@ void Builtins::Generate_InterpreterEntryTrampoline(
                InterpreterFrameConstants::kBytecodeOffsetFromFp, w7);
   __ End();
 
+  __ LoadRoot(kInterpreterAccumulatorRegister, RootIndex::kUndefinedValue);
   __ IndirectLoadExternalReference(
       kInterpreterDispatchTableRegister,
       ExternalReference::interpreter_dispatch_table_address(masm->isolate()));
@@ -2799,9 +2798,7 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   __ If(WasmValType::kVoid);
   __ Move(kFramePointerRegister, current_fp);
   __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
-  __ Move(kReturnRegister0, kInterpreterAccumulatorRegister);
   ConstructStubGenericAfterReceiver(masm);
-  __ Move(kInterpreterAccumulatorRegister, kReturnRegister0);
   __ Br(1);
   __ End();
   PushPcIsInBuiltin(masm, current_pc,
@@ -2809,9 +2806,7 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   __ If(WasmValType::kVoid);
   __ Move(kFramePointerRegister, current_fp);
   __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
-  __ Move(kReturnRegister0, kInterpreterAccumulatorRegister);
   FastConstructAfterInvoke(masm);
-  __ Move(kInterpreterAccumulatorRegister, kReturnRegister0);
   __ Br(1);
   __ End();
   for (Builtin continuation :
@@ -2822,7 +2817,6 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
     PushPcIsInBuiltin(masm, current_pc, continuation);
     __ If(WasmValType::kVoid);
     __ Move(kFramePointerRegister, current_fp);
-    __ Move(kReturnRegister0, kInterpreterAccumulatorRegister);
     __ PushUniformBuiltinArgs();
     __ CallBuiltin(continuation);
     __ PopResultToRegister(kInterpreterAccumulatorRegister);

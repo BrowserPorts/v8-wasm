@@ -2219,13 +2219,15 @@ void CodeGenerator::FinishCode() {
     __ emit_op(WasmByte::kI32Eqz);
     __ BrIf(0);
     __ emit_op(WasmByte::kDrop);
+    __ Move(w14, kReturnRegister0);
+    __ LoadRoot(kInterpreterAccumulatorRegister,
+                RootIndex::kTerminationException);
     __ SubImm(kStackPointerRegister, kFramePointerRegister,
               (frame()->GetTotalFrameSlotCount() -
                StandardFrameConstants::kFixedSlotCountAboveFp) *
                   kSystemPointerSize);
     __ RestoreHostStackUsed();
-    __ CallDeoptimizationEntry(Builtin::kDeoptimizationEntry_Lazy,
-                               kReturnRegister0,
+    __ CallDeoptimizationEntry(Builtin::kDeoptimizationEntry_Lazy, w14,
                                {kRootRegister, kFramePointerRegister,
                                 kInterpreterAccumulatorRegister});
     __ ReleaseHostFrame();
