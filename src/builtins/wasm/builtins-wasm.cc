@@ -167,13 +167,36 @@ void CallRuntime(MacroAssembler* masm, Runtime::FunctionId function,
   }
 }
 
-void StackOverflowCheck(MacroAssembler* masm, Register num_args) {
+void TestPointerCondition(MacroAssembler* masm, Register lhs,
+                          WasmByte condition, intptr_t rhs) {
+  __ PushRegisterLocal(lhs);
+  __ PointerConst(rhs);
+  __ emit_op(condition);
+}
+
+void StackOverflowCheck(MacroAssembler* masm, Register num_args,
+                        bool has_frame = false) {
   DCHECK(!AreAliased(num_args, w14, w15));
   LoadIsolateField(masm, w14, IsolateFieldId::kRealJsLimit);
-  __ Sub(w14, kStackPointerRegister, w14);
-  ShiftLeft(masm, w15, num_args, kSystemPointerSizeLog2);
-  TestCondition(masm, w14, WasmByte::kI32LeS, w15);
+  __ Move(w15, kStackPointerRegister);
+  __ PushRegisterLocal(w15);
+  __ PushRegisterLocal(w14);
+  __ emit_op(kWasmPointerOps.less_equal_unsigned);
+  __ PushRegisterLocal(w15);
+  __ PushRegisterLocal(w14);
+  __ emit_op(kWasmPointerOps.sub);
+  __ PointerConst(kSystemPointerSizeLog2);
+  __ emit_op(kSystemPointerSize == kInt64Size ? WasmByte::kI64ShrU
+                                              : WasmByte::kI32ShrU);
+  __ PushRegisterLocal(num_args);
+  __ emit_op(kWasmPointerOps.less_equal_unsigned);
+  __ emit_op(WasmByte::kI32Or);
+  __ PushHostStackAvailable();
+  __ emit_op(WasmByte::kI32Eqz);
+  __ emit_op(WasmByte::kI32Or);
+  __ RecordBranchHint(false);
   __ If(WasmValType::kVoid);
+  if (!has_frame) __ EnterFrame(StackFrame::INTERNAL);
   CallRuntime(masm, Runtime::kThrowStackOverflow, 0);
   __ Trap();
   __ End();
@@ -182,43 +205,62 @@ void StackOverflowCheck(MacroAssembler* masm, Register num_args) {
 void PushArray(MacroAssembler* masm, Register array, Register size,
                Register counter, PushArrayOrder order,
                ArgumentsElementType element_type = ArgumentsElementType::kRaw) {
-  DCHECK(!AreAliased(array, size, counter, w15));
-  if (order == PushArrayOrder::kNormal) {
-    __ Move(counter, size);
-  } else {
+  DCHECK(!AreAliased(array, size, counter, w14, w15));
+  TestPointerCondition(masm, size, kWasmPointerOps.greater_than_signed, 0);
+  __ If(WasmValType::kVoid);
+  __ Claim(size);
+  if (order == PushArrayOrder::kNormal &&
+      element_type == ArgumentsElementType::kRaw) {
+    __ PushRegisterLocal(kStackPointerRegister);
+    __ PushRegisterLocal(array);
+    __ PushRegisterLocal(size);
+    __ PointerConst(kSystemPointerSizeLog2);
+    __ emit_op(kWasmPointerOps.shl);
+    __ MemoryCopy();
+  } else if (order == PushArrayOrder::kNormal) {
+    __ Move(w14, kStackPointerRegister);
     __ Move(counter, 0);
-  }
-  __ Block(WasmValType::kVoid);
-  __ Loop(WasmValType::kVoid);
-  if (order == PushArrayOrder::kNormal) {
-    TestCondition(masm, counter, WasmByte::kI32LeS, 0);
-    __ BrIf(1);
-    __ SubImm(counter, counter, 1);
+    __ Loop(WasmValType::kVoid);
     CalcScaledAddress(masm, w15, array, counter, kSystemPointerSizeLog2);
+    __ LoadSystemPointer(w15, w15, 0);
+    __ LoadSystemPointer(w15, w15, 0);
+    __ StoreSystemPointer(w14, 0, w15);
+    __ AddPointerImm(w14, w14, kSystemPointerSize);
+    __ AddPointerImm(counter, counter, 1);
+    TestCondition(masm, counter, kWasmPointerOps.less_than_signed, size);
+    __ BrIf(0);
+    __ End();
   } else {
-    TestCondition(masm, counter, WasmByte::kI32GeS, size);
-    __ BrIf(1);
+    __ Move(w14, kStackPointerRegister);
+    __ Move(counter, size);
+    __ Loop(WasmValType::kVoid);
+    __ AddPointerImm(counter, counter, -1);
     CalcScaledAddress(masm, w15, array, counter, kSystemPointerSizeLog2);
-    __ AddImm(counter, counter, 1);
+    __ LoadSystemPointer(w15, w15, 0);
+    if (element_type == ArgumentsElementType::kHandle) {
+      __ LoadSystemPointer(w15, w15, 0);
+    }
+    __ StoreSystemPointer(w14, 0, w15);
+    __ AddPointerImm(w14, w14, kSystemPointerSize);
+    TestPointerCondition(masm, counter, kWasmPointerOps.greater_than_signed, 0);
+    __ BrIf(0);
+    __ End();
   }
-  __ LoadWord(w15, w15, 0);
-  if (element_type == ArgumentsElementType::kHandle) {
-    __ LoadWord(w15, w15, 0);
-  }
-  __ PushWord(w15);
-  __ Br(0);
-  __ End();
   __ End();
 }
 
 void PushMultipleTimes(MacroAssembler* masm, Register value, Register count) {
-  __ Block(WasmValType::kVoid);
+  DCHECK(!AreAliased(value, count, w15));
+  TestPointerCondition(masm, count, kWasmPointerOps.greater_than_signed, 0);
+  __ If(WasmValType::kVoid);
+  __ Claim(count);
+  __ Move(w15, kStackPointerRegister);
   __ Loop(WasmValType::kVoid);
-  TestCondition(masm, count, WasmByte::kI32LeS, 0);
-  __ BrIf(1);
-  __ PushWord(value);
-  __ SubImm(count, count, 1);
-  __ Br(0);
+  __ StoreSystemPointer(w15, 0, value);
+  __ AddPointerImm(w15, w15, kSystemPointerSize);
+  __ AddPointerImm(count, count, -1);
+  TestPointerCondition(masm, count, kWasmPointerOps.greater_than_signed, 0);
+  __ BrIf(0);
   __ End();
   __ End();
 }
@@ -230,23 +272,18 @@ void AllocateSpaceAndShiftExistingArguments(MacroAssembler* masm,
   DCHECK(!AreAliased(count, argc, pointer_to_new_space_out, old_sp, index, w14,
                      w15));
   __ Move(old_sp, kStackPointerRegister);
-  ShiftLeft(masm, w15, count, kSystemPointerSizeLog2);
-  __ Sub(kStackPointerRegister, kStackPointerRegister, w15);
-  __ Move(index, 0);
-  __ Block(WasmValType::kVoid);
-  __ Loop(WasmValType::kVoid);
-  TestCondition(masm, index, WasmByte::kI32GeS, argc);
-  __ BrIf(1);
-  CalcScaledAddress(masm, w15, old_sp, index, kSystemPointerSizeLog2);
-  __ LoadWord(w15, w15, 0);
-  CalcScaledAddress(masm, w14, kStackPointerRegister, index,
-                    kSystemPointerSizeLog2);
-  __ StoreWord(w14, 0, w15);
-  __ AddImm(index, index, 1);
-  __ Br(0);
+  __ Claim(count);
+  __ Move(index, kStackPointerRegister);
+  TestPointerCondition(masm, argc, kWasmPointerOps.greater_than_signed, 0);
+  __ If(WasmValType::kVoid);
+  __ PushRegisterLocal(index);
+  __ PushRegisterLocal(old_sp);
+  __ PushRegisterLocal(argc);
+  __ PointerConst(kSystemPointerSizeLog2);
+  __ emit_op(kWasmPointerOps.shl);
+  __ MemoryCopy();
   __ End();
-  __ End();
-  CalcScaledAddress(masm, pointer_to_new_space_out, kStackPointerRegister, argc,
+  CalcScaledAddress(masm, pointer_to_new_space_out, index, argc,
                     kSystemPointerSizeLog2);
 }
 
@@ -565,7 +602,7 @@ void ConstructStubGenericAfterReceiver(MacroAssembler* masm) {
               ConstructFrameConstants::kConstructorOffset);
   __ LoadWord(kJavaScriptCallArgCountRegister, kFramePointerRegister,
               ConstructFrameConstants::kLengthOffset);
-  StackOverflowCheck(masm, kJavaScriptCallArgCountRegister);
+  StackOverflowCheck(masm, kJavaScriptCallArgCountRegister, true);
   __ AddImm(w5, kFramePointerRegister,
             StandardFrameConstants::kCallerSPOffset + kSystemPointerSize);
   __ SubImm(w6, kJavaScriptCallArgCountRegister, kJSArgcReceiverSlots);
@@ -767,10 +804,7 @@ void Generate_JSEntryVariant(MacroAssembler* masm, StackFrame::Type type,
   LoadIsolateField(masm, w10, IsolateFieldId::kContext);
   __ PushWord(w10);
   static_assert(EntryFrameConstants::kNextExitFrameFPOffset ==
-                -6 * kSystemPointerSize);
-  __ PushImm32(0);
-  __ PushImm32(0);
-  __ PushImm32(0);
+                -3 * kSystemPointerSize);
 
   LoadIsolateField(masm, w10, IsolateFieldId::kCEntryFP);
   __ PushWord(w10);
@@ -876,7 +910,7 @@ static void Generate_JSEntryTrampolineHelper(MacroAssembler* masm,
   __ PushWord(function);
   __ Move(kJavaScriptCallArgCountRegister, argc);
   LoadIsolateField(masm, kContextRegister, IsolateFieldId::kContext);
-  StackOverflowCheck(masm, kJavaScriptCallArgCountRegister);
+  StackOverflowCheck(masm, kJavaScriptCallArgCountRegister, true);
   __ SubImm(w6, kJavaScriptCallArgCountRegister, kJSArgcReceiverSlots);
   PushArray(masm, argv, w6, w7, PushArrayOrder::kNormal,
             ArgumentsElementType::kHandle);

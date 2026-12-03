@@ -1027,25 +1027,29 @@ void MacroAssembler::Float64SilenceNaN(DoubleRegister dst, DoubleRegister src) {
 
 void MacroAssembler::TruncateDoubleToI(Register result, DoubleRegister input) {
   constexpr double kTwoTo32 = 4294967296.0;
+  constexpr double kInvTwoTo32 = 0x1p-32;
   constexpr double kTwoTo63 = 9223372036854775808.0;
+  PushDoubleRegisterLocal(input);
+  emit_op(WasmByte::kF64Abs);
+  F64Const(kTwoTo63);
+  emit_op(WasmByte::kF64Lt);
+  RecordBranchHint(true);
+  If(WasmValType::kI32);
   PushDoubleRegisterLocal(input);
   emit_op(WasmNumericOpcode::kI64TruncSatF64S);
   emit_op(WasmByte::kI32WrapI64);
+  Else();
   PushDoubleRegisterLocal(input);
   PushDoubleRegisterLocal(input);
-  F64Const(kTwoTo32);
-  emit_op(WasmByte::kF64Div);
+  F64Const(kInvTwoTo32);
+  emit_op(WasmByte::kF64Mul);
   emit_op(WasmByte::kF64Trunc);
   F64Const(kTwoTo32);
   emit_op(WasmByte::kF64Mul);
   emit_op(WasmByte::kF64Sub);
   emit_op(WasmNumericOpcode::kI64TruncSatF64S);
   emit_op(WasmByte::kI32WrapI64);
-  PushDoubleRegisterLocal(input);
-  emit_op(WasmByte::kF64Abs);
-  F64Const(kTwoTo63);
-  emit_op(WasmByte::kF64Lt);
-  emit_op(WasmByte::kSelect);
+  End();
   PopResultToRegister(result);
 }
 

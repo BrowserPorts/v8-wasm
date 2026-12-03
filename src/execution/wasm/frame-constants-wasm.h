@@ -16,7 +16,7 @@ namespace internal {
 
 class EntryFrameConstants : public AllStatic {
  public:
-  static constexpr int kNextExitFrameFPOffset = -6 * kSystemPointerSize;
+  static constexpr int kNextExitFrameFPOffset = -3 * kSystemPointerSize;
 
   static constexpr int kNextFastCallFrameFPOffset =
       kNextExitFrameFPOffset - kSystemPointerSize;

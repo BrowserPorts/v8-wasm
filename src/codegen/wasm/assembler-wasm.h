@@ -264,6 +264,8 @@ struct WasmPointerOps {
   WasmByte shl;
   WasmByte less_equal_unsigned;
   WasmByte greater_equal_unsigned;
+  WasmByte less_than_signed;
+  WasmByte greater_than_signed;
   uint32_t align_log2;
   size_t padded_constant_size;
 };
@@ -278,12 +280,14 @@ inline constexpr WasmPointerOps kWasmPointerOps =
                          WasmByte::kI64Add,      WasmByte::kI64Sub,
                          WasmByte::kI64And,      WasmByte::kI64Shl,
                          WasmByte::kI64LeU,      WasmByte::kI64GeU,
+                         WasmByte::kI64LtS,      WasmByte::kI64GtS,
                          kSystemPointerSizeLog2, wasm::kMaxVarInt64Size}
         : WasmPointerOps{WasmValType::kI32,      WasmByte::kI32Const,
                          WasmByte::kI32Load,     WasmByte::kI32Store,
                          WasmByte::kI32Add,      WasmByte::kI32Sub,
                          WasmByte::kI32And,      WasmByte::kI32Shl,
                          WasmByte::kI32LeU,      WasmByte::kI32GeU,
+                         WasmByte::kI32LtS,      WasmByte::kI32GtS,
                          kSystemPointerSizeLog2, wasm::kPaddedVarInt32Size};
 
 class MemOperand {
