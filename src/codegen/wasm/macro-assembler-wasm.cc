@@ -2019,8 +2019,13 @@ void MacroAssembler::BeginBlockGraph(
   cfg_opens_at_.clear();
   cfg_scopes_.clear();
 
+  constexpr uint32_t kMaxStructuredBlocks = 512;
   constexpr uint32_t kMaxStructuredControlDepth = 700;
   constexpr uint32_t kNoScope = std::numeric_limits<uint32_t>::max();
+  if (block_count > kMaxStructuredBlocks) {
+    EmitDispatchScaffold(block_count);
+    return;
+  }
 
   std::vector<bool> is_loop(block_count, false);
   std::vector<uint32_t> loop_end(block_count, 0);

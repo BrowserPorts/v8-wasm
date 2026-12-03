@@ -212,21 +212,15 @@ void RegExpMacroAssemblerWasm::CheckNotBackReferenceIgnoreCase(
     BinopImm(w3, w3, 0x20, WasmByte::kI32Or);
     BinopImm(w4, w4, 0x20, WasmByte::kI32Or);
     PushCompare(w4, w3, WasmByte::kI32Ne);
-    __ If();
-    GoTo(on_no_match);
-    __ End();
+    BranchOrBacktrack(on_no_match);
     __ SubImm(w3, w3, 'a');
     PushCompare(w3, 'z' - 'a', WasmByte::kI32LeU);
     __ BrIf(0);
     __ SubImm(w3, w3, 224 - 'a');
     PushCompare(w3, 254 - 224, WasmByte::kI32GtU);
-    __ If();
-    GoTo(on_no_match);
-    __ End();
+    BranchOrBacktrack(on_no_match);
     PushCompare(w3, 247 - 224, WasmByte::kI32Eq);
-    __ If();
-    GoTo(on_no_match);
-    __ End();
+    BranchOrBacktrack(on_no_match);
 
     __ End();
     PushCompare(w0, w1, WasmByte::kI32LtU);
@@ -309,9 +303,7 @@ void RegExpMacroAssemblerWasm::CheckNotBackReference(int start_reg,
   __ Load(w4, w2, 0, load, 0);
   __ AddImm(w2, w2, char_size());
   PushCompare(w3, w4, WasmByte::kI32Ne);
-  __ If();
-  GoTo(on_no_match);
-  __ End();
+  BranchOrBacktrack(on_no_match);
   PushCompare(w0, w1, WasmByte::kI32LtU);
   __ BrIf(0);
   __ End();
@@ -433,9 +425,7 @@ void RegExpMacroAssemblerWasm::SkipUntilBitInTable(
     __ AddImm(w0, current_input_offset(), check_offset * char_size());
     PushCompare(w0, w3, WasmByte::kI32LeS);
   }
-  __ If();
-  GoTo(on_no_match);
-  __ End();
+  BranchOrBacktrack(on_no_match);
   LoadCurrentCharacterUnchecked(cp_offset, 1);
   if (mode() != LATIN1 || kTableMask != String::kMaxOneByteCharCode) {
     BinopImm(w1, current_character(), kTableSize - 1, WasmByte::kI32And);
@@ -445,9 +435,7 @@ void RegExpMacroAssemblerWasm::SkipUntilBitInTable(
   }
   __ Load(w0, w0, 0, WasmByte::kI32Load8U, 0);
   PushCompare(w0, 0, WasmByte::kI32Ne);
-  __ If();
-  GoTo(on_match);
-  __ End();
+  BranchOrBacktrack(on_match);
   AdvanceCurrentPosition(advance_by);
   __ Br(0);
   __ End();

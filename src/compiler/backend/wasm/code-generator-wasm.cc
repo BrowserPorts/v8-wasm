@@ -985,6 +985,11 @@ void CodeGenerator::AssembleBlockEntry(const InstructionBlock* block) {
       if (b->omitted_by_jump_threading()) continue;
       const uint32_t from = static_cast<uint32_t>(b->ao_number().ToInt());
       for (RpoNumber succ : b->successors()) {
+        if (instructions()
+                ->InstructionBlockAt(succ)
+                ->omitted_by_jump_threading()) {
+          continue;
+        }
         edges.emplace_back(from, AoNumber(instructions(), succ));
       }
       for (int idx = b->code_start(); idx < b->code_end(); ++idx) {
@@ -994,10 +999,9 @@ void CodeGenerator::AssembleBlockEntry(const InstructionBlock* block) {
           if (!op->IsImmediate()) continue;
           const ImmediateOperand* imm = ImmediateOperand::cast(op);
           if (imm->type() != ImmediateOperand::INDEXED_RPO) continue;
-          const Constant c = instructions()->GetConstant(imm->indexed_value());
-          if (c.type() == Constant::kRpoNumber) {
-            edges.emplace_back(from, AoNumber(instructions(), c.ToRpoNumber()));
-          }
+          const RpoNumber target =
+              instructions()->GetImmediate(imm).ToRpoNumber();
+          edges.emplace_back(from, AoNumber(instructions(), target));
         }
       }
     }
