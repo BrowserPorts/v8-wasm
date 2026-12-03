@@ -193,10 +193,6 @@ void RegExpMacroAssemblerWasm::CheckNotBackReferenceIgnoreCase(
   }
 
   if (mode() == LATIN1) {
-    Label success;
-    Label fail;
-    Label loop_check;
-
     __ Add(w0, w0, end_of_input_address());
     __ Add(w2, end_of_input_address(), current_input_offset());
     if (read_backward) {
@@ -204,37 +200,39 @@ void RegExpMacroAssemblerWasm::CheckNotBackReferenceIgnoreCase(
     }
     __ Add(w1, w0, w1);
 
-    Label loop;
-    __ bind(&loop);
+    __ Loop();
     __ Load(w3, w0, 0, WasmByte::kI32Load8U, 0);
     __ AddImm(w0, w0, char_size());
     __ Load(w4, w2, 0, WasmByte::kI32Load8U, 0);
     __ AddImm(w2, w2, char_size());
+    __ Block();
     PushCompare(w4, w3, WasmByte::kI32Eq);
-    __ BranchIf(&loop_check);
+    __ BrIf(0);
 
     BinopImm(w3, w3, 0x20, WasmByte::kI32Or);
     BinopImm(w4, w4, 0x20, WasmByte::kI32Or);
     PushCompare(w4, w3, WasmByte::kI32Ne);
-    __ BranchIf(&fail);
+    __ If();
+    GoTo(on_no_match);
+    __ End();
     __ SubImm(w3, w3, 'a');
     PushCompare(w3, 'z' - 'a', WasmByte::kI32LeU);
-    __ BranchIf(&loop_check);
+    __ BrIf(0);
     __ SubImm(w3, w3, 224 - 'a');
     PushCompare(w3, 254 - 224, WasmByte::kI32GtU);
-    __ BranchIf(&fail);
-    PushCompare(w3, 247 - 224, WasmByte::kI32Eq);
-    __ BranchIf(&fail);
-
-    __ bind(&loop_check);
-    PushCompare(w0, w1, WasmByte::kI32LtU);
-    __ BranchIf(&loop);
-    __ jmp(&success);
-
-    __ bind(&fail);
+    __ If();
     GoTo(on_no_match);
+    __ End();
+    PushCompare(w3, 247 - 224, WasmByte::kI32Eq);
+    __ If();
+    GoTo(on_no_match);
+    __ End();
 
-    __ bind(&success);
+    __ End();
+    PushCompare(w0, w1, WasmByte::kI32LtU);
+    __ BrIf(0);
+    __ End();
+
     __ Sub(current_input_offset(), w2, end_of_input_address());
     if (read_backward) {
       LoadRegister(w0, start_reg);
@@ -305,16 +303,18 @@ void RegExpMacroAssemblerWasm::CheckNotBackReference(int start_reg,
 
   const WasmByte load =
       mode() == LATIN1 ? WasmByte::kI32Load8U : WasmByte::kI32Load16U;
-  Label loop;
-  __ bind(&loop);
+  __ Loop();
   __ Load(w3, w0, 0, load, 0);
   __ AddImm(w0, w0, char_size());
   __ Load(w4, w2, 0, load, 0);
   __ AddImm(w2, w2, char_size());
   PushCompare(w3, w4, WasmByte::kI32Ne);
-  BranchOrBacktrack(on_no_match);
+  __ If();
+  GoTo(on_no_match);
+  __ End();
   PushCompare(w0, w1, WasmByte::kI32LtU);
-  __ BranchIf(&loop);
+  __ BrIf(0);
+  __ End();
 
   __ Sub(current_input_offset(), w2, end_of_input_address());
   if (read_backward) {
@@ -417,12 +417,40 @@ void RegExpMacroAssemblerWasm::SkipUntilBitInTable(
     int cp_offset, Handle<ByteArray> table, Handle<ByteArray> nibble_table,
     int advance_by, int bounds_check_offset, Label* on_match,
     Label* on_no_match) {
-  Label again;
-  Bind(&again);
-  LoadCurrentCharacter(cp_offset, on_no_match, true, 1, bounds_check_offset);
-  CheckBitInTable(table, on_match);
+  __ Move(w2, table);
+  __ AddImm(w2, w2, OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag);
+  const int check_offset = bounds_check_offset == kDefaultBoundsCheckOffset
+                               ? CalculateBoundsCheckOffset(cp_offset, 1)
+                               : bounds_check_offset;
+  if (check_offset < 0) {
+    __ LoadWord(w3, frame_pointer(), kStringStartMinusOneOffset);
+  }
+  __ Loop();
+  if (check_offset >= 0) {
+    PushCompare(current_input_offset(), -check_offset * char_size(),
+                WasmByte::kI32GeS);
+  } else {
+    __ AddImm(w0, current_input_offset(), check_offset * char_size());
+    PushCompare(w0, w3, WasmByte::kI32LeS);
+  }
+  __ If();
+  GoTo(on_no_match);
+  __ End();
+  LoadCurrentCharacterUnchecked(cp_offset, 1);
+  if (mode() != LATIN1 || kTableMask != String::kMaxOneByteCharCode) {
+    BinopImm(w1, current_character(), kTableSize - 1, WasmByte::kI32And);
+    __ Add(w0, w2, w1);
+  } else {
+    __ Add(w0, w2, current_character());
+  }
+  __ Load(w0, w0, 0, WasmByte::kI32Load8U, 0);
+  PushCompare(w0, 0, WasmByte::kI32Ne);
+  __ If();
+  GoTo(on_match);
+  __ End();
   AdvanceCurrentPosition(advance_by);
-  GoTo(&again);
+  __ Br(0);
+  __ End();
 }
 
 void RegExpMacroAssemblerWasm::CheckSpecialClassRanges(
@@ -660,13 +688,13 @@ DirectHandle<HeapObject> RegExpMacroAssemblerWasm::GetCode(
     if (num_saved_registers_ > 8) {
       __ AddPointerImm(w1, frame_pointer(), kRegisterZeroOffset);
       __ Move(w2, num_saved_registers_);
-      Label init_loop;
-      __ bind(&init_loop);
+      __ Loop();
       __ StoreWord(w1, 0, w0);
       __ AddPointerImm(w1, w1, -kSystemPointerSize);
       __ SubImm(w2, w2, 1);
       PushCompare(w2, 0, WasmByte::kI32Ne);
-      __ BranchIf(&init_loop);
+      __ BrIf(0);
+      __ End();
     } else {
       for (int i = 0; i < num_saved_registers_; i++) {
         StoreRegister(i, w0);
