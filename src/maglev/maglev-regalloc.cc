@@ -42,6 +42,8 @@
 #include "src/codegen/ppc/register-ppc.h"
 #elif V8_TARGET_ARCH_LOONG64
 #include "src/codegen/loong64/register-loong64.h"
+#elif V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/register-wasm.h"
 #else
 #error "Maglev does not supported this architecture."
 #endif

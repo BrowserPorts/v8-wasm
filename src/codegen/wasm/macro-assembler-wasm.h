@@ -113,9 +113,33 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void CheckSmi(Register value);
   void SmiAddConstant(Register object, int offset, Tagged<Smi> constant);
   void AssertSmi(Register object);
+  void AssertNotSmi(Register object,
+                    AbortReason reason = AbortReason::kOperandIsASmi);
   void AssertMap(Register object);
   void AssertFeedbackCell(Register object, Register scratch);
   void AssertFeedbackVector(Register object, Register scratch);
+  void Assert(Condition cc, AbortReason reason);
+  void Check(Condition cc, AbortReason reason);
+  void CompareRoot(Register reg, RootIndex index);
+  void JumpIfRoot(Register reg, RootIndex index, Label* target);
+  void JumpIfNotRoot(Register reg, RootIndex index, Label* target);
+  void JumpIfSmi(Register value, Label* target);
+  void JumpIfNotSmi(Register value, Label* target);
+  void LoadStackLimit(Register dst, StackLimitKind kind);
+  void AllocateStackSpace(int bytes);
+  void AllocateStackSpace(Register bytes);
+  void Push(Register value) { PushWord(value); }
+  void Pop(Register dst) { PopWord(dst); }
+  void Push(Register a, Register b) {
+    PushWord(a);
+    PushWord(b);
+  }
+  void Pop(Register a, Register b) {
+    PopWord(b);
+    PopWord(a);
+  }
+  void Push(DoubleRegister value);
+  void Pop(DoubleRegister dst);
   template <typename Field>
   void DecodeField(Register reg) {
     PushRegisterLocal(reg);
@@ -143,6 +167,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void Move(Register dst, Register src, uint32_t bank = kI32Bank);
   void Move(Register dst, MemOperand src);
+  void Move(Register dst, ExternalReference reference);
   void Move(Register dst, int32_t value);
   void Move(Register dst, int64_t value);
   void Move(Register dst, Tagged<Smi> smi);
@@ -151,7 +176,10 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void Move(DoubleRegister dst, DoubleRegister src);
   void MoveNumber(Register dst, double value);
   void MoveDouble(DoubleRegister dst, double value);
+  void LoadDoubleLiteral(DoubleRegister dst, base::Double value);
   void MoveFloat(DoubleRegister dst, float value);
+  void Float64ExtractHighWord32(Register dst, DoubleRegister src);
+  void Float64ExtractLowWord32(Register dst, DoubleRegister src);
 
   void Add(Register dst, Register lhs, Register rhs);
   void Sub(Register dst, Register lhs, Register rhs);
@@ -187,13 +215,19 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void StoreWord(MemOperand dst, Register value);
   void Load(Register dst, Register base, int32_t offset, WasmByte op,
             uint32_t align_log2, uint32_t bank = kI32Bank);
+  void Load(Register dst, MemOperand src, WasmByte op, uint32_t align_log2);
   void LoadFp(DoubleRegister dst, Register base, int32_t offset, WasmByte op,
+              uint32_t align_log2, bool is_f32 = false);
+  void LoadFp(DoubleRegister dst, MemOperand src, WasmByte op,
               uint32_t align_log2, bool is_f32 = false);
   void LoadSimd128(DoubleRegister dst, Register base, int32_t offset);
   void StoreSimd128(Register base, int32_t offset, DoubleRegister value);
   void Store(Register base, int32_t offset, Register value, WasmByte op,
              uint32_t align_log2, uint32_t bank = kI32Bank);
+  void Store(MemOperand dst, Register value, WasmByte op, uint32_t align_log2);
   void StoreFp(Register base, int32_t offset, DoubleRegister value, WasmByte op,
+               uint32_t align_log2, bool is_f32 = false);
+  void StoreFp(MemOperand dst, DoubleRegister value, WasmByte op,
                uint32_t align_log2, bool is_f32 = false);
 
   void PushWord(Register value);
@@ -213,8 +247,21 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void CallBuiltinEntry(Register entry);
   void CallBuiltin(Builtin builtin);
   void CallBuiltinWithPublishedCallerPc(Builtin builtin);
+  void CallRuntime(Runtime::FunctionId fid);
   void CallRuntime(Runtime::FunctionId fid, int num_arguments);
   void CallCFunction(uint32_t type_index);
+  void PrepareCallCFunction(int num_reg_arguments,
+                            int num_double_registers = 0);
+  void CallCFunction(ExternalReference function, int num_reg_arguments,
+                     int num_double_registers = 0);
+  void CallCodeObject(Register code_object);
+  void JumpCodeObject(Register code_object);
+  void JumpJSFunction(Register function_object);
+  void RecordWriteField(Register object, int offset, Register value,
+                        SaveFPRegsMode fp_mode);
+  void RecordWrite(Register object, Register slot, Register value,
+                   SaveFPRegsMode fp_mode,
+                   SmiCheck smi_check = SmiCheck::kInline);
   void TailCall(Register target);
   void TailCallBuiltinEntry(Register entry);
   void TailCallBuiltin(Builtin builtin);
@@ -258,12 +305,19 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PushCondition(Condition cc, Register lhs, const Operand& rhs);
   void CompareAndBranch(Condition cc, Register lhs, const Operand& rhs,
                         Label* target);
+  void PushMaglevFlag();
+  void PopMaglevFlag();
+  void SetMaglevFlag(Condition cc, Register lhs, const Operand& rhs);
+  void PushMaglevFlagCondition(Condition cc);
   void LoadWeakValue(Register out, Register in, Label* target_if_cleared);
   void Switch(Register scratch, Register value, int case_value_base,
               Label** labels, int num_labels);
   void BeginBaselineDispatch();
   void EnterBaselineFrame();
   void FinishBaselineDispatch(int frame_size);
+  void BeginMaglevCode();
+  void FinishMaglevCode(int total_frame_slots);
+  void CallDeoptStub(Label* exit, int exit_size, Label* shared_entry);
 
   void BeginBlockGraph(uint32_t block_count,
                        const std::vector<std::pair<uint32_t, uint32_t>>& edges);
@@ -297,7 +351,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   }
   static constexpr uint32_t kCallSiteHandlerLocal = kHostStackLocal + 1;
   static constexpr uint32_t kCallReturnAddressLocal = kCallSiteHandlerLocal;
-  static constexpr uint32_t kSimd128LocalBase = kCallSiteHandlerLocal + 1;
+  static constexpr uint32_t kMaglevFlagsLocal = kCallSiteHandlerLocal + 1;
+  static constexpr uint32_t kSimd128LocalBase = kMaglevFlagsLocal + 1;
   static constexpr uint32_t Simd128LocalFor(DoubleRegister reg) {
     return kSimd128LocalBase + static_cast<uint32_t>(reg.code());
   }

@@ -205,7 +205,8 @@ void MaglevAssembler::ToBoolean(Register value, CheckType check_type,
                 StaticReadOnlyRoot::kTrueValue);
   CompareInt32AndJumpIf(value, StaticReadOnlyRoot::kTrueValue,
                         kUnsignedLessThan, *is_false);
-#if defined(V8_TARGET_ARCH_LOONG64) || defined(V8_TARGET_ARCH_RISCV64)
+#if defined(V8_TARGET_ARCH_LOONG64) || defined(V8_TARGET_ARCH_RISCV64) || \
+    defined(V8_TARGET_ARCH_WASM)
   // LOONG64 and RISCV64 do not support condition flags, and
   // kMaglevFlagsRegister is not set in CompareInt32AndJumpIf.
   CompareInt32AndJumpIf(value, StaticReadOnlyRoot::kTrueValue, kEqual,

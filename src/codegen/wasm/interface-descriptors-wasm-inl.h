@@ -281,6 +281,21 @@ constexpr auto WasmJSToWasmWrapperDescriptor::registers() {
   return RegisterArray(w8);
 }
 
+#ifdef V8_ENABLE_MAGLEV
+constexpr Register
+MaglevOptimizeCodeOrTailCallOptimizedCodeSlotDescriptor::FlagsRegister() {
+  return w2;
+}
+constexpr Register MaglevOptimizeCodeOrTailCallOptimizedCodeSlotDescriptor::
+    FeedbackVectorRegister() {
+  return w5;
+}
+constexpr Register
+MaglevOptimizeCodeOrTailCallOptimizedCodeSlotDescriptor::TemporaryRegister() {
+  return w6;
+}
+#endif
+
 }  // namespace internal
 }  // namespace v8
 

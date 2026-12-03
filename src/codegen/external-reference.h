@@ -92,9 +92,10 @@ enum class IsolateFieldId : uint8_t;
 #define EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_WASM_JIT(V) \
   V(address_of_deoptimizer_lazy_throw,                   \
     "Isolate::deoptimizer_lazy_throw_address()")
-#define EXTERNAL_REFERENCE_LIST_WASM_JIT(V)                              \
-  V(restart_frame_lazy_deopt_exit_function, "RestartFrameLazyDeoptExit") \
-  V(wasm_resume_segment_for_pc_function, "CodeDispatch::ResumeSegmentForPc")
+#define EXTERNAL_REFERENCE_LIST_WASM_JIT(V)                                  \
+  V(restart_frame_lazy_deopt_exit_function, "RestartFrameLazyDeoptExit")     \
+  V(wasm_resume_segment_for_pc_function, "CodeDispatch::ResumeSegmentForPc") \
+  V(maglev_find_exception_handler_function, "MaglevFindExceptionHandler")
 #else
 #define EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_WASM_JIT(V)
 #define EXTERNAL_REFERENCE_LIST_WASM_JIT(V)

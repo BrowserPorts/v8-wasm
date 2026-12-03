@@ -1874,8 +1874,14 @@ bool MaglevCodeGenerator::EmitCode() {
                 MaglevCodeGeneratingNodeProcessor{masm(), zone_});
   RecordInlinedFunctions();
 
+#if V8_TARGET_ARCH_WASM
+  masm_.BeginMaglevCode();
+#endif
+
   if (graph_->is_osr()) {
+#if !V8_TARGET_ARCH_WASM
     masm_.Abort(AbortReason::kShouldNotDirectlyEnterOsrFunction);
+#endif
     masm_.RecordComment("-- OSR entrypoint --");
     masm_.BindJumpTarget(code_gen_state_.osr_entry());
   }
@@ -1958,10 +1964,15 @@ bool MaglevCodeGenerator::EmitDeopts() {
 
     __ bind(deopt_info->deopt_entry_label());
 
+#if V8_TARGET_ARCH_WASM
+    __ CallDeoptStub(deopt_info->deopt_entry_label(),
+                     Deoptimizer::kEagerDeoptExitSize, &eager_deopt_entry);
+#else
     __ CallForDeoptimization(Builtin::kDeoptimizationEntry_Eager, deopt_index,
                              deopt_info->deopt_entry_label(),
                              DeoptimizeKind::kEager, nullptr,
                              &eager_deopt_entry);
+#endif
     // RecordDeoptReason has to be right after the call so that the deopt is
     // associated with the correct pc.
     if (masm_.compilation_info()->collect_source_positions() ||
@@ -1984,9 +1995,14 @@ bool MaglevCodeGenerator::EmitDeopts() {
 
     __ BindExceptionHandler(deopt_info->deopt_entry_label());
 
+#if V8_TARGET_ARCH_WASM
+    __ CallDeoptStub(deopt_info->deopt_entry_label(),
+                     Deoptimizer::kLazyDeoptExitSize, &lazy_deopt_entry);
+#else
     __ CallForDeoptimization(Builtin::kDeoptimizationEntry_Lazy, deopt_index,
                              deopt_info->deopt_entry_label(),
                              DeoptimizeKind::kLazy, nullptr, &lazy_deopt_entry);
+#endif
 
     // RecordDeoptReason has to be right after the call so that the deopt is
     // associated with the correct pc.

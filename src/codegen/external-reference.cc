@@ -62,6 +62,7 @@
 #endif  // V8_INTL_SUPPORT
 
 #if V8_TARGET_ARCH_WASM
+#include "src/codegen/handler-table.h"
 #include "src/codegen/safepoint-table.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
 #include "src/codegen/wasm/code-dispatch-wasm.h"
@@ -597,12 +598,34 @@ int32_t RestartFrameLazyDeoptExit(Isolate* isolate, Address fp, Address pc) {
   return trampoline_pc + Deoptimizer::kLazyDeoptExitSize;
 }
 
+int32_t MaglevFindExceptionHandler(Isolate* isolate, Address code_start,
+                                   Address pc) {
+  DisallowGarbageCollection no_gc;
+  Tagged<Code> code = isolate->heap()->FindCodeForInnerPointer(pc);
+  if (code.is_null() || !code->has_handler_table()) return -1;
+  HandlerTable table(code);
+  const int offset = table.LookupReturn(static_cast<int>(pc - code_start));
+  if (offset < 0) return -1;
+  if (offset == HandlerTable::kLazyDeopt || code->marked_for_deoptimization()) {
+    isolate->set_deoptimizer_lazy_throw(true);
+    SafepointTable safepoints(isolate, pc, code);
+    const int trampoline_pc =
+        safepoints.FindEntry_NoStackSlots(pc).trampoline_pc();
+    CHECK_GE(trampoline_pc, 0);
+    return -(trampoline_pc + Deoptimizer::kLazyDeoptExitSize) - 2;
+  }
+  return static_cast<int32_t>(
+      CodeDispatch::ResumeSegmentForPc(code_start + offset));
+}
+
 }  // namespace
 
 FUNCTION_REFERENCE(restart_frame_lazy_deopt_exit_function,
                    RestartFrameLazyDeoptExit)
 FUNCTION_REFERENCE(wasm_resume_segment_for_pc_function,
                    CodeDispatch::ResumeSegmentForPc)
+FUNCTION_REFERENCE(maglev_find_exception_handler_function,
+                   MaglevFindExceptionHandler)
 #endif
 
 FUNCTION_REFERENCE(new_deoptimizer_function, Deoptimizer::New)

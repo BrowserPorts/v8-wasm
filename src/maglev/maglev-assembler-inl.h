@@ -33,6 +33,8 @@
 #include "src/maglev/ppc/maglev-assembler-ppc-inl.h"
 #elif V8_TARGET_ARCH_LOONG64
 #include "src/maglev/loong64/maglev-assembler-loong64-inl.h"
+#elif V8_TARGET_ARCH_WASM
+#include "src/maglev/wasm/maglev-assembler-wasm-inl.h"
 #else
 #error "Maglev does not supported this architecture."
 #endif
@@ -315,7 +317,8 @@ inline void MaglevAssembler::StoreContextCellSmiValue(Register cell,
                                  value);
 }
 
-#if !defined(V8_TARGET_ARCH_RISCV64) && !defined(V8_TARGET_ARCH_LOONG64)
+#if !defined(V8_TARGET_ARCH_RISCV64) && !defined(V8_TARGET_ARCH_LOONG64) && \
+    !defined(V8_TARGET_ARCH_WASM)
 
 inline void MaglevAssembler::CompareInstanceTypeAndJumpIf(
     Register map, InstanceType type, Condition cond, Label* target,
@@ -819,7 +822,17 @@ inline void MaglevAssembler::CallBuiltinImpl(Builtin builtin) {
   }
 #endif
 
+#if V8_TARGET_ARCH_WASM
+  const int return_address = PublishReturnAddress();
+  PushUniformBuiltinArgs();
+  Call(static_cast<uint32_t>(Builtins::ToInt(builtin)));
+  PopResultToRegister(kReturnRegister0);
+  GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+  PopResultToRegister(kReturnRegister1);
+  BindReturnAddress(return_address);
+#else
   MacroAssembler::CallBuiltin(builtin);
+#endif
 }
 
 template <Builtin kBuiltin, typename... Args>
@@ -1084,6 +1097,14 @@ inline void MaglevAssembler::DefineLazyDeoptPoint(LazyDeoptInfo* info) {
   code_gen_state()->PushLazyDeopt(info);
   safepoint_table_builder()->DefineSafepoint(this);
   MaybeEmitPlaceHolderForDeopt();
+#if V8_TARGET_ARCH_WASM
+  LoadCodeObjectFromCodeStart(w15);
+  TestCodeIsMarkedForDeoptimization(w15, w15);
+  RecordBranchHint(false);
+  If();
+  JumpToDeopt(info->deopt_entry_label());
+  End();
+#endif
 }
 
 inline void MaglevAssembler::DefineExceptionHandlerPoint(NodeBase* node) {
@@ -1105,6 +1126,14 @@ inline void SaveRegisterStateForCall::DefineSafepointWithLazyDeopt(
   masm->code_gen_state()->PushLazyDeopt(lazy_deopt_info);
   DefineSafepoint();
   masm->MaybeEmitPlaceHolderForDeopt();
+#if V8_TARGET_ARCH_WASM
+  masm->LoadCodeObjectFromCodeStart(w15);
+  masm->TestCodeIsMarkedForDeoptimization(w15, w15);
+  masm->RecordBranchHint(false);
+  masm->If();
+  masm->JumpToDeopt(lazy_deopt_info->deopt_entry_label());
+  masm->End();
+#endif
 }
 
 #ifdef DEBUG

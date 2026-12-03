@@ -25,6 +25,8 @@ enum Condition : int {
   kUnsignedGreaterThanEqual = 7,
   kUnsignedLessThanEqual = 8,
   kUnsignedGreaterThan = 9,
+  kOverflow = 10,
+  kNoOverflow = 11,
 
   kZero = kEqual,
   kNotZero = kNotEqual,
@@ -39,6 +41,8 @@ enum Condition : int {
   hs = kUnsignedGreaterThanEqual,
   ls = kUnsignedLessThanEqual,
   hi = kUnsignedGreaterThan,
+  vs = kOverflow,
+  vc = kNoOverflow,
 };
 
 constexpr Condition NegateCondition(Condition cond) {

@@ -1,0 +1,520 @@
+// Copyright 2026 the V8 project authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "src/codegen/interface-descriptors-inl.h"
+#include "src/deoptimizer/deoptimizer.h"
+#include "src/maglev/maglev-assembler-inl.h"
+#include "src/maglev/maglev-graph.h"
+
+namespace v8 {
+namespace internal {
+namespace maglev {
+
+#define __ masm->
+
+namespace {
+
+void SubSizeAndTagObject(MaglevAssembler* masm, Register object,
+                         Register size_in_bytes) {
+  __ Sub(object, object, size_in_bytes);
+  __ AddImm(object, object, kHeapObjectTag);
+}
+
+void SubSizeAndTagObject(MaglevAssembler* masm, Register object,
+                         int size_in_bytes) {
+  __ AddImm(object, object, kHeapObjectTag - size_in_bytes);
+}
+
+template <typename T>
+void AllocateRaw(MaglevAssembler* masm, Isolate* isolate,
+                 RegisterSnapshot register_snapshot, Register object,
+                 T size_in_bytes, AllocationType alloc_type,
+                 AllocationAlignment alignment) {
+  DCHECK(masm->allow_allocate());
+  DCHECK_EQ(alignment, kTaggedAligned);
+  if (v8_flags.single_generation) {
+    alloc_type = AllocationType::kOld;
+  }
+  IsolateFieldId top = SpaceAllocationTopAddress(alloc_type);
+  IsolateFieldId limit = SpaceAllocationLimitAddress(alloc_type);
+  ZoneLabelRef done(masm);
+  MaglevAssembler::TemporaryRegisterScope temps(masm);
+  Register scratch = temps.AcquireScratch();
+  Register new_top = object;
+  __ LoadWord(object, kRootRegister, IsolateData::GetOffset(top));
+  if constexpr (std::is_same_v<T, Register>) {
+    __ Add(new_top, object, size_in_bytes);
+  } else {
+    __ AddImm(new_top, object, size_in_bytes);
+  }
+  __ LoadWord(scratch, kRootRegister, IsolateData::GetOffset(limit));
+  __ SetMaglevFlag(kUnsignedGreaterThanEqual, new_top, Operand(scratch));
+  __ JumpToDeferredIf(kNotEqual, AllocateSlow<T>, register_snapshot, object,
+                      AllocateBuiltin(alloc_type), size_in_bytes, done);
+  __ StoreWord(kRootRegister, IsolateData::GetOffset(top), new_top);
+#if V8_VERIFY_WRITE_BARRIERS
+  if (v8_flags.verify_write_barriers) {
+    ExternalReference last_young_allocation =
+        ExternalReference::last_young_allocation_address(isolate);
+    __ Push(object);
+    if (alloc_type == AllocationType::kYoung) {
+      if constexpr (std::is_same_v<T, Register>) {
+        __ Sub(object, object, size_in_bytes);
+      } else {
+        __ SubImm(object, object, size_in_bytes);
+      }
+    } else {
+      __ Move(object, 0);
+    }
+    __ Move(scratch, last_young_allocation);
+    __ StoreWord(scratch, 0, object);
+    __ Pop(object);
+  }
+#endif
+  SubSizeAndTagObject(masm, object, size_in_bytes);
+  __ bind(*done);
+}
+
+}
+
+void MaglevAssembler::Allocate(RegisterSnapshot register_snapshot,
+                               Register object, int size_in_bytes,
+                               AllocationType alloc_type,
+                               AllocationAlignment alignment) {
+  AllocateRaw(this, isolate_, register_snapshot, object, size_in_bytes,
+              alloc_type, alignment);
+}
+
+void MaglevAssembler::Allocate(RegisterSnapshot register_snapshot,
+                               Register object, Register size_in_bytes,
+                               AllocationType alloc_type,
+                               AllocationAlignment alignment) {
+  AllocateRaw(this, isolate_, register_snapshot, object, size_in_bytes,
+              alloc_type, alignment);
+}
+
+void MaglevAssembler::OSRPrologue(Graph* graph) {
+  TemporaryRegisterScope temps(this);
+  Register scratch = temps.AcquireScratch();
+
+  DCHECK(graph->is_osr());
+  CHECK(!graph->has_recursive_calls());
+
+  ChargeHostFrame();
+  uint32_t source_frame_size =
+      graph->min_maglev_stackslots_for_unoptimized_frame_size();
+
+  if (v8_flags.debug_code) {
+    AddImm(scratch, kStackPointerRegister,
+           static_cast<int32_t>(source_frame_size * kSystemPointerSize +
+                                StandardFrameConstants::kFixedFrameSizeFromFp));
+    CompareInt32AndAssert(scratch, kFramePointerRegister, kEqual,
+                          AbortReason::kOsrUnexpectedStackSize);
+  }
+
+  uint32_t target_frame_size =
+      graph->tagged_stack_slots() + graph->untagged_stack_slots();
+  CHECK_LE(source_frame_size, target_frame_size);
+
+  if (source_frame_size < target_frame_size) {
+    uint32_t additional_tagged =
+        source_frame_size < graph->tagged_stack_slots()
+            ? graph->tagged_stack_slots() - source_frame_size
+            : 0;
+    if (additional_tagged) {
+      Move(scratch, 0);
+    }
+    for (size_t i = 0; i < additional_tagged; ++i) {
+      Push(scratch);
+    }
+    uint32_t size_so_far = source_frame_size + additional_tagged;
+    CHECK_LE(size_so_far, target_frame_size);
+    if (size_so_far < target_frame_size) {
+      SubImm(kStackPointerRegister, kStackPointerRegister,
+             static_cast<int32_t>((target_frame_size - size_so_far) *
+                                  kSystemPointerSize));
+    }
+  }
+}
+
+void MaglevAssembler::Prologue(Graph* graph) {
+  DCHECK(!graph->is_osr());
+
+  if (v8_flags.debug_code) {
+    AssertNotDeoptimized();
+  }
+
+  if (graph->has_recursive_calls()) {
+    bind(code_gen_state()->entry_label());
+  }
+
+  EnterFrame(StackFrame::MAGLEV);
+  Push(kContextRegister);
+  Push(kJSFunctionRegister);
+  Push(kJavaScriptCallArgCountRegister);
+
+  if (graph->tagged_stack_slots() > 0) {
+    TemporaryRegisterScope temps(this);
+    Register scratch = temps.AcquireScratch();
+    Move(scratch, 0);
+    const int kLoopUnrollSize = 8;
+    int tagged_slots = graph->tagged_stack_slots();
+    if (tagged_slots < kLoopUnrollSize) {
+      for (int i = 0; i < tagged_slots; ++i) {
+        Push(scratch);
+      }
+    } else {
+      int first_slots = tagged_slots % kLoopUnrollSize;
+      for (int i = 0; i < first_slots; ++i) {
+        Push(scratch);
+      }
+      Register unroll_counter = temps.AcquireScratch();
+      Move(unroll_counter, tagged_slots / kLoopUnrollSize);
+      DCHECK_GT(tagged_slots / kLoopUnrollSize, 0);
+      Label loop;
+      bind(&loop);
+      for (int i = 0; i < kLoopUnrollSize; ++i) {
+        Push(scratch);
+      }
+      SubImm(unroll_counter, unroll_counter, 1);
+      CompareInt32AndJumpIf(unroll_counter, 0, kGreaterThan, &loop);
+    }
+  }
+  if (graph->untagged_stack_slots() > 0) {
+    SubImm(kStackPointerRegister, kStackPointerRegister,
+           graph->untagged_stack_slots() * kSystemPointerSize);
+  }
+}
+
+void MaglevAssembler::MaybeEmitDeoptBuiltinsCall(size_t eager_deopt_count,
+                                                 Label* eager_deopt_entry,
+                                                 size_t lazy_deopt_count,
+                                                 Label* lazy_deopt_entry) {
+  if (eager_deopt_count > 0) {
+    bind(eager_deopt_entry);
+    CallDeoptimizationEntryPublished(Builtin::kDeoptimizationEntry_Eager);
+    ReleaseHostFrame();
+    Ret();
+  }
+  if (lazy_deopt_count > 0) {
+    bind(lazy_deopt_entry);
+    CallDeoptimizationEntryPublished(Builtin::kDeoptimizationEntry_Lazy);
+    ReleaseHostFrame();
+    Ret();
+  }
+}
+
+void MaglevAssembler::LoadSingleCharacterString(Register result,
+                                                Register char_code,
+                                                Register scratch) {
+  DCHECK_NE(char_code, scratch);
+  if (v8_flags.debug_code) {
+    CompareInt32AndAssert(char_code, String::kMaxOneByteCharCode,
+                          kUnsignedLessThanEqual,
+                          AbortReason::kUnexpectedValue);
+  }
+  Register table = scratch;
+  AddImm(
+      table, kRootRegister,
+      RootRegisterOffsetForRootIndex(RootIndex::kFirstSingleCharacterString));
+  LoadWord(result, MemOperand(table, char_code, 0, kSystemPointerSizeLog2));
+}
+
+void MaglevAssembler::StringFromCharCode(RegisterSnapshot register_snapshot,
+                                         Label* char_code_fits_one_byte,
+                                         Register result, Register char_code,
+                                         Register scratch,
+                                         CharCodeMaskMode mask_mode) {
+  AssertZeroExtended(char_code);
+  DCHECK_NE(char_code, scratch);
+  ZoneLabelRef done(this);
+  if (mask_mode == CharCodeMaskMode::kMustApplyMask) {
+    AndInt32(char_code, 0xFFFF);
+  }
+  SetMaglevFlag(kUnsignedGreaterThan, char_code,
+                Operand(String::kMaxOneByteCharCode));
+  JumpToDeferredIf(
+      kNotEqual,
+      [](MaglevAssembler* masm, RegisterSnapshot register_snapshot,
+         ZoneLabelRef done, Register result, Register char_code,
+         Register scratch) {
+        if (char_code == result) {
+          __ Move(scratch, char_code);
+          char_code = scratch;
+        }
+        DCHECK_NE(char_code, result);
+        DCHECK(!register_snapshot.live_tagged_registers.has(char_code));
+        register_snapshot.live_registers.set(char_code);
+        __ AllocateTwoByteString(register_snapshot, result, 1);
+        __ Store(
+            FieldMemOperand(result, OFFSET_OF_DATA_START(SeqTwoByteString)),
+            char_code, WasmByte::kI32Store16, 1);
+        __ Jump(*done);
+      },
+      register_snapshot, done, result, char_code, scratch);
+  if (char_code_fits_one_byte != nullptr) {
+    bind(char_code_fits_one_byte);
+  }
+  LoadSingleCharacterString(result, char_code, scratch);
+  bind(*done);
+}
+
+void MaglevAssembler::StringCharCodeOrCodePointAt(
+    BuiltinStringPrototypeCharCodeOrCodePointAt::Mode mode,
+    RegisterSnapshot& register_snapshot, Register result, Register string,
+    Register index, Register instance_type, Register scratch2,
+    Label* result_fits_one_byte) {
+  ZoneLabelRef done(this);
+  Label seq_string;
+  Label cons_string;
+  Label sliced_string;
+
+  Label* deferred_runtime_call = MakeDeferredCode(
+      [](MaglevAssembler* masm,
+         BuiltinStringPrototypeCharCodeOrCodePointAt::Mode mode,
+         RegisterSnapshot register_snapshot, ZoneLabelRef done, Register result,
+         Register string, Register index) {
+        DCHECK(!register_snapshot.live_registers.has(result));
+        DCHECK(!register_snapshot.live_registers.has(string));
+        DCHECK(!register_snapshot.live_registers.has(index));
+        {
+          SaveRegisterStateForCall save_register_state(masm, register_snapshot);
+          __ SmiTag(index);
+          __ Push(string, index);
+          __ Move(kContextRegister, masm->native_context().object());
+          if (mode ==
+              BuiltinStringPrototypeCharCodeOrCodePointAt::kCodePointAt) {
+            __ CallRuntime(Runtime::kStringCodePointAt);
+          } else {
+            DCHECK_EQ(mode,
+                      BuiltinStringPrototypeCharCodeOrCodePointAt::kCharCodeAt);
+            __ CallRuntime(Runtime::kStringCharCodeAt);
+          }
+          save_register_state.DefineSafepoint();
+          __ SmiUntag(kReturnRegister0);
+          __ Move(result, kReturnRegister0);
+        }
+        __ Jump(*done);
+      },
+      mode, register_snapshot, done, result, string, index);
+
+  Label loop;
+  bind(&loop);
+
+  if (v8_flags.debug_code) {
+    AssertObjectTypeInRange(string, FIRST_STRING_TYPE, LAST_STRING_TYPE,
+                            AbortReason::kUnexpectedValue);
+    Register scratch = instance_type;
+    LoadWord(scratch, FieldMemOperand(string, offsetof(String, length_)));
+    CompareInt32AndAssert(index, scratch, kUnsignedLessThan,
+                          AbortReason::kUnexpectedValue);
+  }
+
+  LoadInstanceType(instance_type, string);
+
+  {
+    TemporaryRegisterScope temps(this);
+    Register representation = temps.AcquireScratch();
+    AndInt32(representation, instance_type, kStringRepresentationMask);
+    CompareInt32AndJumpIf(representation, kSeqStringTag, kEqual, &seq_string);
+    CompareInt32AndJumpIf(representation, kConsStringTag, kEqual, &cons_string);
+    CompareInt32AndJumpIf(representation, kSlicedStringTag, kEqual,
+                          &sliced_string);
+    CompareInt32AndJumpIf(representation, kThinStringTag, kNotEqual,
+                          deferred_runtime_call);
+  }
+
+  {
+    LoadTaggedField(string, string, offsetof(ThinString, actual_));
+    Jump(&loop);
+  }
+
+  bind(&sliced_string);
+  {
+    TemporaryRegisterScope temps(this);
+    Register offset = temps.AcquireScratch();
+    LoadAndUntagTaggedSignedField(offset, string,
+                                  offsetof(SlicedString, offset_));
+    LoadTaggedField(string, string, offsetof(SlicedString, parent_));
+    Add(index, index, offset);
+    Jump(&loop);
+  }
+
+  bind(&cons_string);
+  {
+    Register second_string = instance_type;
+    LoadTaggedField(second_string, string, offsetof(ConsString, second_));
+    JumpIfNotRoot(second_string, RootIndex::kempty_string,
+                  deferred_runtime_call);
+    LoadTaggedField(string, string, offsetof(ConsString, first_));
+    Jump(&loop);
+  }
+
+  bind(&seq_string);
+  {
+    Label two_byte_string;
+    TestInt32AndJumpIfAllClear(instance_type, kOneByteStringTag,
+                               &two_byte_string);
+    SeqOneByteStringCharCodeAt(result, string, index);
+    Jump(result_fits_one_byte);
+
+    bind(&two_byte_string);
+    Register scratch = instance_type;
+    CalcScaledAddress(scratch, string, index, 1);
+    if (mode == BuiltinStringPrototypeCharCodeOrCodePointAt::kCharCodeAt) {
+      Load(result,
+           FieldMemOperand(scratch, OFFSET_OF_DATA_START(SeqTwoByteString)),
+           WasmByte::kI32Load16U, 1);
+    } else {
+      DCHECK_EQ(mode,
+                BuiltinStringPrototypeCharCodeOrCodePointAt::kCodePointAt);
+      Register string_backup = string;
+      if (result == string) {
+        string_backup = scratch2;
+        Move(string_backup, string);
+      }
+      Load(result,
+           FieldMemOperand(scratch, OFFSET_OF_DATA_START(SeqTwoByteString)),
+           WasmByte::kI32Load16U, 1);
+
+      Register first_code_point = scratch;
+      AndInt32(first_code_point, result, 0xfc00);
+      CompareInt32AndJumpIf(first_code_point, 0xd800, kNotEqual, *done);
+
+      Register length = scratch;
+      LoadWord(length,
+               FieldMemOperand(string_backup, offsetof(String, length_)));
+      AddImm(index, index, 1);
+      CompareInt32AndJumpIf(index, length, kGreaterThanEqual, *done);
+
+      Register second_code_point = scratch;
+      CalcScaledAddress(second_code_point, string_backup, index, 1);
+      Load(second_code_point,
+           FieldMemOperand(second_code_point,
+                           OFFSET_OF_DATA_START(SeqTwoByteString)),
+           WasmByte::kI32Load16U, 1);
+
+      Register tag_scratch = index;
+      AndInt32(tag_scratch, second_code_point, 0xfc00);
+      CompareInt32AndJumpIf(tag_scratch, 0xdc00, kNotEqual, *done);
+
+      int surrogate_offset = 0x10000 - (0xd800 << 10) - 0xdc00;
+      AddImm(second_code_point, second_code_point, surrogate_offset);
+      ShiftLeft(result, 10);
+      Add(result, result, second_code_point);
+    }
+  }
+
+  bind(*done);
+
+  if (v8_flags.debug_code) {
+    if (result != string) {
+      Move(string, static_cast<int32_t>(0xdeadbeef));
+    }
+    if (result != index) {
+      Move(index, static_cast<int32_t>(0xdeadbeef));
+    }
+  }
+}
+
+void MaglevAssembler::SeqOneByteStringCharCodeAt(Register result,
+                                                 Register string,
+                                                 Register index) {
+  if (v8_flags.debug_code) {
+    TemporaryRegisterScope scope(this);
+    Register scratch = scope.AcquireScratch();
+    AssertNotSmi(string);
+    AssertObjectTypeInRange(string, FIRST_STRING_TYPE, LAST_STRING_TYPE,
+                            AbortReason::kUnexpectedValue);
+    LoadInstanceType(scratch, string);
+    AndInt32(scratch, kStringRepresentationAndEncodingMask);
+    CompareInt32AndAssert(scratch, kSeqOneByteStringTag, kEqual,
+                          AbortReason::kUnexpectedValue);
+    LoadInt32(scratch, FieldMemOperand(string, offsetof(String, length_)));
+    CompareInt32AndAssert(index, scratch, kUnsignedLessThan,
+                          AbortReason::kUnexpectedValue);
+  }
+  Load(result,
+       MemOperand(string, index,
+                  OFFSET_OF_DATA_START(SeqOneByteString) - kHeapObjectTag),
+       WasmByte::kI32Load8U, 0);
+}
+
+void MaglevAssembler::CountLeadingZerosInt32(Register dst, Register src) {
+  Unop(dst, src, WasmByte::kI32Clz);
+}
+
+void MaglevAssembler::TruncateDoubleToInt32(Register dst, DoubleRegister src) {
+  TruncateDoubleToI(dst, src);
+}
+
+void MaglevAssembler::TryTruncateDoubleToInt32(Register dst, DoubleRegister src,
+                                               Label* fail) {
+  PushDoubleRegisterLocal(src);
+  emit_op(WasmNumericOpcode::kI32TruncSatF64S);
+  PopResultToRegister(dst);
+  PushRegisterLocal(dst);
+  emit_op(WasmByte::kF64ConvertI32S);
+  PushDoubleRegisterLocal(src);
+  emit_op(WasmByte::kF64Ne);
+  BranchIf(fail);
+  PushRegisterLocal(dst);
+  emit_op(WasmByte::kI32Eqz);
+  PushDoubleRegisterLocal(src);
+  emit_op(WasmByte::kI64ReinterpretF64);
+  I64Const(0);
+  emit_op(WasmByte::kI64LtS);
+  emit_op(WasmByte::kI32And);
+  BranchIf(fail);
+}
+
+void MaglevAssembler::TryTruncateDoubleToUint32(Register dst,
+                                                DoubleRegister src,
+                                                Label* fail) {
+  PushDoubleRegisterLocal(src);
+  emit_op(WasmNumericOpcode::kI32TruncSatF64U);
+  PopResultToRegister(dst);
+  PushRegisterLocal(dst);
+  emit_op(WasmByte::kF64ConvertI32U);
+  PushDoubleRegisterLocal(src);
+  emit_op(WasmByte::kF64Ne);
+  BranchIf(fail);
+  PushRegisterLocal(dst);
+  emit_op(WasmByte::kI32Eqz);
+  PushDoubleRegisterLocal(src);
+  emit_op(WasmByte::kI64ReinterpretF64);
+  I64Const(0);
+  emit_op(WasmByte::kI64LtS);
+  emit_op(WasmByte::kI32And);
+  BranchIf(fail);
+}
+
+void MaglevAssembler::TryChangeFloat64ToIndex(Register result,
+                                              DoubleRegister value,
+                                              Label* success, Label* fail) {
+  PushDoubleRegisterLocal(value);
+  emit_op(WasmNumericOpcode::kI32TruncSatF64S);
+  PopResultToRegister(result);
+  PushRegisterLocal(result);
+  emit_op(WasmByte::kF64ConvertI32S);
+  PushDoubleRegisterLocal(value);
+  emit_op(WasmByte::kF64Ne);
+  BranchIf(fail);
+  Jump(success);
+}
+
+void MaglevAssembler::Move(ExternalReference dst, int32_t imm) {
+  TemporaryRegisterScope temps(this);
+  Register scratch_imm = temps.AcquireScratch();
+  Register scratch_dst = temps.AcquireScratch();
+  Move(scratch_imm, imm);
+  Move(scratch_dst, dst);
+  StoreWord(scratch_dst, 0, scratch_imm);
+}
+
+#undef __
+
+}
+}
+}
