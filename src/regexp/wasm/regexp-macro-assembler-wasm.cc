@@ -135,7 +135,7 @@ void RegExpMacroAssemblerWasm::CheckCharacter(uint32_t c, Label* on_equal) {
 
 void RegExpMacroAssemblerWasm::CheckCharacterGT(base::uc16 limit,
                                                 Label* on_greater) {
-  PushCompare(current_character(), limit, WasmByte::kI32GtS);
+  PushCompare(current_character(), limit, WasmByte::kI32GtU);
   BranchOrBacktrack(on_greater);
 }
 
@@ -156,7 +156,7 @@ void RegExpMacroAssemblerWasm::CheckNotAtStart(int cp_offset,
 
 void RegExpMacroAssemblerWasm::CheckCharacterLT(base::uc16 limit,
                                                 Label* on_less) {
-  PushCompare(current_character(), limit, WasmByte::kI32LtS);
+  PushCompare(current_character(), limit, WasmByte::kI32LtU);
   BranchOrBacktrack(on_less);
 }
 
@@ -607,6 +607,9 @@ DirectHandle<HeapObject> RegExpMacroAssemblerWasm::GetCode(
     __ LoadAddress(w0, ExternalReference::address_of_jslimit(isolate()));
     __ LoadSystemPointer(w0, w0, 0);
     PushCompare(kStackPointerRegister, w0, WasmByte::kI32LeU);
+    __ PushHostStackAvailable();
+    __ emit_op(WasmByte::kI32Eqz);
+    __ emit_op(WasmByte::kI32Or);
     __ BranchIf(&stack_limit_hit);
     __ Sub(w0, kStackPointerRegister, w0);
     PushCompare(w0, extra_space_for_variables, WasmByte::kI32GeU);
@@ -1060,6 +1063,8 @@ void RegExpMacroAssemblerWasm::CheckPreemption() {
   __ LoadAddress(w0, ExternalReference::address_of_jslimit(isolate()));
   __ LoadSystemPointer(w0, w0, 0);
   PushCompare(kStackPointerRegister, w0, WasmByte::kI32GtU);
+  __ PushHostStackAvailable();
+  __ emit_op(WasmByte::kI32And);
   __ BranchIf(&no_preemption);
   SafeCall(&check_preempt_label_);
   __ bind(&no_preemption);
