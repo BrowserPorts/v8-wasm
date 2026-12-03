@@ -23,9 +23,12 @@
 #include "src/heap/memory-chunk.h"
 #include "src/numbers/conversions-inl.h"
 #include "src/objects/fixed-array-inl.h"
+#include "src/objects/instance-type.h"
 #include "src/objects/instruction-stream.h"
 #include "src/objects/js-function.h"
+#include "src/objects/map.h"
 #include "src/objects/smi.h"
+#include "src/runtime/runtime.h"
 #include "src/sandbox/js-dispatch-table-inl.h"
 #include "src/wasm/wasm-code-pointer-table.h"
 
@@ -517,6 +520,13 @@ void MacroAssembler::SmiUntag(Register value) {
   PopResultToRegister(value);
 }
 
+void MacroAssembler::SmiUntag(Register destination, Register value) {
+  PushRegisterLocal(value);
+  I32Const(kSmiTagSize + kSmiShiftSize);
+  emit_op(WasmByte::kI32ShrS);
+  PopResultToRegister(destination);
+}
+
 void MacroAssembler::SmiToInt32(Register value) { SmiUntag(value); }
 
 void MacroAssembler::SmiUntagField(Register destination, Register object,
@@ -556,6 +566,73 @@ void MacroAssembler::Drop(int count) {
     AddPointerImm(kStackPointerRegister, kStackPointerRegister,
                   count * kSystemPointerSize);
   }
+}
+
+void MacroAssembler::DropArguments(Register count) {
+  CalcScaledAddress(kStackPointerRegister, kStackPointerRegister, count,
+                    kSystemPointerSizeLog2);
+}
+
+void MacroAssembler::AssertSmi(Register object) {
+  if (!v8_flags.debug_code) return;
+  CheckSmi(object);
+  emit_op(WasmByte::kI32Eqz);
+  If();
+  Abort(AbortReason::kOperandIsNotASmi);
+  End();
+}
+
+void MacroAssembler::AssertMap(Register object) {
+  if (!v8_flags.debug_code) return;
+  CheckSmi(object);
+  If();
+  Abort(AbortReason::kOperandIsNotAMap);
+  End();
+  LoadMap(w15, object);
+  Load(w15, w15, offsetof(Map, instance_type_) - kHeapObjectTag,
+       WasmByte::kI32Load16U, 1);
+  PushRegisterLocal(w15);
+  I32Const(MAP_TYPE);
+  emit_op(WasmByte::kI32Ne);
+  If();
+  Abort(AbortReason::kOperandIsNotAMap);
+  End();
+}
+
+void MacroAssembler::AssertFeedbackCell(Register object, Register scratch) {
+  if (!v8_flags.debug_code) return;
+  DCHECK(!AreAliased(object, scratch));
+  CheckSmi(object);
+  If();
+  Abort(AbortReason::kExpectedFeedbackCell);
+  End();
+  LoadMap(scratch, object);
+  Load(scratch, scratch, offsetof(Map, instance_type_) - kHeapObjectTag,
+       WasmByte::kI32Load16U, 1);
+  PushRegisterLocal(scratch);
+  I32Const(FEEDBACK_CELL_TYPE);
+  emit_op(WasmByte::kI32Ne);
+  If();
+  Abort(AbortReason::kExpectedFeedbackCell);
+  End();
+}
+
+void MacroAssembler::AssertFeedbackVector(Register object, Register scratch) {
+  if (!v8_flags.debug_code) return;
+  DCHECK(!AreAliased(object, scratch));
+  CheckSmi(object);
+  If();
+  Abort(AbortReason::kExpectedFeedbackVector);
+  End();
+  LoadMap(scratch, object);
+  Load(scratch, scratch, offsetof(Map, instance_type_) - kHeapObjectTag,
+       WasmByte::kI32Load16U, 1);
+  PushRegisterLocal(scratch);
+  I32Const(FEEDBACK_VECTOR_TYPE);
+  emit_op(WasmByte::kI32Ne);
+  If();
+  Abort(AbortReason::kExpectedFeedbackVector);
+  End();
 }
 
 void MacroAssembler::PushRegisterLocal(Register reg, uint32_t bank) {
@@ -612,6 +689,8 @@ void MacroAssembler::Move(Register dst, Register src, uint32_t bank) {
   PushRegisterLocal(src, bank);
   PopResultToRegister(dst, bank);
 }
+
+void MacroAssembler::Move(Register dst, MemOperand src) { LoadWord(dst, src); }
 
 void MacroAssembler::Move(Register dst, int32_t value) {
   I32Const(value);
@@ -861,8 +940,26 @@ void MacroAssembler::LoadWord(Register dst, Register base, int32_t offset) {
   Load(dst, base, offset, WasmByte::kI32Load, 2);
 }
 
+void MacroAssembler::LoadWord(Register dst, MemOperand src) {
+  if (!src.has_index()) {
+    LoadWord(dst, src.base(), src.offset());
+    return;
+  }
+  CalcScaledAddress(w15, src.base(), src.index(), src.shift());
+  LoadWord(dst, w15, src.offset());
+}
+
 void MacroAssembler::StoreWord(Register base, int32_t offset, Register value) {
   Store(base, offset, value, WasmByte::kI32Store, 2);
+}
+
+void MacroAssembler::StoreWord(MemOperand dst, Register value) {
+  if (!dst.has_index()) {
+    StoreWord(dst.base(), dst.offset(), value);
+    return;
+  }
+  CalcScaledAddress(w15, dst.base(), dst.index(), dst.shift());
+  StoreWord(w15, dst.offset(), value);
 }
 
 void MacroAssembler::Load(Register dst, Register base, int32_t offset,
@@ -1037,6 +1134,21 @@ void MacroAssembler::CallBuiltin(Builtin builtin) {
 
 void MacroAssembler::CallBuiltinWithPublishedCallerPc(Builtin builtin) {
   Call(static_cast<uint32_t>(Builtins::ToInt(builtin)));
+}
+
+void MacroAssembler::CallRuntime(Runtime::FunctionId fid, int num_arguments) {
+  const Runtime::Function* f = Runtime::FunctionForId(fid);
+  DCHECK(f->nargs == -1 || f->nargs == num_arguments);
+  Move(kRuntimeCallArgCountRegister, num_arguments);
+  IndirectLoadExternalReference(kRuntimeCallFunctionRegister,
+                                ExternalReference::Create(fid));
+  PushUniformBuiltinArgs();
+  CallBuiltin(Builtins::CEntry(f->result_size, ArgvMode::kStack));
+  PopResultToRegister(kReturnRegister0);
+  if (f->result_size == 2) {
+    GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+    PopResultToRegister(kReturnRegister1);
+  }
 }
 
 void MacroAssembler::CallCFunction(uint32_t type_index) {
@@ -1321,6 +1433,172 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
   emit_op(WasmByte::kI32LtU);
   emit_op(WasmByte::kI32And);
   BrIf(ok_depth);
+}
+
+void MacroAssembler::PushCondition(Condition cc, Register lhs,
+                                   const Operand& rhs) {
+  PushRegisterLocal(lhs);
+  if (rhs.is_reg()) {
+    PushRegisterLocal(rhs.rm());
+  } else {
+    I32Const(static_cast<int32_t>(rhs.immediate()));
+  }
+  switch (cc) {
+    case kEqual:
+      emit_op(WasmByte::kI32Eq);
+      break;
+    case kNotEqual:
+      emit_op(WasmByte::kI32Ne);
+      break;
+    case kLessThan:
+      emit_op(WasmByte::kI32LtS);
+      break;
+    case kGreaterThanEqual:
+      emit_op(WasmByte::kI32GeS);
+      break;
+    case kLessThanEqual:
+      emit_op(WasmByte::kI32LeS);
+      break;
+    case kGreaterThan:
+      emit_op(WasmByte::kI32GtS);
+      break;
+    case kUnsignedLessThan:
+      emit_op(WasmByte::kI32LtU);
+      break;
+    case kUnsignedGreaterThanEqual:
+      emit_op(WasmByte::kI32GeU);
+      break;
+    case kUnsignedLessThanEqual:
+      emit_op(WasmByte::kI32LeU);
+      break;
+    case kUnsignedGreaterThan:
+      emit_op(WasmByte::kI32GtU);
+      break;
+  }
+}
+
+void MacroAssembler::CompareAndBranch(Condition cc, Register lhs,
+                                      const Operand& rhs, Label* target) {
+  PushCondition(cc, lhs, rhs);
+  BranchIf(target);
+}
+
+void MacroAssembler::LoadWeakValue(Register out, Register in,
+                                   Label* target_if_cleared) {
+  PushRegisterLocal(in);
+  I32Const(static_cast<int32_t>(kClearedWeakHeapObjectLower32));
+  emit_op(WasmByte::kI32Eq);
+  BranchIf(target_if_cleared);
+  PushRegisterLocal(in);
+  I32Const(~kWeakHeapObjectMask);
+  emit_op(WasmByte::kI32And);
+  PopResultToRegister(out);
+}
+
+void MacroAssembler::Switch(Register, Register value, int case_value_base,
+                            Label** labels, int num_labels) {
+  constexpr int kMaxChunk = 64;
+  if (num_labels <= 0) return;
+  for (int start = 0; start < num_labels; start += kMaxChunk) {
+    const int count = std::min(kMaxChunk, num_labels - start);
+    Block();
+    for (int i = 0; i < count; ++i) Block();
+    PushRegisterLocal(value);
+    const int base = case_value_base + start;
+    if (base != 0) {
+      I32Const(base);
+      emit_op(WasmByte::kI32Sub);
+    }
+    std::vector<uint32_t> targets(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) targets[i] = static_cast<uint32_t>(i);
+    BrTable(base::VectorOf(targets), static_cast<uint32_t>(count));
+    for (int i = 0; i < count; ++i) {
+      End();
+      jmp(labels[start + i]);
+    }
+    End();
+  }
+}
+
+void MacroAssembler::BeginBaselineDispatch() {
+  DCHECK_EQ(1, control_depth());
+  ChargeHostFrame();
+  SaveHostStackUsed();
+  ReadResumeSegmentToState();
+  Loop();
+  Block();
+  TryTable(WasmValType::kVoid, CatchKind::kCatch,
+           wasm_builtin_abi::kExceptionTagIndex, 0);
+  BeginLabelDispatch(kStateLocal, true);
+}
+
+void MacroAssembler::EnterBaselineFrame() {
+  SubImm(kStackPointerRegister, kStackPointerRegister, kPCOnStackSize);
+  PushRegisterLocal(kStackPointerRegister);
+  GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  MemOp(WasmByte::kI32Store, 2, 0);
+  PushWord(kFramePointerRegister);
+  Move(kFramePointerRegister, kStackPointerRegister);
+}
+
+void MacroAssembler::FinishBaselineDispatch(int frame_size) {
+  EndLabelDispatch();
+  End();
+  Trap();
+  End();
+  RestoreHostStackUsed();
+  SubImm(kStackPointerRegister, kFramePointerRegister,
+         InterpreterFrameConstants::kFixedFrameSizeFromFp + frame_size);
+  LoadWord(kContextRegister, kFramePointerRegister,
+           StandardFrameConstants::kContextOffset);
+#ifndef V8_JITLESS
+  LoadWord(w14, kRootRegister,
+           IsolateData::GetOffset(IsolateFieldId::kException));
+  CheckSmi(w14);
+  emit_op(WasmByte::kI32Eqz);
+  If();
+  LoadMap(w15, w14);
+  Load(w15, w15, offsetof(Map, instance_type_) - kHeapObjectTag,
+       WasmByte::kI32Load16U, 1);
+  PushRegisterLocal(w15);
+  I32Const(CODE_TYPE);
+  emit_op(WasmByte::kI32Eq);
+  If();
+  LoadRoot(w15, RootIndex::kTheHoleValue);
+  StoreWord(kRootRegister, IsolateData::GetOffset(IsolateFieldId::kException),
+            w15);
+  LoadSystemPointer(kJavaScriptCallCodeStartRegister, w14,
+                    Code::kInstructionStartOffset - kHeapObjectTag);
+  LoadWord(kJSFunctionRegister, kFramePointerRegister,
+           StandardFrameConstants::kFunctionOffset);
+  LoadWord(kJavaScriptCallArgCountRegister, kFramePointerRegister,
+           StandardFrameConstants::kArgCOffset);
+  ReleaseHostFrame();
+  PushUniformBuiltinArgs();
+  TailCall(kJavaScriptCallCodeStartRegister);
+  End();
+  End();
+#endif
+  CallRuntime(Runtime::kBaselineFindExceptionHandler, 0);
+  LoadRoot(w15, RootIndex::kTerminationException);
+  PushRegisterLocal(kReturnRegister0);
+  PushRegisterLocal(w15);
+  emit_op(WasmByte::kI32Eq);
+  If();
+  ReleaseHostFrame();
+  PushUniformBuiltinArgs();
+  TailCallBuiltin(Builtin::kRestartFrameTrampoline);
+  End();
+  LoadWord(kContextRegister, kFramePointerRegister,
+           StandardFrameConstants::kContextOffset);
+  SmiUntag(kReturnRegister1);
+  PushRegisterLocal(kReturnRegister1);
+  LocalSet(kStateLocal);
+  Br(0);
+  End();
+  Trap();
+  FinishUniformBody();
+  End();
 }
 
 void MacroAssembler::BeginBlockGraph(

@@ -26,6 +26,10 @@
 #include "src/runtime/runtime-utils.h"
 #include "src/utils/ostreams.h"
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
+
 namespace v8 {
 namespace internal {
 
@@ -113,6 +117,43 @@ RUNTIME_FUNCTION(Runtime_InterpreterFindExceptionHandler) {
   isolate->set_context(context);
   isolate->clear_internal_exception();
   return exception;
+}
+
+RUNTIME_FUNCTION_RETURN_PAIR(Runtime_BaselineFindExceptionHandler) {
+  SealHandleScope shs(isolate);
+  DCHECK_EQ(0, args.length());
+  isolate->clear_topmost_script_having_context();
+  Tagged<Object> exception = isolate->exception();
+  ReadOnlyRoots roots(isolate);
+  JavaScriptStackFrameIterator it(isolate);
+  if (it.done() || !it.frame()->is_baseline()) {
+    return MakePair(roots.exception(), Smi::zero());
+  }
+  if (isolate->debug()->ShouldRestartFrame(it.frame()->id())) {
+    isolate->CancelTerminateExecution();
+    isolate->debug()->clear_restart_frame();
+    return MakePair(roots.termination_exception(), Smi::zero());
+  }
+  if (!isolate->is_catchable_by_javascript(exception)) {
+    return MakePair(roots.exception(), Smi::zero());
+  }
+  BaselineFrame* frame = BaselineFrame::cast(it.frame());
+  int context_register = 0;
+  int handler_offset =
+      frame->LookupExceptionHandlerInTable(&context_register, nullptr);
+  if (handler_offset < 0) {
+    return MakePair(roots.exception(), Smi::zero());
+  }
+  Tagged<Context> context =
+      Cast<Context>(frame->ReadInterpreterRegister(context_register));
+  frame->PatchContext(context);
+  isolate->set_context(context);
+  isolate->clear_internal_exception();
+  Tagged<Code> code = frame->LookupCode();
+  intptr_t pc_offset = frame->GetPCForBytecodeOffset(handler_offset);
+  uint32_t segment =
+      CodeDispatch::ResumeSegmentForPc(code->instruction_start() + pc_offset);
+  return MakePair(exception, Smi::FromInt(static_cast<int>(segment)));
 }
 #endif
 

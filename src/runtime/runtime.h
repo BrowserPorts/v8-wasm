@@ -324,7 +324,8 @@ constexpr bool CanTriggerGC(T... properties) {
 
 #if V8_TARGET_ARCH_WASM
 #define FOR_EACH_INTRINSIC_TARGET_ARCH_WASM(F, I) \
-  F(InterpreterFindExceptionHandler, 0, 1)
+  F(InterpreterFindExceptionHandler, 0, 1)        \
+  F(BaselineFindExceptionHandler, 0, 2)
 #else
 #define FOR_EACH_INTRINSIC_TARGET_ARCH_WASM(F, I)
 #endif

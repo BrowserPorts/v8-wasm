@@ -5544,6 +5544,12 @@ v8_header_set("v8_internal_headers") {
       "src/regexp/wasm/regexp-macro-assembler-wasm.h",
       "src/wasm/baseline/wasm/liftoff-assembler-wasm-inl.h",
     ]
+    if (v8_enable_sparkplug) {
+      sources += [
+        "src/baseline/wasm/baseline-assembler-wasm-inl.h",
+        "src/baseline/wasm/baseline-compiler-wasm-inl.h",
+      ]
+    }
   }
 
   frameworks = []

@@ -107,13 +107,30 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
                                         Register interpreter_data);
   void SmiTag(Register value);
   void SmiUntag(Register value);
+  void SmiUntag(Register destination, Register value);
   void SmiToInt32(Register value);
   void SmiUntagField(Register destination, Register object, int offset);
   void CheckSmi(Register value);
   void SmiAddConstant(Register object, int offset, Tagged<Smi> constant);
+  void AssertSmi(Register object);
+  void AssertMap(Register object);
+  void AssertFeedbackCell(Register object, Register scratch);
+  void AssertFeedbackVector(Register object, Register scratch);
+  template <typename Field>
+  void DecodeField(Register reg) {
+    PushRegisterLocal(reg);
+    if (Field::kShift != 0) {
+      I32Const(Field::kShift);
+      emit_op(WasmByte::kI32ShrU);
+    }
+    I32Const(static_cast<int32_t>(Field::kMask >> Field::kShift));
+    emit_op(WasmByte::kI32And);
+    PopResultToRegister(reg);
+  }
   void Push(Tagged<Smi> smi);
   void Push(Handle<HeapObject> object);
   void Drop(int count);
+  void DropArguments(Register count);
 
   void PushRegisterLocal(Register reg, uint32_t bank = kI32Bank);
   void PushDoubleRegisterLocal(DoubleRegister reg);
@@ -125,6 +142,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   bool uses_simd128_registers() const { return uses_simd128_registers_; }
 
   void Move(Register dst, Register src, uint32_t bank = kI32Bank);
+  void Move(Register dst, MemOperand src);
   void Move(Register dst, int32_t value);
   void Move(Register dst, int64_t value);
   void Move(Register dst, Tagged<Smi> smi);
@@ -164,7 +182,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void TruncateDoubleToI(Register result, DoubleRegister input);
 
   void LoadWord(Register dst, Register base, int32_t offset);
+  void LoadWord(Register dst, MemOperand src);
   void StoreWord(Register base, int32_t offset, Register value);
+  void StoreWord(MemOperand dst, Register value);
   void Load(Register dst, Register base, int32_t offset, WasmByte op,
             uint32_t align_log2, uint32_t bank = kI32Bank);
   void LoadFp(DoubleRegister dst, Register base, int32_t offset, WasmByte op,
@@ -193,6 +213,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void CallBuiltinEntry(Register entry);
   void CallBuiltin(Builtin builtin);
   void CallBuiltinWithPublishedCallerPc(Builtin builtin);
+  void CallRuntime(Runtime::FunctionId fid, int num_arguments);
   void CallCFunction(uint32_t type_index);
   void TailCall(Register target);
   void TailCallBuiltinEntry(Register entry);
@@ -233,6 +254,16 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
                            Builtin barrier);
   void PreCheckSkippedWriteBarrier(Register object, Register value,
                                    Register scratch, uint32_t ok_depth);
+
+  void PushCondition(Condition cc, Register lhs, const Operand& rhs);
+  void CompareAndBranch(Condition cc, Register lhs, const Operand& rhs,
+                        Label* target);
+  void LoadWeakValue(Register out, Register in, Label* target_if_cleared);
+  void Switch(Register scratch, Register value, int case_value_base,
+              Label** labels, int num_labels);
+  void BeginBaselineDispatch();
+  void EnterBaselineFrame();
+  void FinishBaselineDispatch(int frame_size);
 
   void BeginBlockGraph(uint32_t block_count,
                        const std::vector<std::pair<uint32_t, uint32_t>>& edges);

@@ -58,6 +58,8 @@
 #include "src/baseline/mips64/baseline-compiler-mips64-inl.h"
 #elif V8_TARGET_ARCH_LOONG64
 #include "src/baseline/loong64/baseline-compiler-loong64-inl.h"
+#elif V8_TARGET_ARCH_WASM
+#include "src/baseline/wasm/baseline-compiler-wasm-inl.h"
 #else
 #error Unsupported target architecture.
 #endif
@@ -351,6 +353,9 @@ void BaselineCompiler::GenerateCode() {
       VisitSingleBytecode();
       AddPosition();
     }
+#if V8_TARGET_ARCH_WASM
+    __ masm() -> FinishBaselineDispatch(bytecode_->frame_size());
+#endif
   }
 }
 

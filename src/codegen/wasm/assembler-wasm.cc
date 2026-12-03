@@ -526,6 +526,11 @@ void Assembler::bind(Label* label) {
     const DispatchChunk chunk = dispatch_chunks_.back();
     DCHECK_EQ(control_depth_, chunk.loop_depth + chunk.capacity -
                                   (segment - 1 - chunk.first_segment));
+    if (record_dispatch_segments_) {
+      RecordRelocInfo(
+          RelocInfo::WASM_ABI_REFERENCE,
+          static_cast<intptr_t>(WasmRelocation::Kind::kSegmentStart));
+    }
     if (segment < chunk.first_segment + chunk.capacity) {
       End();
     } else {
@@ -535,11 +540,6 @@ void Assembler::bind(Label* label) {
       OpenDispatchChunk(segment);
     }
     dispatch_segment_positions_.push_back(pc_offset());
-    if (record_dispatch_segments_) {
-      RecordRelocInfo(
-          RelocInfo::WASM_ABI_REFERENCE,
-          static_cast<intptr_t>(WasmRelocation::Kind::kSegmentStart));
-    }
   }
   ResolveDispatchLinks(label, segment);
   label->bind_to(pc_offset());

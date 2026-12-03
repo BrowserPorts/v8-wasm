@@ -286,21 +286,52 @@ inline constexpr WasmPointerOps kWasmPointerOps =
                          WasmByte::kI32LeU,      WasmByte::kI32GeU,
                          kSystemPointerSizeLog2, wasm::kPaddedVarInt32Size};
 
-class Operand {
+class MemOperand {
  public:
-  constexpr Operand(Register base, int32_t offset)
-      : base_(base), index_(no_reg), offset_(offset) {}
-  constexpr Operand(Register base, Register index, int32_t offset)
-      : base_(base), index_(index), offset_(offset) {}
+  constexpr explicit MemOperand(Register base, int32_t offset = 0)
+      : base_(base), index_(no_reg), offset_(offset), shift_(0) {}
+  constexpr MemOperand(Register base, Register index, int32_t offset = 0,
+                       uint8_t shift = 0)
+      : base_(base), index_(index), offset_(offset), shift_(shift) {}
 
   constexpr Register base() const { return base_; }
   constexpr Register index() const { return index_; }
   constexpr int32_t offset() const { return offset_; }
+  constexpr uint8_t shift() const { return shift_; }
+  constexpr bool has_index() const { return index_ != no_reg; }
 
  private:
   Register base_;
   Register index_;
   int32_t offset_;
+  uint8_t shift_;
+};
+
+constexpr MemOperand FieldMemOperand(Register base, int32_t offset) {
+  return MemOperand(base, offset - kHeapObjectTag);
+}
+
+class Operand {
+ public:
+  constexpr explicit Operand(Register rm)
+      : rm_(rm), immediate_(0), is_reg_(true) {}
+  constexpr explicit Operand(int32_t immediate)
+      : rm_(no_reg), immediate_(immediate), is_reg_(false) {}
+  constexpr explicit Operand(intptr_t immediate)
+      : rm_(no_reg), immediate_(immediate), is_reg_(false) {}
+  explicit Operand(Tagged<Smi> value)
+      : rm_(no_reg),
+        immediate_(static_cast<intptr_t>(value.ptr())),
+        is_reg_(false) {}
+
+  constexpr bool is_reg() const { return is_reg_; }
+  constexpr Register rm() const { return rm_; }
+  constexpr intptr_t immediate() const { return immediate_; }
+
+ private:
+  Register rm_;
+  intptr_t immediate_;
+  bool is_reg_;
 };
 
 class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {

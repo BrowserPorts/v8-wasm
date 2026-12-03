@@ -20,6 +20,10 @@
 #include "src/objects/js-function-inl.h"
 #include "src/utils/locked-queue-inl.h"
 
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
+
 namespace v8 {
 namespace internal {
 namespace baseline {
@@ -313,6 +317,9 @@ void BaselineBatchCompiler::EnsureQueueCapacity() {
 }
 
 void BaselineBatchCompiler::CompileBatch(DirectHandle<JSFunction> function) {
+#if V8_TARGET_ARCH_WASM
+  CodeDispatch::BatchScope dispatch_batch;
+#endif
   {
     IsCompiledScope is_compiled_scope(
         function->shared()->is_compiled_scope(isolate_));

@@ -28,6 +28,17 @@ enum Condition : int {
 
   kZero = kEqual,
   kNotZero = kNotEqual,
+
+  eq = kEqual,
+  ne = kNotEqual,
+  lt = kLessThan,
+  ge = kGreaterThanEqual,
+  le = kLessThanEqual,
+  gt = kGreaterThan,
+  lo = kUnsignedLessThan,
+  hs = kUnsignedGreaterThanEqual,
+  ls = kUnsignedLessThanEqual,
+  hi = kUnsignedGreaterThan,
 };
 
 constexpr Condition NegateCondition(Condition cond) {
