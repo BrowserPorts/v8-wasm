@@ -177,7 +177,11 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
     PopResultToRegister(reg);
   }
   void Push(Tagged<Smi> smi);
+  void Push(Tagged<TaggedIndex> value) {
+    PushImm32(static_cast<int32_t>(value.ptr()));
+  }
   void Push(Handle<HeapObject> object);
+  void DecompressTagged(Register dst, Register src) { Move(dst, src); }
   void Drop(int count);
   void DropArguments(Register count);
 
@@ -313,6 +317,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void ReenterWasmCodeDispatch();
   void FinishWasmCodeBody();
   void ReadResumeSegmentToState();
+  void PushStateLocal() { LocalGet(kStateLocal); }
   void SetResumeSegment(Register segment);
   void ClearResumeSegment();
   void RecordCallSiteHandler();

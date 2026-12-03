@@ -278,6 +278,9 @@ inline WasmByte I32CompareOp(Condition cond) {
       return WasmByte::kI32GtU;
     case kUnsignedGreaterThanEqual:
       return WasmByte::kI32GeU;
+    case kOverflow:
+    case kNoOverflow:
+      UNREACHABLE();
   }
   UNREACHABLE();
 }
@@ -304,6 +307,9 @@ inline WasmByte I64CompareOp(Condition cond) {
       return WasmByte::kI64GtU;
     case kUnsignedGreaterThanEqual:
       return WasmByte::kI64GeU;
+    case kOverflow:
+    case kNoOverflow:
+      UNREACHABLE();
   }
   UNREACHABLE();
 }
@@ -326,6 +332,9 @@ inline WasmByte FloatCompareOp(Condition cond, bool is_f32) {
     case kGreaterThanEqual:
     case kUnsignedGreaterThanEqual:
       return is_f32 ? WasmByte::kF32Ge : WasmByte::kF64Ge;
+    case kOverflow:
+    case kNoOverflow:
+      UNREACHABLE();
   }
   UNREACHABLE();
 }
@@ -677,7 +686,7 @@ inline void CallVerifySkippedWriteBarrier(LiftoffAssembler* assm,
 void LiftoffAssembler::CodeEntry() {
   EmitWasmCodePrologue();
   ReadResumeSegmentToState();
-  LocalGet(kStateLocal);
+  PushStateLocal();
   emit_op(WasmByte::kI32Eqz);
   If();
 }

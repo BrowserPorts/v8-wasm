@@ -324,10 +324,12 @@ constexpr bool CanTriggerGC(T... properties) {
 
 #if V8_TARGET_ARCH_WASM
 #define FOR_EACH_INTRINSIC_TARGET_ARCH_WASM(F, I) \
-  F(InterpreterFindExceptionHandler, 0, 1)        \
+  F(InterpreterFindExceptionHandler, 0, 1)
+#define FOR_EACH_INTRINSIC_TARGET_ARCH_WASM_RETURN_PAIR(F, I) \
   F(BaselineFindExceptionHandler, 0, 2)
 #else
 #define FOR_EACH_INTRINSIC_TARGET_ARCH_WASM(F, I)
+#define FOR_EACH_INTRINSIC_TARGET_ARCH_WASM_RETURN_PAIR(F, I)
 #endif
 
 #define FOR_EACH_INTRINSIC_LITERALS(F, I) \
@@ -850,7 +852,8 @@ constexpr bool CanTriggerGC(T... properties) {
 
 #define FOR_EACH_INTRINSIC_RETURN_PAIR_IMPL(F, I) \
   F(DebugBreakOnBytecode, 1, 2)                   \
-  F(LoadLookupSlotForCall, 1, 2)
+  F(LoadLookupSlotForCall, 1, 2)                  \
+  FOR_EACH_INTRINSIC_TARGET_ARCH_WASM_RETURN_PAIR(F, I)
 
 // Most intrinsics are implemented in the runtime/ directory, but ICs are
 // implemented in ic.cc for now.

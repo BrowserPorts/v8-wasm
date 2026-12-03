@@ -502,7 +502,7 @@ void MaglevAssembler::TryChangeFloat64ToIndex(Register result,
 }
 
 void MaglevAssembler::Move(ExternalReference dst, int32_t imm) {
-  LoadAddress(w15, dst);
+  MacroAssembler::LoadAddress(w15, dst);
   PushRegisterLocal(w15);
   I32Const(imm);
   MemOp(WasmByte::kI32Store, 2, 0);
