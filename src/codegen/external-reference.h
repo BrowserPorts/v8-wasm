@@ -96,6 +96,7 @@ enum class IsolateFieldId : uint8_t;
   V(restart_frame_lazy_deopt_exit_function, "RestartFrameLazyDeoptExit")     \
   V(wasm_code_start_for_pc_function, "CodeDispatch::CodeStartForPc")         \
   V(wasm_resume_segment_for_pc_function, "CodeDispatch::ResumeSegmentForPc") \
+  V(wasm_find_exception_handler_function, "WasmFindExceptionHandler")        \
   V(maglev_find_exception_handler_function, "MaglevFindExceptionHandler")
 #else
 #define EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_WASM_JIT(V)

@@ -7,6 +7,7 @@
 
 #include "src/base/logging.h"
 #include "src/baseline/baseline-compiler.h"
+#include "src/codegen/wasm/builtin-abi-wasm.h"
 
 namespace v8 {
 namespace internal {
@@ -25,6 +26,8 @@ void BaselineCompiler::Prologue() {
   CallBuiltin<Builtin::kBaselineOutOfLinePrologue>(
       kContextRegister, kJSFunctionRegister, kJavaScriptCallArgCountRegister,
       max_frame_size, kJavaScriptCallNewTargetRegister, bytecode_);
+  __ masm() -> GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+  __ masm() -> PopResultToRegister(kJavaScriptCallNewTargetRegister);
   PrologueFillFrame();
 }
 
@@ -89,8 +92,8 @@ void BaselineCompiler::VerifyFrameSize() {
 
 #undef __
 
-}  // namespace baseline
-}  // namespace internal
-}  // namespace v8
+}
+}
+}
 
-#endif  // V8_BASELINE_WASM_BASELINE_COMPILER_WASM_INL_H_
+#endif

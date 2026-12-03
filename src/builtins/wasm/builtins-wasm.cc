@@ -1097,6 +1097,7 @@ void Builtins::Generate_InterpreterEntryTrampoline(
   __ If(WasmValType::kVoid);
   __ EnterFrame(StackFrame::INTERNAL);
   __ SmiTag(kJavaScriptCallArgCountRegister);
+  __ PushWord(kContextRegister);
   __ PushWord(kJavaScriptCallTargetRegister);
   __ PushWord(kJavaScriptCallNewTargetRegister);
   __ PushWord(kJavaScriptCallArgCountRegister);
@@ -1105,6 +1106,7 @@ void Builtins::Generate_InterpreterEntryTrampoline(
   __ PopWord(kJavaScriptCallArgCountRegister);
   __ PopWord(kJavaScriptCallNewTargetRegister);
   __ PopWord(kJavaScriptCallTargetRegister);
+  __ PopWord(kContextRegister);
   __ SmiUntag(kJavaScriptCallArgCountRegister);
   __ LeaveFrame(StackFrame::INTERNAL);
   __ LoadWord(w15, kJavaScriptCallTargetRegister,
@@ -1571,7 +1573,7 @@ void GenerateOnStackReplacement(MacroAssembler* masm) {
 }
 #endif
 
-}  // namespace
+}
 
 void Builtins::Generate_InterpreterOnStackReplacement(MacroAssembler* masm) {
 #ifdef V8_JITLESS
@@ -1603,6 +1605,8 @@ void Builtins::Generate_MaglevFunctionEntryStackCheck(MacroAssembler* masm,
   CallRuntime(masm, Runtime::kStackGuardWithGap, 1);
   if (save_new_target) {
     __ PopWord(kJavaScriptCallNewTargetRegister);
+    __ PushRegisterLocal(kJavaScriptCallNewTargetRegister);
+    __ GlobalSet(wasm_builtin_abi::kPairReturnGlobalIndex);
   }
   __ LeaveFrame(StackFrame::INTERNAL);
   __ PushRegisterLocal(kReturnRegister0);
@@ -1686,6 +1690,8 @@ void Builtins::Generate_BaselineOutOfLinePrologue(MacroAssembler* masm) {
   __ LeaveFrame(StackFrame::INTERNAL);
   __ End();
 
+  __ PushRegisterLocal(kJavaScriptCallNewTargetRegister);
+  __ GlobalSet(wasm_builtin_abi::kPairReturnGlobalIndex);
   __ LoadRoot(kInterpreterAccumulatorRegister, RootIndex::kUndefinedValue);
   __ PushRegisterLocal(kReturnRegister0);
 #endif
@@ -2969,11 +2975,17 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   const Register next_fp_slot = w3;
   const Register next_pc_slot = w4;
   const Register wasm_frame_slot = w5;
+  const Register new_target_slot = w6;
   StoreDeoptLoopState(masm, frame_slot, kFramePointerRegister);
   StoreDeoptLoopState(masm, pc_slot, top_pc);
   StoreDeoptLoopState(masm, stop_slot, stop_fp);
   __ Move(w15, 0);
   StoreDeoptLoopState(masm, wasm_frame_slot, w15);
+  __ LoadSystemPointer(
+      w15, frame,
+      FrameDescription::registers_offset() +
+          kJavaScriptCallNewTargetRegister.code() * kSystemPointerSize);
+  StoreDeoptLoopState(masm, new_target_slot, w15);
 
 #if V8_ENABLE_WEBASSEMBLY
   __ Move(kCArgRegs[0], top_pc);
@@ -3086,7 +3098,7 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   PushPcIsInBuiltin(masm, current_pc, Builtin::kBaselineOutOfLinePrologueDeopt);
   __ If(WasmValType::kVoid);
   __ Move(kFramePointerRegister, current_fp);
-  __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
+  LoadDeoptLoopState(masm, kJavaScriptCallNewTargetRegister, new_target_slot);
   __ PushUniformBuiltinArgs();
   __ CallBuiltin(Builtin::kBaselineOutOfLinePrologueDeopt);
   __ PopResultToRegister(kInterpreterAccumulatorRegister);
@@ -3126,7 +3138,6 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   __ Move(w15, 0);
   StoreDeoptLoopState(masm, wasm_frame_slot, w15);
   __ End();
-  __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
   __ PushUniformBuiltinArgs();
   __ PushRegisterLocal(w14);
   __ CallCallEntry();
@@ -3240,6 +3251,19 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   __ End();
   __ End();
   __ End();
+#if V8_ENABLE_WEBASSEMBLY
+  __ IndirectLoadExternalReference(kCArgRegs[0],
+                                   ExternalReference::isolate_address());
+  __ Move(kCArgRegs[1], current_pc);
+  CallCFunctionAt(masm,
+                  ExternalReference::wasm_find_exception_handler_function(), 2,
+                  MachineType::Pointer());
+  TestCondition(masm, kReturnRegister0, WasmByte::kI32Ne, 0);
+  __ If(WasmValType::kVoid);
+  StoreDeoptLoopState(masm, pc_slot, kReturnRegister0);
+  __ Br(3);
+  __ End();
+#endif
   __ Br(0);
   __ End();
   __ End();

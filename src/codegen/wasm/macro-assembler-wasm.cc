@@ -1541,7 +1541,6 @@ void MacroAssembler::ClearResumeSegment() {
 }
 
 void MacroAssembler::BeginWasmCodeDispatch() {
-  ReadResumeSegmentToState();
   Loop();
   wasm_code_reentry_depth_ = control_depth();
   Block();
@@ -1769,6 +1768,7 @@ void MacroAssembler::Switch(Register, Register value, int case_value_base,
 
 void MacroAssembler::BeginBaselineDispatch() {
   DCHECK_EQ(1, control_depth());
+  set_records_call_return_address(true);
   ChargeHostFrame();
   SaveHostStackUsed();
   ReadResumeSegmentToState();
@@ -1826,13 +1826,24 @@ void MacroAssembler::FinishBaselineDispatch(int frame_size) {
   End();
   End();
 #endif
-  CallRuntime(Runtime::kBaselineFindExceptionHandler, 0);
+  LocalGet(kCallReturnAddressLocal);
+  GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  Move(kRuntimeCallArgCountRegister, 0);
+  Move(kRuntimeCallArgvRegister, 0);
+  LoadAddress(kRuntimeCallFunctionRegister,
+              ExternalReference::Create(Runtime::kBaselineFindExceptionHandler));
+  PushUniformBuiltinArgs();
+  CallBuiltinWithPublishedCallerPc(Builtins::CEntry(2, ArgvMode::kStack));
+  PopResultToRegister(kReturnRegister0);
+  GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+  PopResultToRegister(kReturnRegister1);
   LoadRoot(w15, RootIndex::kTerminationException);
   PushRegisterLocal(kReturnRegister0);
   PushRegisterLocal(w15);
   emit_op(WasmByte::kI32Eq);
   If();
   ReleaseHostFrame();
+  AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
   PushUniformBuiltinArgs();
   TailCallBuiltin(Builtin::kRestartFrameTrampoline);
   End();
@@ -1845,6 +1856,7 @@ void MacroAssembler::FinishBaselineDispatch(int frame_size) {
   End();
   Trap();
   FinishUniformBody();
+  set_records_call_return_address(false);
   End();
 }
 

@@ -47,7 +47,7 @@ inline bool Clobbers(Register target, MemOperand op) {
 }
 #endif
 
-}  // namespace detail
+}
 
 #define __ masm_->
 
@@ -348,7 +348,7 @@ struct PopAllHelper<Register, T...> {
   }
 };
 
-}  // namespace detail
+}
 
 template <typename... T>
 int BaselineAssembler::Push(T... vals) {
@@ -612,8 +612,8 @@ inline void EnsureAccumulatorPreservedScope::AssertEqualToAccumulator(
   assembler_->masm()->End();
 }
 
-}  // namespace baseline
-}  // namespace internal
-}  // namespace v8
+}
+}
+}
 
-#endif  // V8_BASELINE_WASM_BASELINE_ASSEMBLER_WASM_INL_H_
+#endif

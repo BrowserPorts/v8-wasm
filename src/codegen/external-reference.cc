@@ -52,6 +52,7 @@
 #include "third_party/fp16/src/include/fp16.h"
 
 #if V8_ENABLE_WEBASSEMBLY
+#include "src/wasm/wasm-code-manager.h"
 #include "src/wasm/wasm-external-refs.h"
 #include "src/wasm/wasm-js.h"
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -631,6 +632,26 @@ int32_t MaglevFindExceptionHandler(Isolate* isolate, Address code_start,
       CodeDispatch::ResumeSegmentForPc(code_start + offset));
 }
 
+Address WasmFindExceptionHandler(Isolate* isolate, Address pc) {
+#if V8_ENABLE_WEBASSEMBLY
+  wasm::WasmCodeRefScope code_ref_scope;
+  wasm::WasmCode* code = wasm::GetWasmCodeManager()->LookupCode(isolate, pc);
+  if (code == nullptr || code->IsAnonymous() ||
+      code->handler_table_size() == 0) {
+    return kNullAddress;
+  }
+  HandlerTable table(code);
+  int pc_offset = static_cast<int>(pc - code->instruction_start());
+  int handler_offset = table.LookupReturn(pc_offset);
+  if (handler_offset < 0) return kNullAddress;
+  return code->instruction_start() + handler_offset;
+#else
+  USE(isolate);
+  USE(pc);
+  return kNullAddress;
+#endif
+}
+
 }  // namespace
 
 FUNCTION_REFERENCE(restart_frame_lazy_deopt_exit_function,
@@ -639,6 +660,8 @@ FUNCTION_REFERENCE(wasm_code_start_for_pc_function,
                    CodeDispatch::CodeStartForPc)
 FUNCTION_REFERENCE(wasm_resume_segment_for_pc_function,
                    CodeDispatch::ResumeSegmentForPc)
+FUNCTION_REFERENCE(wasm_find_exception_handler_function,
+                   WasmFindExceptionHandler)
 FUNCTION_REFERENCE(maglev_find_exception_handler_function,
                    MaglevFindExceptionHandler)
 #endif

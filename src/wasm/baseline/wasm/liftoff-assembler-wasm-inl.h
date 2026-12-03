@@ -674,9 +674,18 @@ inline void CallVerifySkippedWriteBarrier(LiftoffAssembler* assm,
 
 }  // namespace liftoff
 
-void LiftoffAssembler::CodeEntry() { EmitWasmCodePrologue(); }
+void LiftoffAssembler::CodeEntry() {
+  EmitWasmCodePrologue();
+  ReadResumeSegmentToState();
+  LocalGet(kStateLocal);
+  emit_op(WasmByte::kI32Eqz);
+  If();
+}
 
 int LiftoffAssembler::PrepareStackFrame() {
+  Else();
+  ChargeHostFrame();
+  End();
   SaveHostStackUsed();
   BeginWasmCodeDispatch();
   return ReserveStackFrame();
