@@ -3134,9 +3134,9 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   __ GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
   __ PopResultToRegister(kReturnRegister1);
   __ GlobalGet(wasm_builtin_abi::kFPReturn0GlobalIndex);
-  __ PopResultToDoubleRegister(kFpReturnRegisters[0]);
+  __ PopResultToDoubleRegister(wasm::kFpReturnRegisters[0]);
   __ GlobalGet(wasm_builtin_abi::kFPReturn1GlobalIndex);
-  __ PopResultToDoubleRegister(kFpReturnRegisters[1]);
+  __ PopResultToDoubleRegister(wasm::kFpReturnRegisters[1]);
   __ Br(1);
   __ End();
   __ PopWord(kReturnRegister1);

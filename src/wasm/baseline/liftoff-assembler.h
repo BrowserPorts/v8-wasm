@@ -737,8 +737,14 @@ class LiftoffAssembler : public MacroAssembler {
                               int32_t field_offset);
 
   enum Endianness { kNative, kLittle };
+#if V8_TARGET_ARCH_WASM
+  inline void EmitWriteBarrier(Register target_object,
+                               MemOperand store_location, Register stored_value,
+                               LiftoffRegList pinned);
+#else
   inline void EmitWriteBarrier(Register target_object, Operand store_location,
                                Register stored_value, LiftoffRegList pinned);
+#endif
   inline void StoreTaggedPointer(
       Register dst_addr, Register offset_reg, int32_t offset_imm, Register src,
       LiftoffRegList pinned, uint32_t* trapping_store_pc = nullptr,

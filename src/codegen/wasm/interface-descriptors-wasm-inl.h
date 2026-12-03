@@ -15,7 +15,7 @@ namespace v8 {
 namespace internal {
 
 constexpr auto CallInterfaceDescriptor::DefaultRegisterArray() {
-  auto registers = RegisterArray(w0, w1, w2, w3);
+  auto registers = RegisterArray(w0, w1, w2, w3, w5);
   static_assert(registers.size() == kMaxBuiltinRegisterParams);
   return registers;
 }
@@ -45,10 +45,10 @@ void StaticCallInterfaceDescriptor<DerivedDescriptor>::
   if (argc >= 2) DCHECK(allocatable_regs.has(w1));
   if (argc >= 3) DCHECK(allocatable_regs.has(w2));
   if (argc >= 4) DCHECK(allocatable_regs.has(w3));
-  if (argc >= 5) DCHECK(allocatable_regs.has(w4));
-  if (argc >= 6) DCHECK(allocatable_regs.has(w5));
-  if (argc >= 7) DCHECK(allocatable_regs.has(w6));
-  if (argc >= 8) DCHECK(allocatable_regs.has(w7));
+  if (argc >= 5) DCHECK(allocatable_regs.has(w5));
+  if (argc >= 6) DCHECK(allocatable_regs.has(w6));
+  if (argc >= 7) DCHECK(allocatable_regs.has(w7));
+  if (argc >= 8) DCHECK(allocatable_regs.has(w8));
 }
 #endif
 

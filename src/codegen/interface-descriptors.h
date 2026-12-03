@@ -375,9 +375,6 @@ class V8_EXPORT_PRIVATE CallDescriptors : public AllStatic {
 // refactoring the calling convention of other existing stubs.
 constexpr int kMaxBuiltinRegisterParams = 4;
 constexpr int kMaxTFSBuiltinRegisterParams = 3;
-#elif defined(V8_TARGET_ARCH_WASM)
-constexpr int kMaxBuiltinRegisterParams = 4;
-constexpr int kMaxTFSBuiltinRegisterParams = 3;
 #else
 constexpr int kMaxBuiltinRegisterParams = 5;
 constexpr int kMaxTFSBuiltinRegisterParams = kMaxBuiltinRegisterParams;

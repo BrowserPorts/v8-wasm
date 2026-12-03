@@ -20,11 +20,14 @@
 #include "src/codegen/wasm/assembler-wasm.h"
 #include "src/common/globals.h"
 #include "src/execution/frames.h"
+#include "src/execution/isolate-data.h"
 
 namespace v8 {
 namespace internal {
 
 struct MoveCycleState {};
+
+enum class StackLimitKind { kInterruptStackLimit, kRealStackLimit };
 
 class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
  public:
@@ -101,31 +104,49 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void LoadFromConstantsTable(Register destination, int constant_index) final;
 
   void LoadTaggedField(Register destination, Register object, int offset);
+  void LoadTaggedField(Register destination, MemOperand src);
+  void LoadTaggedRoot(Register destination, RootIndex index) {
+    LoadRoot(destination, index);
+  }
   void LoadMap(Register destination, Register object);
   void LoadNativeContextSlot(Register destination, int index);
   void LoadInterpreterDataBytecodeArray(Register destination,
                                         Register interpreter_data);
   void SmiTag(Register value);
+  void SmiTag(Register destination, Register value);
   void SmiUntag(Register value);
   void SmiUntag(Register destination, Register value);
   void SmiToInt32(Register value);
+  void SmiToInt32(Register destination, Register value);
   void SmiUntagField(Register destination, Register object, int offset);
+  void SmiUntagField(Register destination, MemOperand src);
   void CheckSmi(Register value);
   void SmiAddConstant(Register object, int offset, Tagged<Smi> constant);
   void AssertSmi(Register object);
   void AssertNotSmi(Register object,
                     AbortReason reason = AbortReason::kOperandIsASmi);
+  void AssertZeroExtended(Register) {}
   void AssertMap(Register object);
   void AssertFeedbackCell(Register object, Register scratch);
   void AssertFeedbackVector(Register object, Register scratch);
   void Assert(Condition cc, AbortReason reason);
   void Check(Condition cc, AbortReason reason);
   void CompareRoot(Register reg, RootIndex index);
+  void CompareTaggedRoot(Register reg, RootIndex index) {
+    CompareRoot(reg, index);
+  }
+  void CmpTagged(Register lhs, Register rhs);
+  void JumpIfEqual(Register reg, int32_t value, Label* target);
   void JumpIfRoot(Register reg, RootIndex index, Label* target);
   void JumpIfNotRoot(Register reg, RootIndex index, Label* target);
   void JumpIfSmi(Register value, Label* target);
   void JumpIfNotSmi(Register value, Label* target);
+  void JumpIfMarking(Label* is_marking,
+                     Label::Distance condition_met_distance = Label::kFar);
   void LoadStackLimit(Register dst, StackLimitKind kind);
+  MemOperand ExternalReferenceAsOperand(ExternalReference reference,
+                                        Register scratch);
+  MemOperand ExternalReferenceAsOperand(IsolateFieldId id);
   void AllocateStackSpace(int bytes);
   void AllocateStackSpace(Register bytes);
   void Push(Register value) { PushWord(value); }
@@ -140,6 +161,10 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   }
   void Push(DoubleRegister value);
   void Pop(DoubleRegister dst);
+  int PushAll(RegList registers);
+  int PopAll(RegList registers);
+  int PushAll(DoubleRegList registers, int stack_slot_size = kDoubleSize);
+  int PopAll(DoubleRegList registers, int stack_slot_size = kDoubleSize);
   template <typename Field>
   void DecodeField(Register reg) {
     PushRegisterLocal(reg);
@@ -296,11 +321,27 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void CheckPageFlag(Register object, int mask, Condition cc,
                      Label* condition_met);
+  void CheckPageFlag(Register object, Register scratch, int mask, Condition cc,
+                     Label* condition_met) {
+    CheckPageFlag(object, mask, cc, condition_met);
+  }
+  void MaybeJumpIfReadOnlyOrSmallSmi(Register, Label*) {}
+  void CallRecordWriteStub(Register object, Register slot_address,
+                           SaveFPRegsMode fp_mode);
   void EmitRecordWriteField(Register object, int offset, Register value);
   void EmitRecordWriteSlot(Register object, Register slot, Register value,
                            Builtin barrier);
   void PreCheckSkippedWriteBarrier(Register object, Register value,
                                    Register scratch, uint32_t ok_depth);
+  void PreCheckSkippedWriteBarrier(Register object, Register value,
+                                   Register scratch, Label* ok);
+  void CallVerifySkippedWriteBarrierStubSaveRegisters(Register object,
+                                                      Register value,
+                                                      SaveFPRegsMode fp_mode);
+  void TryLoadOptimizedOsrCode(Register scratch_and_result,
+                               CodeKind min_opt_level, Register feedback_vector,
+                               FeedbackSlot slot, Label* on_result,
+                               Label::Distance distance = Label::kFar);
 
   void PushCondition(Condition cc, Register lhs, const Operand& rhs);
   void CompareAndBranch(Condition cc, Register lhs, const Operand& rhs,

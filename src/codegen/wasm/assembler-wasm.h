@@ -315,8 +315,6 @@ class Operand {
  public:
   constexpr explicit Operand(Register rm)
       : rm_(rm), immediate_(0), is_reg_(true) {}
-  constexpr explicit Operand(int32_t immediate)
-      : rm_(no_reg), immediate_(immediate), is_reg_(false) {}
   constexpr explicit Operand(intptr_t immediate)
       : rm_(no_reg), immediate_(immediate), is_reg_(false) {}
   explicit Operand(Tagged<Smi> value)
@@ -370,6 +368,8 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void LoopHeaderAlign() {}
   void SwitchTargetAlign() {}
   void BranchTargetAlign() {}
+  int pc_offset_for_safepoint() { return pc_offset(); }
+  void ClearInternalState() {}
 
   void bind(Label* label);
   void jmp(Label* label);

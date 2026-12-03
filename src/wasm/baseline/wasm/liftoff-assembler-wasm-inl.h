@@ -1053,7 +1053,7 @@ void LiftoffAssembler::LoadFullPointer(Register dst, Register src_addr,
 }
 
 void LiftoffAssembler::EmitWriteBarrier(Register target_object,
-                                        Operand store_location,
+                                        MemOperand store_location,
                                         Register stored_value,
                                         LiftoffRegList pinned) {
   PushRegisterLocal(stored_value);
@@ -1108,7 +1108,7 @@ void LiftoffAssembler::StoreTaggedPointer(
     return;
   }
 
-  EmitWriteBarrier(dst_addr, Operand(dst_addr, offset_reg, offset_imm), src,
+  EmitWriteBarrier(dst_addr, MemOperand(dst_addr, offset_reg, offset_imm), src,
                    pinned);
 }
 
@@ -1123,7 +1123,7 @@ void LiftoffAssembler::AtomicStoreTaggedPointer(
   if (trapping_store_pc) *trapping_store_pc = pc_offset();
   AtomicMemOp(WasmAtomicOpcode::kI32AtomicStore, 2, memarg);
   if (v8_flags.disable_write_barriers) return;
-  EmitWriteBarrier(dst_addr, Operand(dst_addr, offset_reg, offset_imm), src,
+  EmitWriteBarrier(dst_addr, MemOperand(dst_addr, offset_reg, offset_imm), src,
                    pinned);
 }
 
@@ -1580,7 +1580,8 @@ void LiftoffAssembler::AtomicExchangeTaggedPointer(
   PopResultToRegister(result.gp());
   if (v8_flags.disable_write_barriers) return;
   EmitWriteBarrier(
-      dst_addr, Operand(dst_addr, offset_reg, static_cast<int32_t>(offset_imm)),
+      dst_addr,
+      MemOperand(dst_addr, offset_reg, static_cast<int32_t>(offset_imm)),
       value.gp(), pinned);
 }
 
@@ -1618,7 +1619,7 @@ void LiftoffAssembler::AtomicCompareExchangeTaggedPointer(
     If();
     EmitWriteBarrier(
         dst_addr,
-        Operand(dst_addr, offset_reg, static_cast<int32_t>(offset_imm)),
+        MemOperand(dst_addr, offset_reg, static_cast<int32_t>(offset_imm)),
         new_value.gp(), pinned);
     End();
   }

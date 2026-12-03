@@ -63,6 +63,7 @@
 
 #if V8_TARGET_ARCH_WASM
 #include "src/codegen/handler-table.h"
+#include "src/codegen/maglev-safepoint-table.h"
 #include "src/codegen/safepoint-table.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
 #include "src/codegen/wasm/code-dispatch-wasm.h"
@@ -582,6 +583,15 @@ ExternalReference ExternalReference::address_of_deoptimizer_lazy_throw(
 
 namespace {
 
+int FindLazyDeoptTrampolinePc(Isolate* isolate, Address pc, Tagged<Code> code) {
+  if (code->is_maglevved()) {
+    MaglevSafepointTable table(isolate, pc, code);
+    return table.FindEntry(pc).trampoline_pc();
+  }
+  SafepointTable table(isolate, pc, code);
+  return table.FindEntry_NoStackSlots(pc).trampoline_pc();
+}
+
 int32_t RestartFrameLazyDeoptExit(Isolate* isolate, Address fp, Address pc) {
   DisallowGarbageCollection no_gc;
   const StackFrameId frame_id =
@@ -592,14 +602,13 @@ int32_t RestartFrameLazyDeoptExit(Isolate* isolate, Address fp, Address pc) {
   CHECK(CodeKindCanDeoptimize(code->kind()));
   CHECK(code->marked_for_deoptimization());
   isolate->set_deoptimizer_lazy_throw(true);
-  SafepointTable table(isolate, pc, code);
-  const int trampoline_pc = table.FindEntry_NoStackSlots(pc).trampoline_pc();
+  const int trampoline_pc = FindLazyDeoptTrampolinePc(isolate, pc, code);
   CHECK_GE(trampoline_pc, 0);
   return trampoline_pc + Deoptimizer::kLazyDeoptExitSize;
 }
 
 int32_t MaglevFindExceptionHandler(Isolate* isolate, Address code_start,
-                                   Address pc) {
+                                   Address pc, Address fp) {
   DisallowGarbageCollection no_gc;
   Tagged<Code> code = isolate->heap()->FindCodeForInnerPointer(pc);
   if (code.is_null() || !code->has_handler_table()) return -1;
@@ -607,10 +616,14 @@ int32_t MaglevFindExceptionHandler(Isolate* isolate, Address code_start,
   const int offset = table.LookupReturn(static_cast<int>(pc - code_start));
   if (offset < 0) return -1;
   if (offset == HandlerTable::kLazyDeopt || code->marked_for_deoptimization()) {
+    if (!code->marked_for_deoptimization()) {
+      Tagged<JSFunction> function = Cast<JSFunction>(Tagged<Object>(
+          base::Memory<Address>(fp + StandardFrameConstants::kFunctionOffset)));
+      Deoptimizer::DeoptimizeFunction(
+          function, LazyDeoptimizeReason::kExceptionCaught, code);
+    }
     isolate->set_deoptimizer_lazy_throw(true);
-    SafepointTable safepoints(isolate, pc, code);
-    const int trampoline_pc =
-        safepoints.FindEntry_NoStackSlots(pc).trampoline_pc();
+    const int trampoline_pc = FindLazyDeoptTrampolinePc(isolate, pc, code);
     CHECK_GE(trampoline_pc, 0);
     return -(trampoline_pc + Deoptimizer::kLazyDeoptExitSize) - 2;
   }
