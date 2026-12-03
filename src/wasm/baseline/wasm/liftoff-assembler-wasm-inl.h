@@ -12,6 +12,7 @@
 #include "src/codegen/interface-descriptors-inl.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
 #include "src/codegen/wasm/float32-local-wasm.h"
+#include "src/compiler/linkage.h"
 #include "src/heap/memory-chunk.h"
 #include "src/wasm/baseline/liftoff-assembler.h"
 #include "src/wasm/baseline/liftoff-register.h"
@@ -522,22 +523,71 @@ inline void CallStubPreservingRegisters(
   assm->BindReturnAddress(return_address);
 }
 
-inline void MaterializeCallResults(LiftoffAssembler* assm) {
-  assm->PopResultToRegister(kReturnRegister0);
-  assm->GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
-  assm->PopResultToRegister(kReturnRegister1);
-  assm->GlobalGet(wasm_builtin_abi::kFPReturn0GlobalIndex);
-  assm->PopResultToDoubleRegister(kFpReturnRegisters[0]);
-  assm->GlobalGet(wasm_builtin_abi::kFPReturn1GlobalIndex);
-  assm->PopResultToDoubleRegister(kFpReturnRegisters[1]);
+struct ReturnRegisterMask {
+  bool gp0 = true;
+  bool gp1 = true;
+  bool fp0 = true;
+  bool fp1 = true;
+
+  static ReturnRegisterMask FromDescriptor(
+      const compiler::CallDescriptor* descriptor) {
+    if (descriptor == nullptr) return {};
+    ReturnRegisterMask mask{false, false, false, false};
+    for (size_t i = 0; i < descriptor->ReturnCount(); ++i) {
+      LinkageLocation loc = descriptor->GetReturnLocation(i);
+      if (!loc.IsRegister()) continue;
+      if (IsFloatingPoint(loc.GetType().representation())) {
+        DoubleRegister reg = DoubleRegister::from_code(loc.AsRegister());
+        if (reg == kFpReturnRegisters[0]) {
+          mask.fp0 = true;
+        } else if (reg == kFpReturnRegisters[1]) {
+          mask.fp1 = true;
+        }
+      } else {
+        Register reg = Register::from_code(loc.AsRegister());
+        if (reg == kReturnRegister0) {
+          mask.gp0 = true;
+        } else if (reg == kReturnRegister1) {
+          mask.gp1 = true;
+        }
+      }
+    }
+    return mask;
+  }
+};
+
+inline void MaterializeCallResults(
+    LiftoffAssembler* assm,
+    const compiler::CallDescriptor* descriptor = nullptr) {
+  const ReturnRegisterMask mask =
+      ReturnRegisterMask::FromDescriptor(descriptor);
+  if (mask.gp0) {
+    assm->PopResultToRegister(kReturnRegister0);
+  } else {
+    assm->emit_op(WasmByte::kDrop);
+  }
+  if (mask.gp1) {
+    assm->GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+    assm->PopResultToRegister(kReturnRegister1);
+  }
+  if (mask.fp0) {
+    assm->GlobalGet(wasm_builtin_abi::kFPReturn0GlobalIndex);
+    assm->PopResultToDoubleRegister(kFpReturnRegisters[0]);
+  }
+  if (mask.fp1) {
+    assm->GlobalGet(wasm_builtin_abi::kFPReturn1GlobalIndex);
+    assm->PopResultToDoubleRegister(kFpReturnRegisters[1]);
+  }
 }
 
-inline void CallCodeOnStack(LiftoffAssembler* assm, int return_address) {
+inline void CallCodeOnStack(
+    LiftoffAssembler* assm, int return_address,
+    const compiler::CallDescriptor* descriptor = nullptr) {
   assm->PopResultToRegister(kScratchGp);
   assm->PushUniformBuiltinArgs();
   assm->PushRegisterLocal(kScratchGp);
   assm->CallCallEntry();
-  MaterializeCallResults(assm);
+  MaterializeCallResults(assm, descriptor);
   assm->BindReturnAddress(return_address);
 }
 
@@ -2539,66 +2589,77 @@ void LiftoffAssembler::AssertUnreachable(AbortReason reason) {
 
 void LiftoffAssembler::PushRegisters(LiftoffRegList regs) {
   LiftoffRegList gp_regs = regs & kGpCacheRegList;
+  LiftoffRegList fp_regs = regs & kFpCacheRegList;
+  const int num_gp_regs = gp_regs.GetNumRegsSet();
+  const int num_fp_regs = fp_regs.GetNumRegsSet();
+  const int fp_slot_size =
+      uses_simd128_registers() ? (kDoubleSize + kSimd128Size) : kDoubleSize;
+  const int total_bytes =
+      num_gp_regs * kSystemPointerSize + num_fp_regs * fp_slot_size;
+  if (total_bytes == 0) return;
+  SubImm(kStackPointerRegister, kStackPointerRegister, total_bytes);
+  int gp_offset = total_bytes;
   while (!gp_regs.is_empty()) {
     LiftoffRegister reg = gp_regs.GetFirstRegSet();
-    PushWord(reg.gp());
+    gp_offset -= kSystemPointerSize;
+    StoreWord(kStackPointerRegister, gp_offset, reg.gp());
     gp_regs.clear(reg);
   }
-  LiftoffRegList fp_regs = regs & kFpCacheRegList;
-  const int num_fp_regs = fp_regs.GetNumRegsSet();
-  if (num_fp_regs == 0) return;
-  const int slot_size =
-      uses_simd128_registers() ? 2 * kSimd128Size : kSimd128Size;
-  SubImm(kStackPointerRegister, kStackPointerRegister, num_fp_regs * slot_size);
-  int offset = 0;
+  int fp_offset = 0;
   while (!fp_regs.is_empty()) {
     LiftoffRegister reg = fp_regs.GetFirstRegSet();
-    liftoff::StoreToMemory(this, kStackPointerRegister, offset, reg, kF64,
+    liftoff::StoreToMemory(this, kStackPointerRegister, fp_offset, reg, kF64,
                            liftoff::kFrameSlotAlignLog2);
-    if (slot_size == 2 * kSimd128Size) {
-      liftoff::StoreToMemory(this, kStackPointerRegister, offset + kSimd128Size,
-                             reg, kS128, liftoff::kFrameSlotAlignLog2);
+    if (fp_slot_size != kDoubleSize) {
+      liftoff::StoreToMemory(this, kStackPointerRegister,
+                             fp_offset + kDoubleSize, reg, kS128,
+                             liftoff::kFrameSlotAlignLog2);
     }
     fp_regs.clear(reg);
-    offset += slot_size;
+    fp_offset += fp_slot_size;
   }
 }
 
 void LiftoffAssembler::PopRegisters(LiftoffRegList regs) {
+  LiftoffRegList gp_regs = regs & kGpCacheRegList;
   LiftoffRegList fp_regs = regs & kFpCacheRegList;
-  const int slot_size =
-      uses_simd128_registers() ? 2 * kSimd128Size : kSimd128Size;
+  const int num_gp_regs = gp_regs.GetNumRegsSet();
+  const int num_fp_regs = fp_regs.GetNumRegsSet();
+  const int fp_slot_size =
+      uses_simd128_registers() ? (kDoubleSize + kSimd128Size) : kDoubleSize;
+  const int total_bytes =
+      num_gp_regs * kSystemPointerSize + num_fp_regs * fp_slot_size;
+  if (total_bytes == 0) return;
   int fp_offset = 0;
   while (!fp_regs.is_empty()) {
     LiftoffRegister reg = fp_regs.GetFirstRegSet();
     liftoff::LoadFromMemory(this, reg, kStackPointerRegister, fp_offset, kF64,
                             liftoff::kFrameSlotAlignLog2);
-    if (slot_size == 2 * kSimd128Size) {
+    if (fp_slot_size != kDoubleSize) {
       liftoff::LoadFromMemory(this, reg, kStackPointerRegister,
-                              fp_offset + kSimd128Size, kS128,
+                              fp_offset + kDoubleSize, kS128,
                               liftoff::kFrameSlotAlignLog2);
     }
     fp_regs.clear(reg);
-    fp_offset += slot_size;
+    fp_offset += fp_slot_size;
   }
-  if (fp_offset) {
-    AddImm(kStackPointerRegister, kStackPointerRegister, fp_offset);
-  }
-  LiftoffRegList gp_regs = regs & kGpCacheRegList;
+  int gp_offset = total_bytes;
   while (!gp_regs.is_empty()) {
-    LiftoffRegister reg = gp_regs.GetLastRegSet();
-    PopWord(reg.gp());
+    LiftoffRegister reg = gp_regs.GetFirstRegSet();
+    gp_offset -= kSystemPointerSize;
+    LoadWord(reg.gp(), kStackPointerRegister, gp_offset);
     gp_regs.clear(reg);
   }
+  AddImm(kStackPointerRegister, kStackPointerRegister, total_bytes);
 }
 
 void LiftoffAssembler::RecordSpillsInSafepoint(
     SafepointTableBuilder::Safepoint& safepoint, LiftoffRegList all_spills,
     LiftoffRegList ref_spills, int spill_offset) {
   LiftoffRegList fp_spills = all_spills & kFpCacheRegList;
-  const int slot_size =
-      uses_simd128_registers() ? 2 * kSimd128Size : kSimd128Size;
-  int spill_space_size = fp_spills.GetNumRegsSet() * slot_size;
+  const int fp_slot_size =
+      uses_simd128_registers() ? (kDoubleSize + kSimd128Size) : kDoubleSize;
+  int spill_space_size = fp_spills.GetNumRegsSet() * fp_slot_size;
   LiftoffRegList gp_spills = all_spills & kGpCacheRegList;
   while (!gp_spills.is_empty()) {
     LiftoffRegister reg = gp_spills.GetFirstRegSet();
@@ -2617,13 +2678,25 @@ void LiftoffAssembler::DropStackSlotsAndRet(uint32_t num_stack_slots) {
     AddImm(kStackPointerRegister, kStackPointerRegister,
            static_cast<int32_t>(num_stack_slots * kSystemPointerSize));
   }
-  PushRegisterLocal(kReturnRegister1);
-  GlobalSet(wasm_builtin_abi::kPairReturnGlobalIndex);
-  PushDoubleRegisterLocal(kFpReturnRegisters[0]);
-  GlobalSet(wasm_builtin_abi::kFPReturn0GlobalIndex);
-  PushDoubleRegisterLocal(kFpReturnRegisters[1]);
-  GlobalSet(wasm_builtin_abi::kFPReturn1GlobalIndex);
-  PushRegisterLocal(kReturnRegister0);
+  const liftoff::ReturnRegisterMask mask =
+      liftoff::ReturnRegisterMask::FromDescriptor(function_descriptor_);
+  if (mask.gp1) {
+    PushRegisterLocal(kReturnRegister1);
+    GlobalSet(wasm_builtin_abi::kPairReturnGlobalIndex);
+  }
+  if (mask.fp0) {
+    PushDoubleRegisterLocal(kFpReturnRegisters[0]);
+    GlobalSet(wasm_builtin_abi::kFPReturn0GlobalIndex);
+  }
+  if (mask.fp1) {
+    PushDoubleRegisterLocal(kFpReturnRegisters[1]);
+    GlobalSet(wasm_builtin_abi::kFPReturn1GlobalIndex);
+  }
+  if (mask.gp0) {
+    PushRegisterLocal(kReturnRegister0);
+  } else {
+    PointerConst(0);
+  }
   Return();
 }
 
@@ -2697,11 +2770,14 @@ void LiftoffAssembler::CallC(const std::initializer_list<VarState> args,
 void LiftoffAssembler::CallNativeWasmCode(Address addr) {
   RecordCallSiteHandler();
   const int return_address = PublishReturnAddress();
+  const compiler::CallDescriptor* call_descriptor = pending_call_descriptor_;
+  pending_call_descriptor_ = nullptr;
   PointerConstRelocated(addr, RelocInfo::WASM_CALL);
-  liftoff::CallCodeOnStack(this, return_address);
+  liftoff::CallCodeOnStack(this, return_address, call_descriptor);
 }
 
 void LiftoffAssembler::TailCallNativeWasmCode(Address addr) {
+  pending_call_descriptor_ = nullptr;
   PointerConstRelocated(addr, RelocInfo::WASM_CALL);
   liftoff::TailCallCodeOnStack(this);
 }
@@ -2709,15 +2785,17 @@ void LiftoffAssembler::TailCallNativeWasmCode(Address addr) {
 void LiftoffAssembler::CallIndirect(compiler::CallDescriptor* call_descriptor,
                                     Register target) {
   DCHECK(target.is_valid());
+  pending_call_descriptor_ = nullptr;
   RecordCallSiteHandler();
   const int return_address = PublishReturnAddress();
   liftoff::PushCodePointerTableEntry(this, target);
-  liftoff::CallCodeOnStack(this, return_address);
+  liftoff::CallCodeOnStack(this, return_address, call_descriptor);
 }
 
 void LiftoffAssembler::TailCallIndirect(
     compiler::CallDescriptor* call_descriptor, Register target) {
   DCHECK(target.is_valid());
+  pending_call_descriptor_ = nullptr;
   liftoff::PushCodePointerTableEntry(this, target);
   liftoff::TailCallCodeOnStack(this);
 }

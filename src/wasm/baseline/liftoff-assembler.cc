@@ -762,6 +762,9 @@ void LiftoffAssembler::PrepareCall(const ValueKindSig* sig,
                                    Register* target,
                                    Register target_instance_data) {
   ASM_CODE_COMMENT(this);
+#if V8_TARGET_ARCH_WASM
+  pending_call_descriptor_ = call_descriptor;
+#endif
   uint32_t num_params = static_cast<uint32_t>(sig->parameter_count());
 
   LiftoffStackSlots stack_slots{this};

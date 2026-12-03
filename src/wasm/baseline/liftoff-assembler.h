@@ -1668,6 +1668,11 @@ class LiftoffAssembler : public MacroAssembler {
 
   uint32_t num_locals() const { return num_locals_; }
   void set_num_locals(uint32_t num_locals);
+#if V8_TARGET_ARCH_WASM
+  void set_function_descriptor(const compiler::CallDescriptor* descriptor) {
+    function_descriptor_ = descriptor;
+  }
+#endif
 
   int GetTotalFrameSlotCountForGC() const;
   int OolSpillCount() const;
@@ -1723,6 +1728,10 @@ class LiftoffAssembler : public MacroAssembler {
   int max_pushed_argument_slots_ = 0;
   LiftoffBailoutReason bailout_reason_ = kNoReason;
   const char* bailout_detail_ = nullptr;
+#if V8_TARGET_ARCH_WASM
+  const compiler::CallDescriptor* function_descriptor_ = nullptr;
+  const compiler::CallDescriptor* pending_call_descriptor_ = nullptr;
+#endif
 };
 
 #if DEBUG

@@ -1031,6 +1031,9 @@ class LiftoffCompiler {
     }
     int num_locals = decoder->num_locals();
     __ set_num_locals(num_locals);
+#if V8_TARGET_ARCH_WASM
+    __ set_function_descriptor(descriptor_);
+#endif
     for (int i = 0; i < num_locals; ++i) {
       ValueKind kind = decoder->local_type(i).kind();
       __ set_local_kind(i, kind);
