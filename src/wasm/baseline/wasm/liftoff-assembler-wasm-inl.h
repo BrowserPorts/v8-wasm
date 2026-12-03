@@ -863,17 +863,12 @@ Register LiftoffAssembler::LoadOldFramePointer() {
   }
   LiftoffRegister old_fp = GetUnusedRegister(RegClass::kGpReg, {});
   FreezeCacheState frozen(*this);
-  Label done, call_runtime;
   LoadWord(liftoff::kScratchGp, kFramePointerRegister,
            TypedFrameConstants::kFrameTypeOffset);
   PushRegisterLocal(liftoff::kScratchGp);
   I32Const(StackFrame::TypeToMarker(StackFrame::WASM_SEGMENT_START));
   emit_op(WasmByte::kI32Eq);
-  BranchIf(&call_runtime);
-  MacroAssembler::Move(old_fp.gp(), kFramePointerRegister);
-  jmp(&done);
-
-  bind(&call_runtime);
+  If();
   LiftoffRegList regs_to_save = cache_state()->used_registers;
   PushRegisters(regs_to_save);
   LoadAddress(liftoff::kScratchGp, ExternalReference::isolate_address());
@@ -885,8 +880,9 @@ Register LiftoffAssembler::LoadOldFramePointer() {
     MacroAssembler::Move(old_fp.gp(), kReturnRegister0);
   }
   PopRegisters(regs_to_save);
-
-  bind(&done);
+  Else();
+  MacroAssembler::Move(old_fp.gp(), kFramePointerRegister);
+  End();
   return old_fp.gp();
 }
 
@@ -1025,15 +1021,18 @@ void LiftoffAssembler::EmitWriteBarrier(Register target_object,
                                         Operand store_location,
                                         Register stored_value,
                                         LiftoffRegList pinned) {
-  Label exit;
   PushRegisterLocal(stored_value);
   I32Const(kSmiTagMask);
   emit_op(WasmByte::kI32And);
-  liftoff::BranchIfZero(this, &exit);
-  CheckPageFlag(target_object, MemoryChunk::kPointersFromHereAreInterestingMask,
-                kZero, &exit);
-  CheckPageFlag(stored_value, MemoryChunk::kPointersToHereAreInterestingMask,
-                kZero, &exit);
+  If();
+  PushPageFlags(
+      stored_value,
+      static_cast<int>(MemoryChunk::kPointersToHereAreInterestingMask));
+  If();
+  PushPageFlags(
+      target_object,
+      static_cast<int>(MemoryChunk::kPointersFromHereAreInterestingMask));
+  If();
   const uint32_t memarg = liftoff::PushMemoryAddress(
       this, store_location.base(), store_location.index(),
       static_cast<uint32_t>(store_location.offset()));
@@ -1048,7 +1047,9 @@ void LiftoffAssembler::EmitWriteBarrier(Register target_object,
       this, Builtin::kRecordWriteIgnoreFP,
       {{WriteBarrierDescriptor::ObjectRegister(), target_object},
        {WriteBarrierDescriptor::SlotAddressRegister(), liftoff::kScratchGp}});
-  bind(&exit);
+  End();
+  End();
+  End();
 }
 
 void LiftoffAssembler::StoreTaggedPointer(
@@ -1576,16 +1577,15 @@ void LiftoffAssembler::AtomicCompareExchangeTaggedPointer(
   AtomicMemOp(WasmAtomicOpcode::kI32AtomicCompareExchange, 2, memarg);
   PopResultToRegister(liftoff::kScratchI64);
   if (!v8_flags.disable_write_barriers) {
-    Label done;
     PushRegisterLocal(liftoff::kScratchI64);
     PushRegisterLocal(expected.gp());
-    emit_op(WasmByte::kI32Ne);
-    BranchIf(&done);
+    emit_op(WasmByte::kI32Eq);
+    If();
     EmitWriteBarrier(
         dst_addr,
         Operand(dst_addr, offset_reg, static_cast<int32_t>(offset_imm)),
         new_value.gp(), pinned);
-    bind(&done);
+    End();
   }
   MacroAssembler::Move(result.gp(), liftoff::kScratchI64);
 }

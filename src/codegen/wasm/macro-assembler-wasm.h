@@ -227,6 +227,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void BranchToBlock(uint32_t block);
   void BranchToBlockIfElse(uint32_t true_block, uint32_t false_block);
 
+ protected:
+  void PushPageFlags(Register object, int mask);
+
  private:
   using Assembler::Call;
   using Assembler::CallIndirect;
@@ -258,7 +261,6 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PushPointerRegister(Register reg);
   void PopPointerToRegister(Register reg);
   uint32_t PushPointerAddress(Register base, int32_t offset);
-  void PushPageFlags(Register object, int mask);
 
   Label stack_frame_check_;
   Label stack_frame_done_;
