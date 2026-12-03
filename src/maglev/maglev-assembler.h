@@ -1103,7 +1103,6 @@ void MaglevAssembler::EmitEagerDeoptIfSmi(NodeT* node, Register object,
   RecordComment("-- Jump to eager deopt");
 #if V8_TARGET_ARCH_WASM
   CheckSmi(object);
-  emit_op(WasmByte::kI32Eqz);
   BranchIfUnlikely(GetDeoptLabel(node, reason));
 #else
   JumpIfSmi(object, GetDeoptLabel(node, reason));
@@ -1115,7 +1114,9 @@ void MaglevAssembler::EmitEagerDeoptIfNotSmi(NodeT* node, Register object,
                                              DeoptimizeReason reason) {
   RecordComment("-- Jump to eager deopt");
 #if V8_TARGET_ARCH_WASM
-  CheckSmi(object);
+  PushRegisterLocal(object);
+  I32Const(kSmiTagMask);
+  emit_op(WasmByte::kI32And);
   BranchIfUnlikely(GetDeoptLabel(node, reason));
 #else
   JumpIfNotSmi(object, GetDeoptLabel(node, reason));
