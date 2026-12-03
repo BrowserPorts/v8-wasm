@@ -194,7 +194,6 @@ declare_args() {
   if (v8_current_cpu == "wasm") {
     v8_enable_drumbrake = true
     v8_enable_webassembly = true
-    v8_enable_turbofan = false
   }
 
   if (build_with_chromium) {

@@ -457,7 +457,7 @@ declare_args() {
   # when this is set to 'false', one can run V8 in jitless mode at runtime by
   # passing the `--jitless` flag; but then you miss out on compile-time
   # optimizations.
-  v8_jitless = v8_enable_lite_mode || v8_current_cpu == "wasm"
+  v8_jitless = v8_enable_lite_mode
 
   # Enable Sparkplug
   # Sets -DV8_ENABLE_SPARKPLUG.
