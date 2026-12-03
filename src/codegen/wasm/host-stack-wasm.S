@@ -3,12 +3,16 @@
 // found in the LICENSE file.
 
 .globl v8_wasm_host_stack_used
+.globl v8_wasm_resume_segment
 .globl v8_wasm_get_host_stack_used
 
 .section .globals,"",@
 
 .globaltype v8_wasm_host_stack_used, i32
 v8_wasm_host_stack_used:
+
+.globaltype v8_wasm_resume_segment, i32
+v8_wasm_resume_segment:
 
 .section .text,"",@
 

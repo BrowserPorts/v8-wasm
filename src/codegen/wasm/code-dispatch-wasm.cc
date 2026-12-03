@@ -272,13 +272,20 @@ struct CodeRecord {
         size(size),
         instruction_size(instruction_size),
         mobility(mobility),
-        relocations(std::move(relocations)) {}
+        relocations(std::move(relocations)) {
+    for (const WasmRelocation& relocation : this->relocations) {
+      if (relocation.kind == WasmRelocation::Kind::kSegmentStart) {
+        segment_offsets.push_back(relocation.offset);
+      }
+    }
+  }
 
   Address start;
   const size_t size;
   const size_t instruction_size;
   const CodeDispatch::Mobility mobility;
   const std::vector<WasmRelocation> relocations;
+  std::vector<uint32_t> segment_offsets;
   base::Mutex module_mutex;
   std::vector<uint8_t> module;
   std::shared_ptr<CodeSlab> slab;
@@ -415,6 +422,7 @@ std::vector<uint8_t> BuildModuleForRecords(
           break;
         case WasmRelocation::Kind::kBranchHintFalse:
         case WasmRelocation::Kind::kBranchHintTrue:
+        case WasmRelocation::Kind::kSegmentStart:
           break;
         case WasmRelocation::Kind::kCodeAddress:
         case WasmRelocation::Kind::kTypeIndex:
@@ -524,6 +532,22 @@ class Registry {
     layout->body_end = record.start + record.size;
     layout->instruction_end = record.start + record.instruction_size;
     return true;
+  }
+
+  uint32_t ResumeSegmentForPc(Address pc) {
+    base::MutexGuard guard(&mutex_);
+    auto it = ids_by_start_.upper_bound(pc);
+    CHECK(it != ids_by_start_.begin());
+    --it;
+    const CodeRecord& record = *records_[it->second];
+    CHECK_LT(pc, record.start + record.instruction_size);
+    CHECK(!record.segment_offsets.empty());
+    const uint32_t offset = static_cast<uint32_t>(pc - record.start);
+    auto seg = std::upper_bound(record.segment_offsets.begin(),
+                                record.segment_offsets.end(), offset);
+    CHECK(seg != record.segment_offsets.begin());
+    --seg;
+    return static_cast<uint32_t>(seg - record.segment_offsets.begin());
   }
 
   void Move(Address from, Address to) {
@@ -892,6 +916,10 @@ uint32_t CodeDispatch::CodeIdAt(Address entry) { return LoadCodeId(entry); }
 
 bool CodeDispatch::FindCode(Address pc, CodeLayout* layout) {
   return GetRegistry()->Find(pc, layout);
+}
+
+uint32_t CodeDispatch::ResumeSegmentForPc(Address pc) {
+  return GetRegistry()->ResumeSegmentForPc(pc);
 }
 
 Address CodeDispatch::LazyCompileStub() {

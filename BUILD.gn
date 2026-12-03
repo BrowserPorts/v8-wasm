@@ -1863,6 +1863,7 @@ config("toolchain") {
       "-Wl,--export-if-defined=v8_Default_embedded_published_caller_pc_",
       "-Wl,--export-if-defined=v8_wasm_generated_code_table",
       "-Wl,--export-if-defined=v8_wasm_host_stack_used",
+      "-Wl,--export-if-defined=v8_wasm_resume_segment",
     ]
   }
   if (is_android && v8_android_log_stdout) {

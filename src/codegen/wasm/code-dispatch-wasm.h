@@ -53,6 +53,7 @@ class V8_EXPORT_PRIVATE CodeDispatch : public AllStatic {
 
   static uint32_t CodeIdAt(Address entry);
   static bool FindCode(Address pc, CodeLayout* layout);
+  static uint32_t ResumeSegmentForPc(Address pc);
   static Address LazyCompileStub();
   static bool IsLazyCompileSlot(Address target);
 };

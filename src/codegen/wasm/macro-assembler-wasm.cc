@@ -1171,7 +1171,25 @@ void MacroAssembler::PatchStackFrame(int flag_position, int frame_size,
                           static_cast<Address>(frame_size));
 }
 
+void MacroAssembler::ReadResumeSegmentToState() {
+  GlobalGet(wasm_builtin_abi::kResumeSegmentGlobalIndex);
+  LocalSet(kStateLocal);
+  I32Const(0);
+  GlobalSet(wasm_builtin_abi::kResumeSegmentGlobalIndex);
+}
+
+void MacroAssembler::SetResumeSegment(Register segment) {
+  PushRegisterLocal(segment);
+  GlobalSet(wasm_builtin_abi::kResumeSegmentGlobalIndex);
+}
+
+void MacroAssembler::ClearResumeSegment() {
+  I32Const(0);
+  GlobalSet(wasm_builtin_abi::kResumeSegmentGlobalIndex);
+}
+
 void MacroAssembler::BeginWasmCodeDispatch() {
+  ReadResumeSegmentToState();
   Loop();
   wasm_code_reentry_depth_ = control_depth();
   Block();
@@ -1179,7 +1197,7 @@ void MacroAssembler::BeginWasmCodeDispatch() {
            wasm_builtin_abi::kExceptionTagIndex, 0);
   call_site_handler_position_ = -1;
   has_call_site_handlers_ = false;
-  BeginLabelDispatch(kStateLocal);
+  BeginLabelDispatch(kStateLocal, true);
 }
 
 void MacroAssembler::EndWasmCodeDispatch() {

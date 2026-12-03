@@ -342,7 +342,8 @@ std::vector<WasmRelocation> Assembler::ReadWasmRelocations(
     const WasmRelocation::Kind kind =
         static_cast<WasmRelocation::Kind>(reference->data());
     if (kind == WasmRelocation::Kind::kBranchHintFalse ||
-        kind == WasmRelocation::Kind::kBranchHintTrue) {
+        kind == WasmRelocation::Kind::kBranchHintTrue ||
+        kind == WasmRelocation::Kind::kSegmentStart) {
       relocations.push_back(
           {kind, static_cast<uint32_t>(offset),
            kind == WasmRelocation::Kind::kBranchHintTrue ? 1u : 0u});
@@ -534,6 +535,11 @@ void Assembler::bind(Label* label) {
       OpenDispatchChunk(segment);
     }
     dispatch_segment_positions_.push_back(pc_offset());
+    if (record_dispatch_segments_) {
+      RecordRelocInfo(
+          RelocInfo::WASM_ABI_REFERENCE,
+          static_cast<intptr_t>(WasmRelocation::Kind::kSegmentStart));
+    }
   }
   ResolveDispatchLinks(label, segment);
   label->bind_to(pc_offset());
@@ -574,14 +580,19 @@ void Assembler::JumpToDispatchSegment() {
   Br(control_depth_ - dispatch_chunks_.front().loop_depth);
 }
 
-void Assembler::BeginLabelDispatch(uint32_t state_local) {
+void Assembler::BeginLabelDispatch(uint32_t state_local, bool record_segments) {
   DCHECK(!label_dispatch_active_);
   label_dispatch_active_ = true;
+  record_dispatch_segments_ = record_segments;
   dispatch_state_local_ = state_local;
   dispatch_chunks_.clear();
   dispatch_segment_positions_.clear();
   OpenDispatchChunk(0);
   dispatch_segment_positions_.push_back(pc_offset());
+  if (record_dispatch_segments_) {
+    RecordRelocInfo(RelocInfo::WASM_ABI_REFERENCE,
+                    static_cast<intptr_t>(WasmRelocation::Kind::kSegmentStart));
+  }
 }
 
 void Assembler::EndLabelDispatch() {
@@ -595,6 +606,7 @@ void Assembler::EndLabelDispatch() {
   End();
   for (size_t i = 0; i < dispatch_chunks_.size(); ++i) End();
   label_dispatch_active_ = false;
+  record_dispatch_segments_ = false;
 }
 
 uint32_t Assembler::current_dispatch_segment() const {

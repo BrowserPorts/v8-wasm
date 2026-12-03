@@ -64,6 +64,7 @@
 #if V8_TARGET_ARCH_WASM
 #include "src/codegen/safepoint-table.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
+#include "src/codegen/wasm/code-dispatch-wasm.h"
 #include "src/execution/frame-constants.h"
 #endif
 
@@ -600,6 +601,8 @@ int32_t RestartFrameLazyDeoptExit(Isolate* isolate, Address fp, Address pc) {
 
 FUNCTION_REFERENCE(restart_frame_lazy_deopt_exit_function,
                    RestartFrameLazyDeoptExit)
+FUNCTION_REFERENCE(wasm_resume_segment_for_pc_function,
+                   CodeDispatch::ResumeSegmentForPc)
 #endif
 
 FUNCTION_REFERENCE(new_deoptimizer_function, Deoptimizer::New)

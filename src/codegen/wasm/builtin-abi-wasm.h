@@ -83,9 +83,10 @@ struct WasmRelocation {
     kCodeOffset,
     kBranchHintFalse,
     kBranchHintTrue,
+    kSegmentStart,
   };
   static constexpr uint8_t kKindCount =
-      static_cast<uint8_t>(Kind::kBranchHintTrue) + 1;
+      static_cast<uint8_t>(Kind::kSegmentStart) + 1;
 
   Kind kind;
   uint32_t offset;
@@ -105,6 +106,7 @@ inline constexpr uint32_t kStackPointerGlobalIndex = 2;
 inline constexpr uint32_t kFPReturn0GlobalIndex = 3;
 inline constexpr uint32_t kFPReturn1GlobalIndex = 4;
 inline constexpr uint32_t kHostStackUsedGlobalIndex = 5;
+inline constexpr uint32_t kResumeSegmentGlobalIndex = 6;
 
 inline constexpr uint32_t kHostStackSize = 944 * 1024;
 inline constexpr uint32_t kHostStackGap = 128 * 1024;
@@ -184,12 +186,14 @@ inline constexpr AbiGlobal kAbiGlobals[] = {
     {WasmValType::kF64, "embedded_fp_return0_", nullptr},
     {WasmValType::kF64, "embedded_fp_return1_", nullptr},
     {WasmValType::kI32, nullptr, "v8_wasm_host_stack_used"},
+    {WasmValType::kI32, nullptr, "v8_wasm_resume_segment"},
 };
 inline constexpr uint32_t kAbiGlobalCount = std::size(kAbiGlobals);
 inline constexpr char kExceptionTagEmbeddedName[] = "embedded_exception_tag_";
 
 static_assert(kAbiGlobals[kStackPointerGlobalIndex].imported_name != nullptr);
 static_assert(kAbiGlobals[kHostStackUsedGlobalIndex].imported_name != nullptr);
+static_assert(kAbiGlobals[kResumeSegmentGlobalIndex].imported_name != nullptr);
 static_assert(kAbiGlobals[kPairReturnGlobalIndex].type == kPointerType);
 static_assert(kAbiGlobals[kPublishedCallerPcGlobalIndex].type == kPointerType);
 static_assert(kAbiGlobals[kFPReturn0GlobalIndex].type == WasmValType::kF64);

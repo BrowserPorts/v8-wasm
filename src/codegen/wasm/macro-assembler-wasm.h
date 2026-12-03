@@ -219,6 +219,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void EndWasmCodeDispatch();
   void ReenterWasmCodeDispatch();
   void FinishWasmCodeBody();
+  void ReadResumeSegmentToState();
+  void SetResumeSegment(Register segment);
+  void ClearResumeSegment();
   void RecordCallSiteHandler();
   void PushCallSiteHandler();
   bool has_call_site_handlers() const { return has_call_site_handlers_; }

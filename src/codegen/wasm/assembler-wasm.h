@@ -348,7 +348,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void JumpToDispatchSegment();
   void nop();
 
-  void BeginLabelDispatch(uint32_t state_local);
+  void BeginLabelDispatch(uint32_t state_local, bool record_segments = false);
   void EndLabelDispatch();
   bool label_dispatch_active() const { return label_dispatch_active_; }
   uint32_t current_dispatch_segment() const;
@@ -547,6 +547,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   std::map<EmbeddedObjectIndex, uint32_t> constant_pool_object_slots_;
   RelocInfoWriter reloc_info_writer;
   bool label_dispatch_active_ = false;
+  bool record_dispatch_segments_ = false;
   uint32_t dispatch_state_local_ = 0;
   std::vector<DispatchChunk> dispatch_chunks_;
   std::vector<int> dispatch_segment_positions_;
