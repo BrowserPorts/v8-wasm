@@ -11096,6 +11096,12 @@ class LiftoffCompiler {
         __ bind(&deopt_point);
       }
 #endif  // V8_ENABLE_CET_SHADOW_STACK
+#if V8_TARGET_ARCH_WASM
+      {
+        Label deopt_resume;
+        __ bind(&deopt_resume);
+      }
+#endif
       StoreFrameDescriptionForDeopt(decoder, adapt_shadow_stack_pc_offset);
     }
 

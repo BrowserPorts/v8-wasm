@@ -2963,21 +2963,36 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
            IsolateData::GetOffset(IsolateFieldId::kStackIsIterable), w15,
            WasmByte::kI32Store8, 0);
 
-  __ PushRegisterLocal(top_pc);
-  __ GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
-  __ PushUniformBuiltinArgs();
-  __ CallBuiltinWithPublishedCallerPc(Builtin::kNotifyDeoptimized);
-  __ PopResultToRegister(kInterpreterAccumulatorRegister);
-  __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
-
   const Register frame_slot = w0;
   const Register pc_slot = w1;
   const Register stop_slot = w2;
   const Register next_fp_slot = w3;
   const Register next_pc_slot = w4;
+  const Register wasm_frame_slot = w5;
   StoreDeoptLoopState(masm, frame_slot, kFramePointerRegister);
   StoreDeoptLoopState(masm, pc_slot, top_pc);
   StoreDeoptLoopState(masm, stop_slot, stop_fp);
+  __ Move(w15, 0);
+  StoreDeoptLoopState(masm, wasm_frame_slot, w15);
+
+#if V8_ENABLE_WEBASSEMBLY
+  __ Move(kCArgRegs[0], top_pc);
+  CallCFunctionAt(masm, ExternalReference::wasm_code_start_for_pc_function(), 1,
+                  MachineType::Pointer());
+  TestCondition(masm, kReturnRegister0, WasmByte::kI32Ne, 0);
+  __ If(WasmValType::kVoid);
+  StoreDeoptLoopState(masm, wasm_frame_slot, frame);
+  __ Else();
+#endif
+  __ PushRegisterLocal(top_pc);
+  __ GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  __ PushUniformBuiltinArgs();
+  __ CallBuiltinWithPublishedCallerPc(Builtin::kNotifyDeoptimized);
+  __ PopResultToRegister(kInterpreterAccumulatorRegister);
+#if V8_ENABLE_WEBASSEMBLY
+  __ End();
+#endif
+  __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
 
   const Register current_fp = w8;
   const Register current_pc = w7;
@@ -3077,6 +3092,56 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   __ PopResultToRegister(kInterpreterAccumulatorRegister);
   __ Br(1);
   __ End();
+#if V8_ENABLE_WEBASSEMBLY
+  __ PushWord(kReturnRegister0);
+  __ PushWord(kReturnRegister1);
+  __ Move(kCArgRegs[0], current_pc);
+  CallCFunctionAt(masm, ExternalReference::wasm_code_start_for_pc_function(), 1,
+                  MachineType::Pointer());
+  TestCondition(masm, kReturnRegister0, WasmByte::kI32Ne, 0);
+  __ If(WasmValType::kVoid);
+  __ Move(w14, kReturnRegister0);
+  __ Move(kCArgRegs[0], current_pc);
+  CallCFunctionAt(masm,
+                  ExternalReference::wasm_resume_segment_for_pc_function(), 1,
+                  MachineType::Uint32());
+  __ SetResumeSegment(kReturnRegister0);
+  __ PopWord(kReturnRegister1);
+  __ PopWord(kReturnRegister0);
+  __ Move(kFramePointerRegister, current_fp);
+  LoadDeoptLoopState(masm, w15, wasm_frame_slot);
+  TestCondition(masm, w15, WasmByte::kI32Ne, 0);
+  __ If(WasmValType::kVoid);
+  for (int code = 0; code < kNumRegs; ++code) {
+    __ LoadFp(
+        DoubleRegister::from_code(code), w15,
+        FrameDescription::simd128_registers_offset() + code * kSimd128Size,
+        WasmByte::kF64Load, 3);
+  }
+  for (int code = 0; code <= w10.code(); ++code) {
+    __ LoadSystemPointer(
+        Register::from_code(code), w15,
+        FrameDescription::registers_offset() + code * kSystemPointerSize);
+  }
+  __ Move(w15, 0);
+  StoreDeoptLoopState(masm, wasm_frame_slot, w15);
+  __ End();
+  __ AdjustHostStackUsed(wasm_builtin_abi::kHostBuiltinFrameSize);
+  __ PushUniformBuiltinArgs();
+  __ PushRegisterLocal(w14);
+  __ CallCallEntry();
+  __ PopResultToRegister(kReturnRegister0);
+  __ GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+  __ PopResultToRegister(kReturnRegister1);
+  __ GlobalGet(wasm_builtin_abi::kFPReturn0GlobalIndex);
+  __ PopResultToDoubleRegister(kFpReturnRegisters[0]);
+  __ GlobalGet(wasm_builtin_abi::kFPReturn1GlobalIndex);
+  __ PopResultToDoubleRegister(kFpReturnRegisters[1]);
+  __ Br(1);
+  __ End();
+  __ PopWord(kReturnRegister1);
+  __ PopWord(kReturnRegister0);
+#endif
   __ Trap();
   __ End();
   __ End();

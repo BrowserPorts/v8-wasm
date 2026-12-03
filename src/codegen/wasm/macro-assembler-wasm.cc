@@ -285,17 +285,23 @@ void MacroAssembler::ExceptionHandler() {
 void MacroAssembler::Trap() { emit_op(WasmByte::kUnreachable); }
 
 void MacroAssembler::PublishDeoptExitAddress(Label* exit, int exit_size) {
-  if (options().is_wasm) UNIMPLEMENTED();
   const int position = PushCodeAddress(0);
   GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   pending_deopt_exit_addresses_.push_back({exit, position, exit_size});
 }
 
 void MacroAssembler::CallDeoptimizationEntryPublished(Builtin target) {
-  if (options().is_wasm) UNIMPLEMENTED();
   PushUniformBuiltinArgs();
   Call(static_cast<uint32_t>(Builtins::ToInt(target)));
   PopResultToRegister(kReturnRegister0);
+  if (options().is_wasm) {
+    GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+    PopResultToRegister(kReturnRegister1);
+    GlobalGet(wasm_builtin_abi::kFPReturn0GlobalIndex);
+    PopResultToDoubleRegister(kFpReturnRegisters[0]);
+    GlobalGet(wasm_builtin_abi::kFPReturn1GlobalIndex);
+    PopResultToDoubleRegister(kFpReturnRegisters[1]);
+  }
 }
 
 void MacroAssembler::CallDeoptimizationEntry(Builtin target, Label* exit,

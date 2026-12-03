@@ -2858,7 +2858,7 @@
 }],
 
 ##############################################################################
-['(arch not in (ia32, arm, riscv32)) and (not pointer_compression)', {
+['(arch not in (ia32, arm, riscv32, wasm)) and (not pointer_compression)', {
   # Turbolev escape analysis is currently only implement for 32-bit builds or
   # 64-bit builds with pointer compression enabled.
   'turbolev/escape-analysis-*': [SKIP],
@@ -2868,7 +2868,7 @@
 # TODO(ports): Support Wasm deopts on all platforms.
 # If you need to add your architecture here, you will need to disable the
 # wasm_deopt flag by default on your platform as well!
-['arch in [mips64, ppc64, s390x, wasm]', {
+['arch in [mips64, ppc64, s390x]', {
   # --wasm-deopt implementation not ported to all  architectures, yet.
   'wasm/deopt/*': [SKIP],
   'regress/wasm/regress-350779988': [SKIP],

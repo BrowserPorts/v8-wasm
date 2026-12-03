@@ -918,6 +918,11 @@ bool CodeDispatch::FindCode(Address pc, CodeLayout* layout) {
   return GetRegistry()->Find(pc, layout);
 }
 
+Address CodeDispatch::CodeStartForPc(Address pc) {
+  CodeLayout layout;
+  return FindCode(pc, &layout) ? layout.start : kNullAddress;
+}
+
 uint32_t CodeDispatch::ResumeSegmentForPc(Address pc) {
   return GetRegistry()->ResumeSegmentForPc(pc);
 }

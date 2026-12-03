@@ -622,6 +622,8 @@ int32_t MaglevFindExceptionHandler(Isolate* isolate, Address code_start,
 
 FUNCTION_REFERENCE(restart_frame_lazy_deopt_exit_function,
                    RestartFrameLazyDeoptExit)
+FUNCTION_REFERENCE(wasm_code_start_for_pc_function,
+                   CodeDispatch::CodeStartForPc)
 FUNCTION_REFERENCE(wasm_resume_segment_for_pc_function,
                    CodeDispatch::ResumeSegmentForPc)
 FUNCTION_REFERENCE(maglev_find_exception_handler_function,

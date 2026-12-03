@@ -2127,7 +2127,7 @@ DEFINE_EXPERIMENTAL_FEATURE(
     "Enable additional type assertions in generated code (e.g. turbofan)")
 
 #if V8_TARGET_ARCH_PPC64 || V8_TARGET_ARCH_S390X || \
-    (V8_TARGET_ARCH_MIPS64 && V8_TARGET_BIG_ENDIAN) || V8_TARGET_ARCH_WASM
+    (V8_TARGET_ARCH_MIPS64 && V8_TARGET_BIG_ENDIAN)
 DEFINE_EXPERIMENTAL_FEATURE(wasm_deopt,
                             "enable deopts in optimized wasm functions")
 #else
