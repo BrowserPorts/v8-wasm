@@ -1109,6 +1109,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ PushRegisterLocal(w14);
       __ emit_op(WasmByte::kI32Ne);
       __ If();
+      __ PushRegisterLocal(kInterpreterAccumulatorRegister);
+      __ LoadRoot(w14, RootIndex::kTerminationException);
+      __ PushRegisterLocal(w14);
+      __ emit_op(WasmByte::kI32Eq);
+      __ If();
+      __ Throw(wasm_builtin_abi::kExceptionTagIndex);
+      __ End();
+      __ LoadRoot(w14, RootIndex::kTheHoleValue);
       __ StoreWord(w15, 0, w14);
       lazy_throw_deopt(kInterpreterAccumulatorRegister);
       __ End();
@@ -1264,10 +1272,14 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
 #endif
       const int num_register_parameters =
           std::min(num_gp_parameters, static_cast<int>(arraysize(kCArgRegs)));
+      __ set_records_call_return_address(
+          info()->IsOptimizing() &&
+          instr->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState));
       int pc_offset = AssembleCallCFunction(
           masm(), function, base::VectorOf(kCArgRegs, num_register_parameters),
           num_fp_parameters, return_rep, set_isolate_data_slots,
           num_gp_parameters - num_register_parameters);
+      __ set_records_call_return_address(false);
       if (calling_pc >= 0) __ PatchCodeAddress(calling_pc, pc_offset);
       RecordSafepoint(instr->reference_map(), pc_offset);
       if (instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
