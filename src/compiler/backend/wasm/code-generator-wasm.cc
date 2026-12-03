@@ -1593,18 +1593,23 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       AssembleInt32ToFloat(masm(), i, WasmByte::kF64ConvertI32U, false);
       break;
     case kWasmI32TruncF32S:
-      i.PushFloat32InputAsFloat64(masm(), 0);
-      __ emit_op(WasmNumericOpcode::kI32TruncSatF64S);
       if (MiscField::decode(opcode)) {
-        __ I32Const(std::numeric_limits<int32_t>::min());
         i.PushFloat32InputAsFloat64(masm(), 0);
+        __ PopResultToDoubleRegister(kScratchDoubleReg);
+        __ PushDoubleRegisterLocal(kScratchDoubleReg);
+        __ emit_op(WasmNumericOpcode::kI32TruncSatF64S);
+        __ I32Const(std::numeric_limits<int32_t>::min());
+        __ PushDoubleRegisterLocal(kScratchDoubleReg);
         __ F64Const(-2147483648.0);
         __ emit_op(WasmByte::kF64Ge);
-        i.PushFloat32InputAsFloat64(masm(), 0);
+        __ PushDoubleRegisterLocal(kScratchDoubleReg);
         __ F64Const(2147483648.0);
         __ emit_op(WasmByte::kF64Lt);
         __ emit_op(WasmByte::kI32And);
         __ emit_op(WasmByte::kSelect);
+      } else {
+        i.PushFloatInput(masm(), 0, true);
+        __ emit_op(WasmNumericOpcode::kI32TruncSatF32S);
       }
       i.PopInt32Output(masm());
       break;
@@ -1632,12 +1637,16 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       i.PopInt32Output(masm());
       break;
     case kWasmI32ReinterpretF32:
-      i.PushFloatInput(masm(), 0, true);
-      __ emit_op(WasmByte::kI32ReinterpretF32);
+      __ PushDoubleRegisterLocal(i.InputDoubleRegister(0));
+      __ emit_op(WasmByte::kI64ReinterpretF64);
+      __ emit_op(WasmByte::kI32WrapI64);
       i.PopInt32Output(masm());
       break;
     case kWasmF32ReinterpretI32:
-      AssembleInt32ToFloat(masm(), i, WasmByte::kF32ReinterpretI32, true);
+      i.PushInt32Input(masm(), 0);
+      __ emit_op(WasmByte::kI64ExtendI32U);
+      __ emit_op(WasmByte::kF64ReinterpretI64);
+      __ PopResultToDoubleRegister(i.OutputDoubleRegister());
       break;
     case kWasmF64ExtractLowWord32:
       i.PushFloatInput(masm(), 0, false);

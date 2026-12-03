@@ -648,8 +648,7 @@ void MacroAssembler::MoveDouble(DoubleRegister dst, double value) {
 }
 
 void MacroAssembler::MoveFloat(DoubleRegister dst, float value) {
-  F32Const(value);
-  EmitFloat32ToLocal(this);
+  F64Const(base::bit_cast<double>(uint64_t{base::bit_cast<uint32_t>(value)}));
   PopResultToDoubleRegister(dst);
 }
 
@@ -828,8 +827,14 @@ void MacroAssembler::Load(Register dst, Register base, int32_t offset,
 
 void MacroAssembler::LoadFp(DoubleRegister dst, Register base, int32_t offset,
                             WasmByte op, uint32_t align_log2, bool is_f32) {
-  MemOp(op, align_log2, PushAddress(base, offset));
-  if (is_f32) EmitFloat32ToLocal(this);
+  const uint32_t memarg_offset = PushAddress(base, offset);
+  if (is_f32 && op == WasmByte::kF32Load) {
+    MemOp(WasmByte::kI64Load32U, align_log2, memarg_offset);
+    emit_op(WasmByte::kF64ReinterpretI64);
+  } else {
+    MemOp(op, align_log2, memarg_offset);
+    if (is_f32) EmitFloat32ToLocal(this);
+  }
   PopResultToDoubleRegister(dst);
 }
 
@@ -859,8 +864,13 @@ void MacroAssembler::StoreFp(Register base, int32_t offset,
                              uint32_t align_log2, bool is_f32) {
   uint32_t memarg_offset = PushAddress(base, offset);
   PushDoubleRegisterLocal(value);
-  if (is_f32) EmitFloat32FromLocal(this);
-  MemOp(op, align_log2, memarg_offset);
+  if (is_f32 && op == WasmByte::kF32Store) {
+    emit_op(WasmByte::kI64ReinterpretF64);
+    MemOp(WasmByte::kI64Store32, align_log2, memarg_offset);
+  } else {
+    if (is_f32) EmitFloat32FromLocal(this);
+    MemOp(op, align_log2, memarg_offset);
+  }
 }
 
 void MacroAssembler::PushPointerRegister(Register reg) {
