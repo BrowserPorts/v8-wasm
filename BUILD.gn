@@ -674,7 +674,7 @@ if (v8_enable_maglev == "") {
       (v8_current_cpu == "arm" || v8_current_cpu == "x64" ||
        v8_current_cpu == "arm64" || v8_current_cpu == "s390x" ||
        v8_current_cpu == "ppc64" || v8_current_cpu == "riscv64" ||
-       v8_current_cpu == "loong64")
+       v8_current_cpu == "loong64" || v8_current_cpu == "wasm")
 }
 assert(v8_enable_turbofan || !v8_enable_maglev,
        "Maglev is not available when Turbofan is disabled.")
@@ -698,9 +698,6 @@ assert(
                         !v8_enable_turbofan && !v8_enable_webassembly) ||
         is_wasm_interpreter_mode_enabled,
     "Sparkplug, Maglev, Turbofan and Wasm are not available in jitless mode. But, if the Wasm interpreter mode is on, Wasm can work in jitless mode")
-assert(
-    v8_current_cpu != "wasm" || v8_jitless || !v8_enable_maglev,
-    "Maglev has no wasm backend: build the wasm target jitless or with v8_enable_maglev = false.")
 assert(v8_current_cpu != "wasm" || v8_wasm_host_node != "",
        "The wasm target requires v8_wasm_host_node.")
 
@@ -4967,6 +4964,8 @@ v8_header_set("v8_internal_headers") {
       sources += [ "src/maglev/ppc/maglev-assembler-ppc-inl.h" ]
     } else if (v8_current_cpu == "loong64") {
       sources += [ "src/maglev/loong64/maglev-assembler-loong64-inl.h" ]
+    } else if (v8_current_cpu == "wasm") {
+      sources += [ "src/maglev/wasm/maglev-assembler-wasm-inl.h" ]
     }
   }
 
@@ -6625,6 +6624,11 @@ v8_cluster_source_set("v8_base_without_compiler") {
       sources += [
         "src/maglev/loong64/maglev-assembler-loong64.cc",
         "src/maglev/loong64/maglev-ir-loong64.cc",
+      ]
+    } else if (v8_current_cpu == "wasm") {
+      sources += [
+        "src/maglev/wasm/maglev-assembler-wasm.cc",
+        "src/maglev/wasm/maglev-ir-wasm.cc",
       ]
     }
   }
