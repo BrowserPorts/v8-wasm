@@ -352,6 +352,11 @@ void PlatformEmbeddedFileWriterWasm::EmitCodeSection() {
                 return a.offset < b.offset;
               });
     for (const WasmRelocation& relocation : relocations) {
+      if (relocation.kind == WasmRelocation::Kind::kBranchHintFalse ||
+          relocation.kind == WasmRelocation::Kind::kBranchHintTrue ||
+          relocation.kind == WasmRelocation::Kind::kSegmentStart) {
+        continue;
+      }
       CHECK_LE(relocation.offset + wasm::kPaddedVarInt32Size, size);
       uint8_t* field = payload.data() + body_start + relocation.offset;
       uint32_t offset = static_cast<uint32_t>(body_start + relocation.offset);
@@ -401,6 +406,7 @@ void PlatformEmbeddedFileWriterWasm::EmitCodeSection() {
         case WasmRelocation::Kind::kCodeOffset:
         case WasmRelocation::Kind::kBranchHintFalse:
         case WasmRelocation::Kind::kBranchHintTrue:
+        case WasmRelocation::Kind::kSegmentStart:
           UNREACHABLE();
         case WasmRelocation::Kind::kCodeAddress: {
           CHECK_LT(relocation.value, size);

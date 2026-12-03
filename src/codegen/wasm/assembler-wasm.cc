@@ -43,6 +43,9 @@ bool IsRewrittenAtInstall(WasmRelocation::Kind kind) {
     case WasmRelocation::Kind::kTableNumber:
     case WasmRelocation::Kind::kGlobalIndex:
     case WasmRelocation::Kind::kTagIndex:
+    case WasmRelocation::Kind::kBranchHintFalse:
+    case WasmRelocation::Kind::kBranchHintTrue:
+    case WasmRelocation::Kind::kSegmentStart:
       return false;
   }
   UNREACHABLE();
