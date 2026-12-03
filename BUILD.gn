@@ -699,9 +699,8 @@ assert(
         is_wasm_interpreter_mode_enabled,
     "Sparkplug, Maglev, Turbofan and Wasm are not available in jitless mode. But, if the Wasm interpreter mode is on, Wasm can work in jitless mode")
 assert(
-    v8_current_cpu != "wasm" || v8_jitless ||
-        (!v8_enable_sparkplug && !v8_enable_maglev),
-    "Sparkplug and Maglev have no wasm backend: build the wasm target jitless or with v8_enable_sparkplug = false and v8_enable_maglev = false.")
+    v8_current_cpu != "wasm" || v8_jitless || !v8_enable_maglev,
+    "Maglev has no wasm backend: build the wasm target jitless or with v8_enable_maglev = false.")
 assert(v8_current_cpu != "wasm" || v8_wasm_host_node != "",
        "The wasm target requires v8_wasm_host_node.")
 
