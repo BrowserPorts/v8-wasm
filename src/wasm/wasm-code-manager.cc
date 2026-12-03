@@ -2835,6 +2835,9 @@ std::vector<UnpublishedWasmCode> NativeModule::AddCompiledCode(
       ThreadIsolation::JitAllocationType::kWasmCode);
 
   // Now copy the generated code into the code space and relocate it.
+#if V8_TARGET_ARCH_WASM
+  CodeDispatch::BatchScope dispatch_batch;
+#endif
   for (auto& result : results) {
     DCHECK_EQ(result.code_desc.buffer, result.instr_buffer->start());
     size_t code_size = RoundUp<kCodeAlignment>(result.code_desc.instr_size);

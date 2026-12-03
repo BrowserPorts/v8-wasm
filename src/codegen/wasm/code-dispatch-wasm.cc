@@ -38,39 +38,59 @@
 #include "src/zone/accounting-allocator.h"
 #include "src/zone/zone.h"
 
-EM_JS(void, V8WasmInstallGeneratedCode,
-      (uint32_t id, uintptr_t module_start, size_t module_size,
-       uint32_t pointer_bits),
+EM_JS(void, V8WasmInstallGeneratedCodeBatch,
+      (uintptr_t ids_ptr, uintptr_t exports_ptr, uint32_t count,
+       uintptr_t module_start, size_t module_size, uint32_t pointer_bits),
       {
         const start =
             Number(BigInt.asUintN(pointer_bits, BigInt(module_start)));
         const size = Number(BigInt.asUintN(pointer_bits, BigInt(module_size)));
         const bytes = new Uint8Array(wasmMemory.buffer, start, size).slice();
         const module = new WebAssembly.Module(bytes);
-        const imports = {v8 : {}};
-        for (const entry of WebAssembly.Module.imports(module)) {
-          let value = undefined;
-          if (entry.kind == 'memory') {
-            value = wasmMemory;
-          } else if (entry.kind == 'function') {
-            const index = Number(entry.name);
-            if (!Number.isInteger(index)) {
-              throw new TypeError('Invalid V8 Wasm function import');
-            }
-            value = wasmTable.get(index);
-          } else if (entry.name == '__indirect_function_table') {
-            value = wasmTable;
-          } else {
-            value = wasmExports[entry.name];
+        let cacheMap = globalThis.__v8WasmImportCache;
+        if (cacheMap == null) {
+          cacheMap = new WeakMap();
+          globalThis.__v8WasmImportCache = cacheMap;
+        }
+        let v8 = cacheMap.get(wasmExports);
+        if (v8 == null) {
+          v8 = {
+            memory : wasmMemory,
+            __indirect_function_table : wasmTable,
+          };
+          for (const key of Object.keys(wasmExports)) {
+            v8[key] = wasmExports[key];
           }
-          if (value == null) {
+          cacheMap.set(wasmExports, v8);
+        }
+        for (const entry of WebAssembly.Module.imports(module)) {
+          if (entry.kind == 'function') {
+            if (v8[entry.name] == null) {
+              const index = Number(entry.name);
+              if (!Number.isInteger(index)) {
+                throw new TypeError('Invalid V8 Wasm function import');
+              }
+              const value = wasmTable.get(index);
+              if (value == null) {
+                throw new TypeError('Missing V8 Wasm import ' + entry.name);
+              }
+              v8[entry.name] = value;
+            }
+          } else if (v8[entry.name] == null) {
             throw new TypeError('Missing V8 Wasm import ' + entry.name);
           }
-          imports.v8[entry.name] = value;
         }
-        const instance = new WebAssembly.Instance(module, imports);
-        wasmExports['v8_wasm_generated_code_table'].set(
-            id, instance.exports['entry']);
+        const instance = new WebAssembly.Instance(module, {v8 : v8});
+        const table = wasmExports['v8_wasm_generated_code_table'];
+        const idsStart = Number(BigInt.asUintN(pointer_bits, BigInt(ids_ptr)));
+        const exportsStart =
+            Number(BigInt.asUintN(pointer_bits, BigInt(exports_ptr)));
+        const idsView = new Uint32Array(wasmMemory.buffer, idsStart, count);
+        const exportsView =
+            new Uint32Array(wasmMemory.buffer, exportsStart, count);
+        for (let i = 0; i < count; ++i) {
+          table.set(idsView[i], instance.exports['e' + exportsView[i]]);
+        }
       });
 
 EM_JS(void, V8WasmGrowGeneratedCodeTable,
@@ -130,6 +150,7 @@ static_assert(kRedispatchCodeId == 1);
 constexpr uint32_t kPointerBits = kSystemPointerSize * kBitsPerByte;
 constexpr uint32_t kMaxCodeIds =
     static_cast<uint32_t>(wasm::kV8MaxWasmTableSize);
+constexpr size_t kMaxSlabFunctions = 64;
 static_assert(wasm::kV8MaxWasmTableSize < kUnregisteredCodeId);
 
 uint32_t LoadCodeId(Address start) {
@@ -241,6 +262,8 @@ bool HasEmbeddedObjects(Address start, size_t instruction_size,
   return !it.done();
 }
 
+struct CodeSlab;
+
 struct CodeRecord {
   CodeRecord(Address start, size_t size, size_t instruction_size,
              CodeDispatch::Mobility mobility,
@@ -258,9 +281,28 @@ struct CodeRecord {
   const std::vector<WasmRelocation> relocations;
   base::Mutex module_mutex;
   std::vector<uint8_t> module;
+  std::shared_ptr<CodeSlab> slab;
 };
 
-std::vector<uint8_t> BuildModule(Address start, const CodeRecord& record) {
+struct CodeSlab {
+  struct Entry {
+    uint32_t id;
+    uint32_t export_index;
+    std::weak_ptr<CodeRecord> record;
+  };
+
+  std::vector<Entry> entries;
+  std::vector<uint8_t> module;
+};
+
+struct ModuleInput {
+  Address start;
+  const CodeRecord* record;
+};
+
+std::vector<uint8_t> BuildModuleForRecords(
+    base::Vector<const ModuleInput> inputs) {
+  CHECK(!inputs.empty());
   AccountingAllocator allocator;
   Zone zone(&allocator, ZONE_NAME);
   wasm::WasmModuleBuilder builder(&zone);
@@ -322,84 +364,98 @@ std::vector<uint8_t> BuildModule(Address start, const CodeRecord& record) {
   };
   std::map<uint32_t, uint32_t> function_imports;
   std::optional<uint32_t> call_entry_import;
-  for (const WasmRelocation& relocation : record.relocations) {
-    if (relocation.kind == WasmRelocation::Kind::kFunctionIndex &&
-        !function_imports.contains(relocation.value)) {
-      CHECK_LT(relocation.value, Builtins::kBuiltinCount);
-      function_imports.emplace(
-          relocation.value,
-          add_function_import(Builtins::CallEntrypointOf(Builtins::FromInt(
-                                  static_cast<int>(relocation.value))),
-                              wasm_builtin_abi::kBuiltinTypeIndex));
-    } else if (relocation.kind ==
-                   WasmRelocation::Kind::kCallEntryFunctionIndex &&
-               !call_entry_import.has_value()) {
-      call_entry_import =
-          add_function_import(CodeDispatch::CallEntryAddress(),
-                              wasm_builtin_abi::kCallEntryTypeIndex);
-    }
-  }
-
-  std::vector<uint8_t> code(
-      reinterpret_cast<const uint8_t*>(start),
-      reinterpret_cast<const uint8_t*>(start) + record.size);
-  for (const WasmRelocation& relocation : record.relocations) {
-    uint8_t* field = code.data() + relocation.offset;
-    switch (relocation.kind) {
-      case WasmRelocation::Kind::kFunctionIndex:
-        Assembler::WritePaddedI32(
-            field, static_cast<int32_t>(function_imports.at(relocation.value)));
-        break;
-      case WasmRelocation::Kind::kCallEntryFunctionIndex:
-        Assembler::WritePaddedI32(field,
-                                  static_cast<int32_t>(*call_entry_import));
-        break;
-      case WasmRelocation::Kind::kFunctionPointer: {
+  for (const ModuleInput& input : inputs) {
+    for (const WasmRelocation& relocation : input.record->relocations) {
+      if (relocation.kind == WasmRelocation::Kind::kFunctionIndex &&
+          !function_imports.contains(relocation.value)) {
         CHECK_LT(relocation.value, Builtins::kBuiltinCount);
-        const Address entry = Builtins::CallEntrypointOf(
-            Builtins::FromInt(static_cast<int>(relocation.value)));
-        CHECK_LE(entry, static_cast<Address>(kMaxInt));
-        Assembler::WritePaddedI32(field, static_cast<int32_t>(entry));
-        break;
+        function_imports.emplace(
+            relocation.value,
+            add_function_import(Builtins::CallEntrypointOf(Builtins::FromInt(
+                                    static_cast<int>(relocation.value))),
+                                wasm_builtin_abi::kBuiltinTypeIndex));
+      } else if (relocation.kind ==
+                     WasmRelocation::Kind::kCallEntryFunctionIndex &&
+                 !call_entry_import.has_value()) {
+        call_entry_import =
+            add_function_import(CodeDispatch::CallEntryAddress(),
+                                wasm_builtin_abi::kCallEntryTypeIndex);
       }
-      case WasmRelocation::Kind::kCodeOffset:
-        ResolveCodeOffset(&code, relocation, start, record.mobility);
-        break;
-      case WasmRelocation::Kind::kBranchHintFalse:
-      case WasmRelocation::Kind::kBranchHintTrue:
-        break;
-      case WasmRelocation::Kind::kCodeAddress:
-      case WasmRelocation::Kind::kTypeIndex:
-      case WasmRelocation::Kind::kTableNumber:
-      case WasmRelocation::Kind::kGlobalIndex:
-      case WasmRelocation::Kind::kTagIndex:
-        UNREACHABLE();
     }
   }
 
-  wasm::WasmFunctionBuilder* function = builder.AddFunction(
-      wasm::ModuleTypeIndex{wasm_builtin_abi::kBuiltinTypeIndex});
-  function->SetEncodedBody(base::VectorOf(code).SubVectorFrom(kCodeHeaderSize));
-  std::vector<std::pair<uint32_t, uint8_t>> branch_hints;
-  for (const WasmRelocation& relocation : record.relocations) {
-    if (relocation.kind == WasmRelocation::Kind::kBranchHintFalse ||
-        relocation.kind == WasmRelocation::Kind::kBranchHintTrue) {
-      branch_hints.emplace_back(relocation.offset - kCodeHeaderSize,
-                                static_cast<uint8_t>(relocation.value));
+  for (size_t index = 0; index < inputs.size(); ++index) {
+    const Address start = inputs[index].start;
+    const CodeRecord& record = *inputs[index].record;
+    std::vector<uint8_t> code(
+        reinterpret_cast<const uint8_t*>(start),
+        reinterpret_cast<const uint8_t*>(start) + record.size);
+    for (const WasmRelocation& relocation : record.relocations) {
+      uint8_t* field = code.data() + relocation.offset;
+      switch (relocation.kind) {
+        case WasmRelocation::Kind::kFunctionIndex:
+          Assembler::WritePaddedI32(
+              field,
+              static_cast<int32_t>(function_imports.at(relocation.value)));
+          break;
+        case WasmRelocation::Kind::kCallEntryFunctionIndex:
+          Assembler::WritePaddedI32(field,
+                                    static_cast<int32_t>(*call_entry_import));
+          break;
+        case WasmRelocation::Kind::kFunctionPointer: {
+          CHECK_LT(relocation.value, Builtins::kBuiltinCount);
+          const Address entry = Builtins::CallEntrypointOf(
+              Builtins::FromInt(static_cast<int>(relocation.value)));
+          CHECK_LE(entry, static_cast<Address>(kMaxInt));
+          Assembler::WritePaddedI32(field, static_cast<int32_t>(entry));
+          break;
+        }
+        case WasmRelocation::Kind::kCodeOffset:
+          ResolveCodeOffset(&code, relocation, start, record.mobility);
+          break;
+        case WasmRelocation::Kind::kBranchHintFalse:
+        case WasmRelocation::Kind::kBranchHintTrue:
+          break;
+        case WasmRelocation::Kind::kCodeAddress:
+        case WasmRelocation::Kind::kTypeIndex:
+        case WasmRelocation::Kind::kTableNumber:
+        case WasmRelocation::Kind::kGlobalIndex:
+        case WasmRelocation::Kind::kTagIndex:
+          UNREACHABLE();
+      }
     }
+
+    wasm::WasmFunctionBuilder* function = builder.AddFunction(
+        wasm::ModuleTypeIndex{wasm_builtin_abi::kBuiltinTypeIndex});
+    function->SetEncodedBody(
+        base::VectorOf(code).SubVectorFrom(kCodeHeaderSize));
+    std::vector<std::pair<uint32_t, uint8_t>> branch_hints;
+    for (const WasmRelocation& relocation : record.relocations) {
+      if (relocation.kind == WasmRelocation::Kind::kBranchHintFalse ||
+          relocation.kind == WasmRelocation::Kind::kBranchHintTrue) {
+        branch_hints.emplace_back(relocation.offset - kCodeHeaderSize,
+                                  static_cast<uint8_t>(relocation.value));
+      }
+    }
+    std::sort(branch_hints.begin(), branch_hints.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    uint32_t last_hint_offset = std::numeric_limits<uint32_t>::max();
+    for (const auto& [offset, direction] : branch_hints) {
+      if (offset == last_hint_offset) continue;
+      last_hint_offset = offset;
+      function->AddBranchHint(offset, direction);
+    }
+    names.push_back("e" + std::to_string(index));
+    builder.AddExport(base::VectorOf(names.back()), function);
   }
-  std::sort(branch_hints.begin(), branch_hints.end(),
-            [](const auto& a, const auto& b) { return a.first < b.first; });
-  uint32_t last_hint_offset = std::numeric_limits<uint32_t>::max();
-  for (const auto& [offset, direction] : branch_hints) {
-    if (offset == last_hint_offset) continue;
-    last_hint_offset = offset;
-    function->AddBranchHint(offset, direction);
-  }
-  builder.AddExport(base::StaticCharVector("entry"), function);
   wasm::ZoneBuffer output(&zone);
   builder.WriteTo(&output);
   return std::vector<uint8_t>(output.begin(), output.end());
+}
+
+std::vector<uint8_t> BuildModule(Address start, const CodeRecord& record) {
+  const ModuleInput input{start, &record};
+  return BuildModuleForRecords(base::VectorOf(&input, 1));
 }
 
 class ThreadTable;
@@ -408,18 +464,50 @@ class Registry {
  public:
   Registry() { records_.resize(kFirstAssignedCodeId); }
 
-  void Install(Address start, size_t instruction_size,
-               base::Vector<const uint8_t> relocation_info,
-               CodeDispatch::Mobility mobility) {
+  std::pair<uint32_t, std::shared_ptr<CodeRecord>> Install(
+      Address start, size_t instruction_size,
+      base::Vector<const uint8_t> relocation_info,
+      CodeDispatch::Mobility mobility) {
     base::MutexGuard guard(&mutex_);
     if (mobility == CodeDispatch::Mobility::kFixed) {
       CHECK(!HasEmbeddedObjects(start, instruction_size, relocation_info));
     }
     const size_t size = GeneratedCodeSize(start, instruction_size);
-    Insert(std::make_shared<CodeRecord>(
+    auto record = std::make_shared<CodeRecord>(
         start, size, instruction_size, mobility,
         GeneratedCodeRelocations(start, size, instruction_size,
-                                 relocation_info)));
+                                 relocation_info));
+    const uint32_t id = Insert(record);
+    return {id, std::move(record)};
+  }
+
+  void AttachSlab(
+      const std::vector<std::pair<uint32_t, std::shared_ptr<CodeRecord>>>&
+          pending) {
+    if (pending.size() <= 1) return;
+    std::vector<ModuleInput> inputs;
+    inputs.reserve(pending.size());
+    auto slab = std::make_shared<CodeSlab>();
+    slab->entries.reserve(pending.size());
+    {
+      base::MutexGuard guard(&mutex_);
+      for (const auto& [id, record] : pending) {
+        if (id >= records_.size() || records_[id].get() != record.get()) {
+          continue;
+        }
+        const uint32_t export_index =
+            static_cast<uint32_t>(slab->entries.size());
+        slab->entries.push_back({id, export_index, record});
+        inputs.push_back({record->start, record.get()});
+      }
+      if (inputs.size() <= 1) return;
+      slab->module = BuildModuleForRecords(base::VectorOf(inputs));
+      for (const auto& entry : slab->entries) {
+        if (auto live = entry.record.lock()) {
+          live->slab = slab;
+        }
+      }
+    }
   }
 
   bool Find(Address pc, CodeDispatch::CodeLayout* layout) {
@@ -461,16 +549,38 @@ class Registry {
     PublishRegisteredCount();
   }
 
-  std::shared_ptr<CodeRecord> Lookup(uint32_t id, Address* start) {
+  std::shared_ptr<CodeRecord> Lookup(uint32_t id, Address* start,
+                                     std::shared_ptr<CodeSlab>* slab,
+                                     std::vector<uint32_t>* live_ids,
+                                     std::vector<uint32_t>* live_exports) {
     base::MutexGuard guard(&mutex_);
     if (id >= records_.size() || !records_[id]) return {};
-    *start = records_[id]->start;
-    return records_[id];
+    const std::shared_ptr<CodeRecord>& record = records_[id];
+    *start = record->start;
+    if (record->slab != nullptr) {
+      *slab = record->slab;
+      live_ids->reserve(record->slab->entries.size());
+      live_exports->reserve(record->slab->entries.size());
+      for (const auto& entry : record->slab->entries) {
+        auto live = entry.record.lock();
+        if (live != nullptr && entry.id < records_.size() &&
+            records_[entry.id].get() == live.get()) {
+          live_ids->push_back(entry.id);
+          live_exports->push_back(entry.export_index);
+        }
+      }
+    }
+    return record;
   }
 
-  void AddThread(const ThreadTable* table) {
+  uint64_t CurrentEpoch() const {
+    return published_epoch_.load(std::memory_order_acquire);
+  }
+
+  uint64_t AddThread(const ThreadTable* table) {
     base::MutexGuard guard(&mutex_);
     threads_.emplace(table, epoch_);
+    return epoch_;
   }
 
   void RemoveThread(const ThreadTable* table) {
@@ -501,11 +611,17 @@ class Registry {
   }
 
   bool TakeAcknowledgementRequest() {
-    base::MutexGuard guard(&mutex_);
-    if (retired_.empty() || retired_.back().first <= requested_epoch_) {
+    if (published_epoch_.load(std::memory_order_acquire) <=
+        requested_epoch_.load(std::memory_order_relaxed)) {
       return false;
     }
-    requested_epoch_ = retired_.back().first;
+    base::MutexGuard guard(&mutex_);
+    if (retired_.empty() ||
+        retired_.back().first <=
+            requested_epoch_.load(std::memory_order_relaxed)) {
+      return false;
+    }
+    requested_epoch_.store(retired_.back().first, std::memory_order_relaxed);
     return true;
   }
 
@@ -523,7 +639,7 @@ class Registry {
     return static_cast<uint32_t>(records_.size() - 1);
   }
 
-  void Insert(std::shared_ptr<CodeRecord> record) {
+  uint32_t Insert(std::shared_ptr<CodeRecord> record) {
     CHECK_GE(record->start, reinterpret_cast<Address>(&__heap_base));
     RetireOverlapping(record->start, record->size);
     const uint32_t id = AssignId();
@@ -531,6 +647,7 @@ class Registry {
     StoreCodeId(record->start, id);
     records_[id] = std::move(record);
     PublishRegisteredCount();
+    return id;
   }
 
   void RetireOverlapping(Address start, size_t size) {
@@ -551,7 +668,9 @@ class Registry {
 
   void Retire(uint32_t id) {
     records_[id].reset();
-    retired_.emplace_back(++epoch_, id);
+    ++epoch_;
+    published_epoch_.store(epoch_, std::memory_order_release);
+    retired_.emplace_back(epoch_, id);
     Recycle();
   }
 
@@ -577,18 +696,53 @@ class Registry {
   std::vector<uint32_t> free_ids_;
   std::deque<std::pair<uint64_t, uint32_t>> retired_;
   uint64_t epoch_ = 0;
-  uint64_t requested_epoch_ = 0;
+  std::atomic<uint64_t> published_epoch_{0};
+  std::atomic<uint64_t> requested_epoch_{0};
   std::map<const ThreadTable*, uint64_t> threads_;
 };
 
 DEFINE_LAZY_LEAKY_OBJECT_GETTER(Registry, GetRegistry)
+
+struct BatchState {
+  int depth = 0;
+  std::vector<std::pair<uint32_t, std::shared_ptr<CodeRecord>>> pending;
+
+  void Flush() {
+    if (pending.empty()) return;
+    GetRegistry()->AttachSlab(pending);
+    pending.clear();
+  }
+};
+
+BatchState& CurrentBatchState() {
+#if __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wexit-time-destructors"
+#endif
+  thread_local BatchState state;
+#if __clang__
+#pragma clang diagnostic pop
+#endif
+  return state;
+}
+
+void InstallCode(Address start, size_t instruction_size,
+                 base::Vector<const uint8_t> relocation_info,
+                 CodeDispatch::Mobility mobility) {
+  auto installed = GetRegistry()->Install(start, instruction_size,
+                                          relocation_info, mobility);
+  BatchState& batch = CurrentBatchState();
+  if (batch.depth == 0) return;
+  batch.pending.push_back(std::move(installed));
+  if (batch.pending.size() >= kMaxSlabFunctions) batch.Flush();
+}
 
 thread_local ThreadTable* registered_thread_table = nullptr;
 
 class ThreadTable {
  public:
   ThreadTable() {
-    GetRegistry()->AddThread(this);
+    acknowledged_epoch_ = GetRegistry()->AddThread(this);
     v8_wasm_reset_generated_code_table();
     registered_thread_table = this;
   }
@@ -602,11 +756,16 @@ class ThreadTable {
   ThreadTable& operator=(const ThreadTable&) = delete;
 
   void Acknowledge() {
+    if (GetRegistry()->CurrentEpoch() == acknowledged_epoch_) return;
     uint64_t epoch;
     const std::vector<uint32_t> ids = GetRegistry()->RetiredSince(this, &epoch);
     for (uint32_t id : ids) v8_wasm_reset_generated_code(id);
     GetRegistry()->Acknowledge(this, epoch);
+    acknowledged_epoch_ = epoch;
   }
+
+ private:
+  uint64_t acknowledged_epoch_ = 0;
 };
 
 ThreadTable& CurrentThreadTable() {
@@ -657,26 +816,34 @@ const std::vector<uint8_t>& ModuleOf(const std::shared_ptr<CodeRecord>& record,
 
 }  // namespace
 
+CodeDispatch::BatchScope::BatchScope() { ++CurrentBatchState().depth; }
+
+CodeDispatch::BatchScope::~BatchScope() {
+  BatchState& batch = CurrentBatchState();
+  DCHECK_LT(0, batch.depth);
+  if (--batch.depth == 0) batch.Flush();
+}
+
 void CodeDispatch::RegisterInPlaceCode(const CodeDesc& desc) {
-  GetRegistry()->Install(reinterpret_cast<Address>(desc.buffer),
-                         static_cast<size_t>(desc.instruction_size()),
-                         base::Vector<const uint8_t>(
-                             desc.buffer + desc.reloc_offset, desc.reloc_size),
-                         Mobility::kFixed);
+  InstallCode(reinterpret_cast<Address>(desc.buffer),
+              static_cast<size_t>(desc.instruction_size()),
+              base::Vector<const uint8_t>(desc.buffer + desc.reloc_offset,
+                                          desc.reloc_size),
+              Mobility::kFixed);
 }
 
 void CodeDispatch::RegisterHeapCode(const CodeDesc& desc, Address start) {
   if (desc.origin == nullptr || !desc.origin->has_code_header()) return;
-  GetRegistry()->Install(start, static_cast<size_t>(desc.instruction_size()),
-                         base::Vector<const uint8_t>(
-                             desc.buffer + desc.reloc_offset, desc.reloc_size),
-                         Mobility::kMovable);
+  InstallCode(start, static_cast<size_t>(desc.instruction_size()),
+              base::Vector<const uint8_t>(desc.buffer + desc.reloc_offset,
+                                          desc.reloc_size),
+              Mobility::kMovable);
 }
 
 void CodeDispatch::RegisterInstalledCode(
     Address start, size_t instruction_size,
     base::Vector<const uint8_t> relocation_info, Mobility mobility) {
-  GetRegistry()->Install(start, instruction_size, relocation_info, mobility);
+  InstallCode(start, instruction_size, relocation_info, mobility);
 }
 
 void CodeDispatch::MoveCode(Address from, Address to) {
@@ -760,13 +927,36 @@ extern "C" void v8_wasm_install_generated_code_on_this_thread(uint32_t id) {
   }
   v8::internal::AcknowledgeOnThisThread();
   v8::internal::Address start = v8::internal::kNullAddress;
+  std::shared_ptr<v8::internal::CodeSlab> slab;
+  std::vector<uint32_t> live_ids;
+  std::vector<uint32_t> live_exports;
   std::shared_ptr<v8::internal::CodeRecord> record =
-      v8::internal::GetRegistry()->Lookup(id, &start);
+      v8::internal::GetRegistry()->Lookup(id, &start, &slab, &live_ids,
+                                          &live_exports);
   if (!record) FATAL("Call into released Wasm generated code %u", id);
+  if (slab != nullptr && !live_ids.empty()) {
+    uint32_t max_id = id;
+    for (uint32_t live_id : live_ids) {
+      if (live_id > max_id) max_id = live_id;
+    }
+    V8WasmGrowGeneratedCodeTable(max_id + 1, v8::internal::InstallerAddress(),
+                                 v8::internal::kPointerBits,
+                                 v8::internal::kMaxCodeIds);
+    V8WasmInstallGeneratedCodeBatch(
+        reinterpret_cast<uintptr_t>(live_ids.data()),
+        reinterpret_cast<uintptr_t>(live_exports.data()),
+        static_cast<uint32_t>(live_ids.size()),
+        reinterpret_cast<uintptr_t>(slab->module.data()), slab->module.size(),
+        v8::internal::kPointerBits);
+    return;
+  }
   const std::vector<uint8_t>& module = v8::internal::ModuleOf(record, start);
   V8WasmGrowGeneratedCodeTable(id + 1, v8::internal::InstallerAddress(),
                                v8::internal::kPointerBits,
                                v8::internal::kMaxCodeIds);
-  V8WasmInstallGeneratedCode(id, reinterpret_cast<uintptr_t>(module.data()),
-                             module.size(), v8::internal::kPointerBits);
+  const uint32_t export_index = 0;
+  V8WasmInstallGeneratedCodeBatch(reinterpret_cast<uintptr_t>(&id),
+                                  reinterpret_cast<uintptr_t>(&export_index), 1,
+                                  reinterpret_cast<uintptr_t>(module.data()),
+                                  module.size(), v8::internal::kPointerBits);
 }

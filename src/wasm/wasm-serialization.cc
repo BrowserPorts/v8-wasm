@@ -850,8 +850,13 @@ class DeserializeCodeTask : public JobTask {
 
       auto batch = reloc_queue_->Pop();
       if (batch.empty()) break;
-      for (const auto& unit : batch) {
-        deserializer_->CopyAndRelocate(unit);
+      {
+#if V8_TARGET_ARCH_WASM
+        CodeDispatch::BatchScope dispatch_batch;
+#endif
+        for (const auto& unit : batch) {
+          deserializer_->CopyAndRelocate(unit);
+        }
       }
       publish_queue_.Add(std::move(batch));
       delegate->NotifyConcurrencyIncrease();

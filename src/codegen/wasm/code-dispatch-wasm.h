@@ -20,6 +20,15 @@ class V8_EXPORT_PRIVATE CodeDispatch : public AllStatic {
  public:
   enum class Mobility : uint8_t { kFixed, kMovable };
 
+  class V8_EXPORT_PRIVATE BatchScope {
+   public:
+    BatchScope();
+    ~BatchScope();
+
+    BatchScope(const BatchScope&) = delete;
+    BatchScope& operator=(const BatchScope&) = delete;
+  };
+
   struct CodeLayout {
     Address start;
     uint32_t id;
