@@ -825,7 +825,7 @@ inline void MaglevAssembler::CallBuiltinImpl(Builtin builtin) {
 #if V8_TARGET_ARCH_WASM
   const int return_address = PublishReturnAddress();
   PushUniformBuiltinArgs();
-  Call(static_cast<uint32_t>(Builtins::ToInt(builtin)));
+  CallBuiltinWithPublishedCallerPc(builtin);
   PopResultToRegister(kReturnRegister0);
   GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
   PopResultToRegister(kReturnRegister1);
@@ -1102,7 +1102,7 @@ inline void MaglevAssembler::DefineLazyDeoptPoint(LazyDeoptInfo* info) {
   TestCodeIsMarkedForDeoptimization(w15, w15);
   RecordBranchHint(false);
   If();
-  JumpToDeopt(info->deopt_entry_label());
+  jmp(info->deopt_entry_label());
   End();
 #endif
 }
@@ -1131,7 +1131,7 @@ inline void SaveRegisterStateForCall::DefineSafepointWithLazyDeopt(
   masm->TestCodeIsMarkedForDeoptimization(w15, w15);
   masm->RecordBranchHint(false);
   masm->If();
-  masm->JumpToDeopt(lazy_deopt_info->deopt_entry_label());
+  masm->jmp(lazy_deopt_info->deopt_entry_label());
   masm->End();
 #endif
 }

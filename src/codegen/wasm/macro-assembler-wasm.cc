@@ -1931,11 +1931,10 @@ void MacroAssembler::BeginMaglevCode() {
   BeginLabelDispatch(kStateLocal, true);
 }
 
-void MacroAssembler::CallDeoptStub(Label* exit, int exit_size,
+void MacroAssembler::CallDeoptStub(Label* exit, int return_pc_offset,
                                    Label* shared_entry) {
   DCHECK_EQ(exit->pos(), pc_offset());
-  for (int i = 0; i < exit_size; ++i) nop();
-  PushCodeAddress(pc_offset());
+  PushCodeAddress(return_pc_offset);
   GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   jmp(shared_entry);
 }

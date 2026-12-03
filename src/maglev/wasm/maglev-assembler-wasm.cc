@@ -39,8 +39,6 @@ void AllocateRaw(MaglevAssembler* masm, Isolate* isolate,
   IsolateFieldId top = SpaceAllocationTopAddress(alloc_type);
   IsolateFieldId limit = SpaceAllocationLimitAddress(alloc_type);
   ZoneLabelRef done(masm);
-  MaglevAssembler::TemporaryRegisterScope temps(masm);
-  Register scratch = temps.AcquireScratch();
   Register new_top = object;
   __ LoadWord(object, kRootRegister, IsolateData::GetOffset(top));
   if constexpr (std::is_same_v<T, Register>) {
@@ -48,8 +46,8 @@ void AllocateRaw(MaglevAssembler* masm, Isolate* isolate,
   } else {
     __ AddImm(new_top, object, size_in_bytes);
   }
-  __ LoadWord(scratch, kRootRegister, IsolateData::GetOffset(limit));
-  __ SetMaglevFlag(kUnsignedGreaterThanEqual, new_top, Operand(scratch));
+  __ LoadWord(w15, kRootRegister, IsolateData::GetOffset(limit));
+  __ SetMaglevFlag(kUnsignedGreaterThanEqual, new_top, Operand(w15));
   __ JumpToDeferredIf(kNotEqual, AllocateSlow<T>, register_snapshot, object,
                       AllocateBuiltin(alloc_type), size_in_bytes, done);
   __ StoreWord(kRootRegister, IsolateData::GetOffset(top), new_top);
@@ -67,8 +65,8 @@ void AllocateRaw(MaglevAssembler* masm, Isolate* isolate,
     } else {
       __ Move(object, 0);
     }
-    __ Move(scratch, last_young_allocation);
-    __ StoreWord(scratch, 0, object);
+    __ Move(w15, last_young_allocation);
+    __ StoreWord(w15, 0, object);
     __ Pop(object);
   }
 #endif
@@ -169,16 +167,15 @@ void MaglevAssembler::Prologue(Graph* graph) {
       for (int i = 0; i < first_slots; ++i) {
         Push(scratch);
       }
-      Register unroll_counter = temps.AcquireScratch();
-      Move(unroll_counter, tagged_slots / kLoopUnrollSize);
+      Move(w15, tagged_slots / kLoopUnrollSize);
       DCHECK_GT(tagged_slots / kLoopUnrollSize, 0);
       Label loop;
       bind(&loop);
       for (int i = 0; i < kLoopUnrollSize; ++i) {
         Push(scratch);
       }
-      SubImm(unroll_counter, unroll_counter, 1);
-      CompareInt32AndJumpIf(unroll_counter, 0, kGreaterThan, &loop);
+      SubImm(w15, w15, 1);
+      CompareInt32AndJumpIf(w15, 0, kGreaterThan, &loop);
     }
   }
   if (graph->untagged_stack_slots() > 0) {
@@ -422,11 +419,11 @@ void MaglevAssembler::SeqOneByteStringCharCodeAt(Register result,
                                                  Register string,
                                                  Register index) {
   if (v8_flags.debug_code) {
-    TemporaryRegisterScope scope(this);
-    Register scratch = scope.AcquireScratch();
     AssertNotSmi(string);
     AssertObjectTypeInRange(string, FIRST_STRING_TYPE, LAST_STRING_TYPE,
                             AbortReason::kUnexpectedValue);
+    TemporaryRegisterScope scope(this);
+    Register scratch = scope.AcquireScratch();
     LoadInstanceType(scratch, string);
     AndInt32(scratch, kStringRepresentationAndEncodingMask);
     CompareInt32AndAssert(scratch, kSeqOneByteStringTag, kEqual,
@@ -505,12 +502,10 @@ void MaglevAssembler::TryChangeFloat64ToIndex(Register result,
 }
 
 void MaglevAssembler::Move(ExternalReference dst, int32_t imm) {
-  TemporaryRegisterScope temps(this);
-  Register scratch_imm = temps.AcquireScratch();
-  Register scratch_dst = temps.AcquireScratch();
-  Move(scratch_imm, imm);
-  Move(scratch_dst, dst);
-  StoreWord(scratch_dst, 0, scratch_imm);
+  LoadAddress(w15, dst);
+  PushRegisterLocal(w15);
+  I32Const(imm);
+  MemOp(WasmByte::kI32Store, 2, 0);
 }
 
 #undef __

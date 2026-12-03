@@ -1965,8 +1965,11 @@ bool MaglevCodeGenerator::EmitDeopts() {
     __ bind(deopt_info->deopt_entry_label());
 
 #if V8_TARGET_ARCH_WASM
-    __ CallDeoptStub(deopt_info->deopt_entry_label(),
-                     Deoptimizer::kEagerDeoptExitSize, &eager_deopt_entry);
+    __ CallDeoptStub(
+        deopt_info->deopt_entry_label(),
+        deopt_exit_start_offset_ +
+            (deopt_index + 1) * Deoptimizer::kEagerDeoptExitSize,
+        &eager_deopt_entry);
 #else
     __ CallForDeoptimization(Builtin::kDeoptimizationEntry_Eager, deopt_index,
                              deopt_info->deopt_entry_label(),
@@ -1989,6 +1992,13 @@ bool MaglevCodeGenerator::EmitDeopts() {
 
   __ RecordComment("-- Lazy deopts");
   int last_updated_safepoint = 0;
+#if V8_TARGET_ARCH_WASM
+  const int lazy_deopt_start_offset =
+      deopt_exit_start_offset_ +
+      static_cast<int>(code_gen_state_.eager_deopts().size()) *
+          Deoptimizer::kEagerDeoptExitSize;
+  int lazy_deopt_index = 0;
+#endif
   for (LazyDeoptInfo* deopt_info : code_gen_state_.lazy_deopts()) {
     local_isolate_->heap()->Safepoint();
     translation_builder.BuildLazyDeopt(deopt_info);
@@ -1996,8 +2006,13 @@ bool MaglevCodeGenerator::EmitDeopts() {
     __ BindExceptionHandler(deopt_info->deopt_entry_label());
 
 #if V8_TARGET_ARCH_WASM
+    const int trampoline_pc =
+        lazy_deopt_start_offset +
+        lazy_deopt_index * Deoptimizer::kLazyDeoptExitSize;
     __ CallDeoptStub(deopt_info->deopt_entry_label(),
-                     Deoptimizer::kLazyDeoptExitSize, &lazy_deopt_entry);
+                     trampoline_pc + Deoptimizer::kLazyDeoptExitSize,
+                     &lazy_deopt_entry);
+    lazy_deopt_index++;
 #else
     __ CallForDeoptimization(Builtin::kDeoptimizationEntry_Lazy, deopt_index,
                              deopt_info->deopt_entry_label(),
@@ -2012,10 +2027,16 @@ bool MaglevCodeGenerator::EmitDeopts() {
                            deopt_index);
     }
 
+#if V8_TARGET_ARCH_WASM
+    last_updated_safepoint = safepoint_table_builder_.UpdateDeoptimizationInfo(
+        deopt_info->deopting_call_return_pc(), trampoline_pc,
+        last_updated_safepoint, deopt_index);
+#else
     last_updated_safepoint = safepoint_table_builder_.UpdateDeoptimizationInfo(
         deopt_info->deopting_call_return_pc(),
         deopt_info->deopt_entry_label()->pos(), last_updated_safepoint,
         deopt_index);
+#endif
     deopt_index++;
   }
 

@@ -1398,7 +1398,19 @@ void FunctionEntryStackCheck::GenerateCode(MaglevAssembler* masm,
   if (masm->isolate()->is_short_builtin_calls_enabled()) {
     __ JumpIf(cond, *done, Label::kNear);
     __ Move(kReturnRegister0, Smi::FromInt(stack_check_offset));
+#if V8_TARGET_ARCH_WASM
+    const int return_address = __ PublishReturnAddress();
+    __ PushUniformBuiltinArgs();
+    __ CallBuiltinWithPublishedCallerPc(builtin);
+    __ PopResultToRegister(kReturnRegister0);
+    if (builtin == Builtin::kMaglevFunctionEntryStackCheck_WithNewTarget) {
+      __ GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+      __ PopResultToRegister(kJavaScriptCallNewTargetRegister);
+    }
+    __ BindReturnAddress(return_address);
+#else
     __ MacroAssembler::CallBuiltin(builtin);
+#endif
     masm->DefineLazyDeoptPoint(lazy_deopt_info());
   } else {
     __ JumpToDeferredIf(
@@ -1407,7 +1419,20 @@ void FunctionEntryStackCheck::GenerateCode(MaglevAssembler* masm,
            FunctionEntryStackCheck* node, Builtin builtin,
            int stack_check_offset) {
           __ Move(kReturnRegister0, Smi::FromInt(stack_check_offset));
+#if V8_TARGET_ARCH_WASM
+          const int return_address = __ PublishReturnAddress();
+          __ PushUniformBuiltinArgs();
+          __ CallBuiltinWithPublishedCallerPc(builtin);
+          __ PopResultToRegister(kReturnRegister0);
+          if (builtin ==
+              Builtin::kMaglevFunctionEntryStackCheck_WithNewTarget) {
+            __ GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+            __ PopResultToRegister(kJavaScriptCallNewTargetRegister);
+          }
+          __ BindReturnAddress(return_address);
+#else
           __ MacroAssembler::CallBuiltin(builtin);
+#endif
           masm->DefineLazyDeoptPoint(node->lazy_deopt_info());
           __ Jump(*done);
         },
@@ -7360,6 +7385,16 @@ void CallKnownApiFunction::GenerateCode(MaglevAssembler* masm,
 
 void CallKnownApiFunction::GenerateCallApiCallbackOptimizedInline(
     MaglevAssembler* masm, const ProcessingState& state) {
+#if V8_TARGET_ARCH_WASM
+  compiler::JSHeapBroker* broker = masm->compilation_info()->broker();
+  ApiFunction function(function_template_info_.callback(broker));
+  ExternalReference reference =
+      ExternalReference::Create(&function, ExternalReference::DIRECT_API_CALL);
+  __ CallBuiltin<Builtin::kCallApiCallbackOptimizedNoProfiling>(
+      masm->native_context().object(), reference, num_args(),
+      function_template_info_.object());
+  masm->DefineExceptionHandlerAndLazyDeoptPoint(this);
+#else
   MaglevAssembler::TemporaryRegisterScope temps(masm);
 
   // From here on, we're going to do a call, so all registers are valid temps,
@@ -7494,6 +7529,7 @@ void CallKnownApiFunction::GenerateCallApiCallbackOptimizedInline(
   __ RecordComment("end of inlined CallApiCallbackOptimized builtin");
 
   __ bind(&done);
+#endif
 }
 
 int CallBuiltin::MaxCallStackArgs() const {

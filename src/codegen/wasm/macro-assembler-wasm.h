@@ -358,7 +358,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void FinishBaselineDispatch(int frame_size);
   void BeginMaglevCode();
   void FinishMaglevCode(int total_frame_slots);
-  void CallDeoptStub(Label* exit, int exit_size, Label* shared_entry);
+  void CallDeoptStub(Label* exit, int return_pc_offset, Label* shared_entry);
 
   void BeginBlockGraph(uint32_t block_count,
                        const std::vector<std::pair<uint32_t, uint32_t>>& edges);

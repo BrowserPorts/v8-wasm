@@ -44,8 +44,6 @@ void Int32NegateWithOverflow::GenerateCode(MaglevAssembler* masm,
 void Int32AbsWithOverflow::GenerateCode(MaglevAssembler* masm,
                                         const ProcessingState& state) {
   Register out = ToRegister(result());
-  DCHECK_REGLIST_EMPTY(RegList{out} &
-                       GetGeneralRegistersUsedAsInputs(eager_deopt_info()));
   Label* deopt = __ GetDeoptLabel(this, DeoptimizeReason::kOverflow);
   __ PushRegisterLocal(out);
   __ I32Const(kMinInt);

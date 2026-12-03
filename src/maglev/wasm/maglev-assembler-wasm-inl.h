@@ -415,14 +415,14 @@ inline void MaglevAssembler::LoadFixedArrayElementWithoutDecompressing(
 inline void MaglevAssembler::LoadFixedDoubleArrayElement(DoubleRegister result,
                                                          Register array,
                                                          Register index) {
-  TemporaryRegisterScope temps(this);
-  Register scratch = temps.AcquireScratch();
   if (v8_flags.debug_code) {
     AssertObjectType(array, FIXED_DOUBLE_ARRAY_TYPE,
                      AbortReason::kUnexpectedValue);
     CompareInt32AndAssert(index, 0, kUnsignedGreaterThanEqual,
                           AbortReason::kUnexpectedNegativeValue);
   }
+  TemporaryRegisterScope temps(this);
+  Register scratch = temps.AcquireScratch();
   CalcScaledAddress(scratch, array, index, kDoubleSizeLog2);
   LoadFp(result, FieldMemOperand(scratch, OFFSET_OF_DATA_START(FixedArray)),
          WasmByte::kF64Load, 3);
@@ -718,6 +718,13 @@ inline void MaglevAssembler::Move(Register dst, int32_t i) {
 inline void MaglevAssembler::Move(Register dst, uint32_t i) {
   MacroAssembler::Move(dst, static_cast<int32_t>(i));
 }
+inline void MaglevAssembler::Move(Register dst, intptr_t p) {
+  if constexpr (kSystemPointerSize == kInt64Size) {
+    MacroAssembler::Move(dst, static_cast<int64_t>(p));
+  } else {
+    MacroAssembler::Move(dst, static_cast<int32_t>(p));
+  }
+}
 inline void MaglevAssembler::Move(DoubleRegister dst, double n) {
   LoadDoubleLiteral(dst, base::Double(n));
 }
@@ -748,11 +755,21 @@ inline void MaglevAssembler::LoadFloat32(DoubleRegister dst, MemOperand src) {
 }
 
 inline void MaglevAssembler::StoreFloat32(MemOperand dst, DoubleRegister src) {
-  PushDoubleRegisterLocal(src);
-  emit_op(WasmByte::kF32DemoteF64);
-  emit_op(WasmByte::kI32ReinterpretF32);
-  PopResultToRegister(w15);
-  Store(dst, w15, WasmByte::kI32Store, 2);
+  if (dst.has_index()) {
+    CalcScaledAddress(w15, dst.base(), dst.index(), dst.shift());
+    if (dst.offset() != 0) AddImm(w15, w15, dst.offset());
+    PushRegisterLocal(w15);
+    PushDoubleRegisterLocal(src);
+    emit_op(WasmByte::kF32DemoteF64);
+    emit_op(WasmByte::kI32ReinterpretF32);
+    MemOp(WasmByte::kI32Store, 2, 0);
+  } else {
+    PushDoubleRegisterLocal(src);
+    emit_op(WasmByte::kF32DemoteF64);
+    emit_op(WasmByte::kI32ReinterpretF32);
+    PopResultToRegister(w15);
+    Store(dst, w15, WasmByte::kI32Store, 2);
+  }
 }
 
 inline void MaglevAssembler::LoadFloat64(DoubleRegister dst, MemOperand src) {
@@ -772,18 +789,17 @@ inline void MaglevAssembler::LoadUnalignedFloat64(DoubleRegister dst,
 inline void MaglevAssembler::LoadUnalignedFloat64AndReverseByteOrder(
     DoubleRegister dst, Register base, Register index) {
   TemporaryRegisterScope temps(this);
-  Register lo = temps.AcquireScratch();
-  Register hi = temps.AcquireScratch();
-  Load(lo, MemOperand(base, index, 0), WasmByte::kI32Load, 0);
-  ReverseByteOrder(lo, 4);
-  Load(hi, MemOperand(base, index, 4), WasmByte::kI32Load, 0);
-  ReverseByteOrder(hi, 4);
-  PushRegisterLocal(hi);
-  emit_op(WasmByte::kI64ExtendI32U);
-  PushRegisterLocal(lo);
+  Register scratch = temps.AcquireScratch();
+  Load(scratch, MemOperand(base, index, 0), WasmByte::kI32Load, 0);
+  ReverseByteOrder(scratch, 4);
+  PushRegisterLocal(scratch);
   emit_op(WasmByte::kI64ExtendI32U);
   I64Const(32);
   emit_op(WasmByte::kI64Shl);
+  Load(scratch, MemOperand(base, index, 4), WasmByte::kI32Load, 0);
+  ReverseByteOrder(scratch, 4);
+  PushRegisterLocal(scratch);
+  emit_op(WasmByte::kI64ExtendI32U);
   emit_op(WasmByte::kI64Or);
   emit_op(WasmByte::kF64ReinterpretI64);
   PopResultToDoubleRegister(dst);
@@ -798,14 +814,13 @@ inline void MaglevAssembler::StoreUnalignedFloat64(Register base,
 inline void MaglevAssembler::ReverseByteOrderAndStoreUnalignedFloat64(
     Register base, Register index, DoubleRegister src) {
   TemporaryRegisterScope temps(this);
-  Register lo = temps.AcquireScratch();
-  Register hi = temps.AcquireScratch();
-  Float64ExtractHighWord32(hi, src);
-  ReverseByteOrder(hi, 4);
-  Store(MemOperand(base, index, 0), hi, WasmByte::kI32Store, 0);
-  Float64ExtractLowWord32(lo, src);
-  ReverseByteOrder(lo, 4);
-  Store(MemOperand(base, index, 4), lo, WasmByte::kI32Store, 0);
+  Register scratch = temps.AcquireScratch();
+  Float64ExtractHighWord32(scratch, src);
+  ReverseByteOrder(scratch, 4);
+  Store(MemOperand(base, index, 0), scratch, WasmByte::kI32Store, 0);
+  Float64ExtractLowWord32(scratch, src);
+  ReverseByteOrder(scratch, 4);
+  Store(MemOperand(base, index, 4), scratch, WasmByte::kI32Store, 0);
 }
 
 inline void MaglevAssembler::SignExtend32To64Bits(Register dst, Register src) {}
@@ -1027,11 +1042,9 @@ inline Condition MaglevAssembler::CompareInstanceTypeRange(
 inline void MaglevAssembler::CompareInstanceTypeAndJumpIf(
     Register map, InstanceType type, Condition cond, Label* target,
     Label::Distance distance) {
-  TemporaryRegisterScope temps(this);
-  Register scratch = temps.AcquireScratch();
-  Load(scratch, FieldMemOperand(map, offsetof(Map, instance_type_)),
+  Load(w15, FieldMemOperand(map, offsetof(Map, instance_type_)),
        WasmByte::kI32Load16U, 1);
-  CompareInt32AndJumpIf(scratch, static_cast<int32_t>(type), cond, target,
+  CompareInt32AndJumpIf(w15, static_cast<int32_t>(type), cond, target,
                         distance);
 }
 
@@ -1215,11 +1228,7 @@ inline void MaglevAssembler::EmitEagerDeoptStress(Label* target) {}
 inline void MaglevAssembler::JumpIf(Condition cond, Label* target,
                                     Label::Distance) {
   PushMaglevFlagCondition(cond);
-  if (IsDeoptLabel(target)) {
-    BranchIfUnlikely(target);
-  } else {
-    BranchIf(target);
-  }
+  BranchIf(target);
 }
 
 inline void MaglevAssembler::JumpIfRoot(Register with, RootIndex index,
@@ -1528,18 +1537,14 @@ inline void MaglevAssembler::TestInt32AndJumpIfAnySet(
 
 inline void MaglevAssembler::TestInt32AndJumpIfAnySet(
     MemOperand operand, int32_t mask, Label* target, Label::Distance distance) {
-  TemporaryRegisterScope temps(this);
-  Register value = temps.AcquireScratch();
-  LoadWord(value, operand);
-  TestInt32AndJumpIfAnySet(value, mask, target, distance);
+  LoadWord(w15, operand);
+  TestInt32AndJumpIfAnySet(w15, mask, target, distance);
 }
 
 inline void MaglevAssembler::TestUint8AndJumpIfAnySet(
     MemOperand operand, uint8_t mask, Label* target, Label::Distance distance) {
-  TemporaryRegisterScope temps(this);
-  Register value = temps.AcquireScratch();
-  LoadByte(value, operand);
-  TestInt32AndJumpIfAnySet(value, mask, target, distance);
+  LoadByte(w15, operand);
+  TestInt32AndJumpIfAnySet(w15, mask, target, distance);
 }
 
 inline void MaglevAssembler::TestInt32AndJumpIfAllClear(
@@ -1553,18 +1558,14 @@ inline void MaglevAssembler::TestInt32AndJumpIfAllClear(
 
 inline void MaglevAssembler::TestInt32AndJumpIfAllClear(
     MemOperand operand, int32_t mask, Label* target, Label::Distance distance) {
-  TemporaryRegisterScope temps(this);
-  Register value = temps.AcquireScratch();
-  LoadWord(value, operand);
-  TestInt32AndJumpIfAllClear(value, mask, target, distance);
+  LoadWord(w15, operand);
+  TestInt32AndJumpIfAllClear(w15, mask, target, distance);
 }
 
 inline void MaglevAssembler::TestUint8AndJumpIfAllClear(
     MemOperand operand, uint8_t mask, Label* target, Label::Distance distance) {
-  TemporaryRegisterScope temps(this);
-  Register value = temps.AcquireScratch();
-  LoadByte(value, operand);
-  TestInt32AndJumpIfAllClear(value, mask, target, distance);
+  LoadByte(w15, operand);
+  TestInt32AndJumpIfAllClear(w15, mask, target, distance);
 }
 
 inline void MaglevAssembler::LoadContextCellState(Register state,
