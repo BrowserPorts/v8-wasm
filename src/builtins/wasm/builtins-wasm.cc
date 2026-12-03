@@ -1571,7 +1571,7 @@ void GenerateOnStackReplacement(MacroAssembler* masm) {
 }
 #endif
 
-}
+}  // namespace
 
 void Builtins::Generate_InterpreterOnStackReplacement(MacroAssembler* masm) {
 #ifdef V8_JITLESS
@@ -1590,6 +1590,24 @@ void Builtins::Generate_BaselineOnStackReplacement(MacroAssembler* masm) {
   GenerateOnStackReplacement(masm);
 #endif
 }
+
+#ifdef V8_ENABLE_MAGLEV
+void Builtins::Generate_MaglevFunctionEntryStackCheck(MacroAssembler* masm,
+                                                      bool save_new_target) {
+  __ EnterFrame(StackFrame::INTERNAL);
+  __ AssertSmi(kReturnRegister0);
+  if (save_new_target) {
+    __ PushWord(kJavaScriptCallNewTargetRegister);
+  }
+  __ PushWord(kReturnRegister0);
+  CallRuntime(masm, Runtime::kStackGuardWithGap, 1);
+  if (save_new_target) {
+    __ PopWord(kJavaScriptCallNewTargetRegister);
+  }
+  __ LeaveFrame(StackFrame::INTERNAL);
+  __ PushRegisterLocal(kReturnRegister0);
+}
+#endif
 
 void Builtins::Generate_BaselineOutOfLinePrologue(MacroAssembler* masm) {
 #ifdef V8_JITLESS
