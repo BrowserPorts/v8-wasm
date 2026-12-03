@@ -4,6 +4,7 @@
 
 #if V8_TARGET_ARCH_WASM
 
+#include <algorithm>
 #include <limits>
 #include <vector>
 
@@ -1258,6 +1259,150 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
   BrIf(ok_depth);
 }
 
+void MacroAssembler::BeginBlockGraph(
+    uint32_t block_count,
+    const std::vector<std::pair<uint32_t, uint32_t>>& edges) {
+  DCHECK_LT(0u, block_count);
+  structured_cfg_active_ = false;
+  current_cfg_block_ = 0;
+  cfg_opens_at_.clear();
+  cfg_scopes_.clear();
+
+  constexpr uint32_t kMaxStructuredControlDepth = 700;
+  constexpr uint32_t kNoScope = std::numeric_limits<uint32_t>::max();
+
+  std::vector<bool> is_loop(block_count, false);
+  std::vector<uint32_t> loop_end(block_count, 0);
+  std::vector<uint32_t> block_open(block_count, kNoScope);
+  for (const auto& [from, to] : edges) {
+    DCHECK_LT(from, block_count);
+    DCHECK_LT(to, block_count);
+    if (to <= from) {
+      is_loop[to] = true;
+      loop_end[to] = std::max(loop_end[to], from);
+    } else {
+      block_open[to] = std::min(block_open[to], from);
+    }
+  }
+
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (uint32_t h = 0; h < block_count; ++h) {
+      if (!is_loop[h]) continue;
+      for (uint32_t x = h + 1; x <= loop_end[h]; ++x) {
+        if (is_loop[x] && loop_end[x] > loop_end[h]) {
+          loop_end[h] = loop_end[x];
+          changed = true;
+        }
+      }
+    }
+  }
+
+  for (const auto& [from, to] : edges) {
+    for (uint32_t h = 0; h < to; ++h) {
+      if (!is_loop[h]) continue;
+      if (to <= loop_end[h] && (from < h || from > loop_end[h])) {
+        EmitDispatchScaffold(block_count);
+        return;
+      }
+    }
+  }
+
+  changed = true;
+  while (changed) {
+    changed = false;
+    for (uint32_t t = 1; t < block_count; ++t) {
+      if (block_open[t] == kNoScope) continue;
+      for (uint32_t h = 0; h < block_count; ++h) {
+        if (!is_loop[h]) continue;
+        if (h < block_open[t] && block_open[t] <= loop_end[h] &&
+            t > loop_end[h]) {
+          block_open[t] = h;
+          changed = true;
+        }
+      }
+      for (uint32_t t2 = 1; t2 < t; ++t2) {
+        if (block_open[t2] == kNoScope) continue;
+        if (block_open[t2] < block_open[t] && block_open[t] < t2) {
+          block_open[t] = block_open[t2];
+          changed = true;
+        }
+      }
+    }
+  }
+
+  std::vector<std::vector<CfgScopeSpec>> opens_at(block_count);
+  for (uint32_t h = 0; h < block_count; ++h) {
+    if (is_loop[h]) {
+      opens_at[h].push_back({true, loop_end[h] + 1});
+    }
+  }
+  for (uint32_t t = 1; t < block_count; ++t) {
+    if (block_open[t] != kNoScope) {
+      opens_at[block_open[t]].push_back({false, t});
+    }
+  }
+  for (uint32_t ao = 0; ao < block_count; ++ao) {
+    std::sort(opens_at[ao].begin(), opens_at[ao].end(),
+              [](const CfgScopeSpec& a, const CfgScopeSpec& b) {
+                if (a.close != b.close) return a.close > b.close;
+                return !a.is_loop && b.is_loop;
+              });
+  }
+
+  std::vector<std::vector<uint32_t>> edges_from(block_count);
+  for (const auto& [from, to] : edges) edges_from[from].push_back(to);
+
+  std::vector<ActiveCfgScope> sim_stack;
+  uint32_t max_depth = 0;
+  for (uint32_t ao = 0; ao < block_count; ++ao) {
+    while (!sim_stack.empty() && sim_stack.back().close == ao) {
+      sim_stack.pop_back();
+    }
+    for (const ActiveCfgScope& scope : sim_stack) {
+      if (scope.close <= ao) {
+        EmitDispatchScaffold(block_count);
+        return;
+      }
+    }
+    for (const CfgScopeSpec& spec : opens_at[ao]) {
+      const uint32_t target = spec.is_loop ? ao : spec.close;
+      sim_stack.push_back({spec.is_loop, target, spec.close,
+                           static_cast<uint32_t>(sim_stack.size()) + 1});
+      max_depth = std::max(max_depth, static_cast<uint32_t>(sim_stack.size()));
+    }
+    if (max_depth > kMaxStructuredControlDepth) {
+      EmitDispatchScaffold(block_count);
+      return;
+    }
+    for (uint32_t to : edges_from[ao]) {
+      const bool want_loop = to <= ao;
+      bool found = false;
+      for (auto it = sim_stack.rbegin(); it != sim_stack.rend(); ++it) {
+        if (it->is_loop == want_loop && it->target == to) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        EmitDispatchScaffold(block_count);
+        return;
+      }
+    }
+  }
+  while (!sim_stack.empty() && sim_stack.back().close == block_count) {
+    sim_stack.pop_back();
+  }
+  if (!sim_stack.empty()) {
+    EmitDispatchScaffold(block_count);
+    return;
+  }
+
+  structured_cfg_active_ = true;
+  cfg_opens_at_ = std::move(opens_at);
+}
+
 void MacroAssembler::EmitDispatchScaffold(uint32_t block_count) {
   DCHECK_LT(0, block_count);
   Loop();
@@ -1271,10 +1416,43 @@ void MacroAssembler::EmitDispatchScaffold(uint32_t block_count) {
 }
 
 void MacroAssembler::BeginBlockBody(uint32_t block) {
-  if (block != 0) End();
+  if (!structured_cfg_active_) {
+    if (block != 0) End();
+    return;
+  }
+  while (!cfg_scopes_.empty() && cfg_scopes_.back().close == block) {
+    cfg_scopes_.pop_back();
+    End();
+  }
+  for (const CfgScopeSpec& spec : cfg_opens_at_[block]) {
+    if (spec.is_loop) {
+      Loop();
+      cfg_scopes_.push_back({true, block, spec.close, control_depth()});
+    } else {
+      Block();
+      cfg_scopes_.push_back({false, spec.close, spec.close, control_depth()});
+    }
+  }
+  current_cfg_block_ = block;
+}
+
+uint32_t MacroAssembler::StructuredBranchDepth(uint32_t target) const {
+  DCHECK(structured_cfg_active_);
+  const bool want_loop = target <= current_cfg_block_;
+  for (auto it = cfg_scopes_.rbegin(); it != cfg_scopes_.rend(); ++it) {
+    if (it->is_loop == want_loop && it->target == target) {
+      DCHECK_LE(it->depth, control_depth());
+      return control_depth() - it->depth;
+    }
+  }
+  UNREACHABLE();
 }
 
 void MacroAssembler::BranchToBlock(uint32_t block) {
+  if (structured_cfg_active_) {
+    Br(StructuredBranchDepth(block));
+    return;
+  }
   DCHECK_LE(2, dispatch_scaffold_depth_);
   DCHECK_LE(dispatch_scaffold_depth_, control_depth());
   I32Const(static_cast<int32_t>(block));
@@ -1282,13 +1460,46 @@ void MacroAssembler::BranchToBlock(uint32_t block) {
   Br(control_depth() - dispatch_scaffold_depth_);
 }
 
+void MacroAssembler::BranchIfToBlock(uint32_t block, std::optional<bool> hint) {
+  if (structured_cfg_active_) {
+    if (hint.has_value()) RecordBranchHint(*hint);
+    BrIf(StructuredBranchDepth(block));
+    return;
+  }
+  if (hint.has_value()) RecordBranchHint(*hint);
+  If();
+  BranchToBlock(block);
+  End();
+}
+
 void MacroAssembler::BranchToBlockIfElse(uint32_t true_block,
-                                         uint32_t false_block) {
+                                         uint32_t false_block,
+                                         std::optional<bool> true_hint) {
+  if (structured_cfg_active_) {
+    BranchIfToBlock(true_block, true_hint);
+    BranchToBlock(false_block);
+    return;
+  }
+  if (true_hint.has_value()) RecordBranchHint(*true_hint);
   If();
   BranchToBlock(true_block);
   Else();
   BranchToBlock(false_block);
   End();
+}
+
+void MacroAssembler::FinishBlockGraph() {
+  if (!structured_cfg_active_) {
+    End();
+    Trap();
+    return;
+  }
+  while (!cfg_scopes_.empty()) {
+    cfg_scopes_.pop_back();
+    End();
+  }
+  structured_cfg_active_ = false;
+  Trap();
 }
 
 }  // namespace internal

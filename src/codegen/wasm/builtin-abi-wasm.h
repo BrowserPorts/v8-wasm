@@ -81,9 +81,11 @@ struct WasmRelocation {
     kCodeAddress,
     kCallEntryFunctionIndex,
     kCodeOffset,
+    kBranchHintFalse,
+    kBranchHintTrue,
   };
   static constexpr uint8_t kKindCount =
-      static_cast<uint8_t>(Kind::kCodeOffset) + 1;
+      static_cast<uint8_t>(Kind::kBranchHintTrue) + 1;
 
   Kind kind;
   uint32_t offset;

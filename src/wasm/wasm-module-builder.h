@@ -177,7 +177,15 @@ class V8_EXPORT_PRIVATE WasmFunctionBuilder : public ZoneObject {
   void EmitU64V(uint64_t val);
   void EmitCode(const uint8_t* code, uint32_t code_size);
   void EmitCode(std::initializer_list<const uint8_t> code);
+  struct BranchHintEntry {
+    uint32_t offset;
+    uint8_t direction;
+  };
+
   void SetEncodedBody(base::Vector<const uint8_t> body);
+  void AddBranchHint(uint32_t offset, uint8_t direction) {
+    branch_hints_.push_back({offset, direction});
+  }
   void Emit(WasmOpcode opcode);
   void EmitWithPrefix(WasmOpcode opcode);
   void EmitGetLocal(uint32_t index);
@@ -235,6 +243,7 @@ class V8_EXPORT_PRIVATE WasmFunctionBuilder : public ZoneObject {
   ZoneVector<uint32_t> f32_temps_;
   ZoneVector<uint32_t> f64_temps_;
   ZoneVector<DirectCallIndex> direct_calls_;
+  ZoneVector<BranchHintEntry> branch_hints_;
   bool has_encoded_body_ = false;
 };
 

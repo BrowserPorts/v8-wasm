@@ -9,6 +9,8 @@
 #error This header must be included via macro-assembler.h
 #endif
 
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "src/codegen/assembler.h"
@@ -222,10 +224,17 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PreCheckSkippedWriteBarrier(Register object, Register value,
                                    Register scratch, uint32_t ok_depth);
 
+  void BeginBlockGraph(uint32_t block_count,
+                       const std::vector<std::pair<uint32_t, uint32_t>>& edges);
   void EmitDispatchScaffold(uint32_t block_count);
   void BeginBlockBody(uint32_t block);
   void BranchToBlock(uint32_t block);
-  void BranchToBlockIfElse(uint32_t true_block, uint32_t false_block);
+  void BranchIfToBlock(uint32_t block, std::optional<bool> hint = std::nullopt);
+  void BranchToBlockIfElse(uint32_t true_block, uint32_t false_block,
+                           std::optional<bool> true_hint = std::nullopt);
+  void FinishBlockGraph();
+  bool structured_cfg_active() const { return structured_cfg_active_; }
+  uint32_t StructuredBranchDepth(uint32_t target) const;
 
  protected:
   void PushPageFlags(Register object, int mask);
@@ -270,8 +279,23 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   int simd128_local_count_position_ = -1;
   bool uses_simd128_registers_ = false;
   bool records_call_return_address_ = false;
+  struct CfgScopeSpec {
+    bool is_loop;
+    uint32_t close;
+  };
+  struct ActiveCfgScope {
+    bool is_loop;
+    uint32_t target;
+    uint32_t close;
+    uint32_t depth;
+  };
+
   uint32_t dispatch_scaffold_depth_ = 0;
   uint32_t wasm_code_reentry_depth_ = 0;
+  bool structured_cfg_active_ = false;
+  uint32_t current_cfg_block_ = 0;
+  std::vector<std::vector<CfgScopeSpec>> cfg_opens_at_;
+  std::vector<ActiveCfgScope> cfg_scopes_;
 
   struct PendingDeoptExitAddress {
     Label* exit;

@@ -974,11 +974,32 @@ void CodeGenerator::AssembleBlockEntry(const InstructionBlock* block) {
     for (const InstructionBlock* b : instructions()->ao_blocks()) {
       if (!b->omitted_by_jump_threading()) ++block_count;
     }
+    std::vector<std::pair<uint32_t, uint32_t>> edges;
+    for (const InstructionBlock* b : instructions()->ao_blocks()) {
+      if (b->omitted_by_jump_threading()) continue;
+      const uint32_t from = static_cast<uint32_t>(b->ao_number().ToInt());
+      for (RpoNumber succ : b->successors()) {
+        edges.emplace_back(from, AoNumber(instructions(), succ));
+      }
+      for (int idx = b->code_start(); idx < b->code_end(); ++idx) {
+        const Instruction* ins = instructions()->InstructionAt(idx);
+        for (size_t k = 0; k < ins->InputCount(); ++k) {
+          const InstructionOperand* op = ins->InputAt(k);
+          if (!op->IsImmediate()) continue;
+          const ImmediateOperand* imm = ImmediateOperand::cast(op);
+          if (imm->type() != ImmediateOperand::INDEXED_RPO) continue;
+          const Constant c = instructions()->GetConstant(imm->indexed_value());
+          if (c.type() == Constant::kRpoNumber) {
+            edges.emplace_back(from, AoNumber(instructions(), c.ToRpoNumber()));
+          }
+        }
+      }
+    }
     if (__ control_depth() == 0) __ EmitUniformPrologue();
 #ifndef V8_JITLESS
     if (info()->IsOptimizing()) __ BeginRestartFrameCatch();
 #endif
-    __ EmitDispatchScaffold(block_count);
+    __ BeginBlockGraph(block_count, edges);
   }
   if (!block->omitted_by_jump_threading()) {
     __ BeginBlockBody(static_cast<uint32_t>(block->ao_number().ToInt()));
@@ -1914,14 +1935,20 @@ void CodeGenerator::AssembleArchBranch(Instruction* instr, BranchInfo* branch) {
   RpoNumber false_rpo =
       i.InputRpo(instr->InputCount() - kBranchEndOffsetOfFalseBlock);
   if (branch->true_label != GetLabel(true_rpo)) std::swap(true_rpo, false_rpo);
+  const bool true_deferred =
+      instructions()->InstructionBlockAt(true_rpo)->IsDeferred();
+  const bool false_deferred =
+      instructions()->InstructionBlockAt(false_rpo)->IsDeferred();
+  std::optional<bool> true_hint;
+  if (true_deferred != false_deferred) {
+    true_hint = !true_deferred;
+  }
   PushConditionValue(this, instr, branch->condition);
   if (branch->fallthru) {
-    __ If();
-    __ BranchToBlock(AoNumber(instructions(), true_rpo));
-    __ End();
+    __ BranchIfToBlock(AoNumber(instructions(), true_rpo), true_hint);
   } else {
     __ BranchToBlockIfElse(AoNumber(instructions(), true_rpo),
-                           AoNumber(instructions(), false_rpo));
+                           AoNumber(instructions(), false_rpo), true_hint);
   }
 }
 
@@ -1936,6 +1963,7 @@ void CodeGenerator::AssembleArchDeoptBranch(Instruction* instr,
   DeoptimizationExit* exit = deoptimization_exits_.back();
   DCHECK_EQ(exit->label(), branch->true_label);
   PushConditionValue(this, instr, branch->condition);
+  __ RecordBranchHint(false);
   __ If();
   AssembleDeoptimizationEntryCall(masm(), exit,
                                   linkage()->GetIncomingDescriptor());
@@ -1951,6 +1979,7 @@ void CodeGenerator::AssembleArchJumpRegardlessOfAssemblyOrder(
 void CodeGenerator::AssembleArchTrap(Instruction* instr,
                                      FlagsCondition condition) {
   PushConditionValue(this, instr, condition);
+  __ RecordBranchHint(false);
   __ If();
   AssembleWasmTrap(this, instr);
   __ End();
@@ -1989,6 +2018,18 @@ void CodeGenerator::AssembleArchTableSwitch(Instruction* instr) {
   WasmOperandConverter i(this, instr);
   Register input = i.InputRegister(0);
   size_t const case_count = instr->InputCount() - 2;
+  if (__ structured_cfg_active()) {
+    const uint32_t default_depth =
+        __ StructuredBranchDepth(AoNumber(instructions(), i.InputRpo(1)));
+    std::vector<uint32_t> depths(case_count);
+    for (size_t index = 0; index < case_count; ++index) {
+      depths[index] = __ StructuredBranchDepth(
+          AoNumber(instructions(), i.InputRpo(index + 2)));
+    }
+    __ PushRegisterLocal(input);
+    __ BrTable(base::VectorOf(depths), default_depth);
+    return;
+  }
   std::vector<uint32_t> depth_of_block(instructions()->InstructionBlockCount(),
                                        std::numeric_limits<uint32_t>::max());
   std::vector<RpoNumber> targets;
@@ -2117,8 +2158,7 @@ void CodeGenerator::AssembleReturn(InstructionOperand* additional_pop_count) {
 }
 
 void CodeGenerator::FinishCode() {
-  __ End();
-  __ Trap();
+  __ FinishBlockGraph();
 #ifndef V8_JITLESS
   if (info()->IsOptimizing()) {
     __ End();

@@ -365,6 +365,9 @@ std::vector<uint8_t> BuildModule(Address start, const CodeRecord& record) {
       case WasmRelocation::Kind::kCodeOffset:
         ResolveCodeOffset(&code, relocation, start, record.mobility);
         break;
+      case WasmRelocation::Kind::kBranchHintFalse:
+      case WasmRelocation::Kind::kBranchHintTrue:
+        break;
       case WasmRelocation::Kind::kCodeAddress:
       case WasmRelocation::Kind::kTypeIndex:
       case WasmRelocation::Kind::kTableNumber:
@@ -377,6 +380,22 @@ std::vector<uint8_t> BuildModule(Address start, const CodeRecord& record) {
   wasm::WasmFunctionBuilder* function = builder.AddFunction(
       wasm::ModuleTypeIndex{wasm_builtin_abi::kBuiltinTypeIndex});
   function->SetEncodedBody(base::VectorOf(code).SubVectorFrom(kCodeHeaderSize));
+  std::vector<std::pair<uint32_t, uint8_t>> branch_hints;
+  for (const WasmRelocation& relocation : record.relocations) {
+    if (relocation.kind == WasmRelocation::Kind::kBranchHintFalse ||
+        relocation.kind == WasmRelocation::Kind::kBranchHintTrue) {
+      branch_hints.emplace_back(relocation.offset - kCodeHeaderSize,
+                                static_cast<uint8_t>(relocation.value));
+    }
+  }
+  std::sort(branch_hints.begin(), branch_hints.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+  uint32_t last_hint_offset = std::numeric_limits<uint32_t>::max();
+  for (const auto& [offset, direction] : branch_hints) {
+    if (offset == last_hint_offset) continue;
+    last_hint_offset = offset;
+    function->AddBranchHint(offset, direction);
+  }
   builder.AddExport(base::StaticCharVector("entry"), function);
   wasm::ZoneBuffer output(&zone);
   builder.WriteTo(&output);

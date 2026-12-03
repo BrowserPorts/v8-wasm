@@ -341,6 +341,13 @@ std::vector<WasmRelocation> Assembler::ReadWasmRelocations(
              static_cast<intptr_t>(WasmRelocation::kKindCount));
     const WasmRelocation::Kind kind =
         static_cast<WasmRelocation::Kind>(reference->data());
+    if (kind == WasmRelocation::Kind::kBranchHintFalse ||
+        kind == WasmRelocation::Kind::kBranchHintTrue) {
+      relocations.push_back(
+          {kind, static_cast<uint32_t>(offset),
+           kind == WasmRelocation::Kind::kBranchHintTrue ? 1u : 0u});
+      continue;
+    }
     const bool is_code_offset = kind == WasmRelocation::Kind::kCodeOffset;
     CHECK_LE(offset + (is_code_offset ? kWasmPointerOps.padded_constant_size
                                       : wasm::kPaddedVarInt32Size),
@@ -1105,6 +1112,15 @@ void Assembler::If(WasmValType type) {
   ++control_depth_;
   PopOperands(1);
   BeginOperandFrame(type);
+}
+
+void Assembler::RecordBranchHint(bool likely) {
+  if (options().generating_embedded_builtin) return;
+  EnsureSpace ensure_space(this);
+  RecordRelocInfo(
+      RelocInfo::WASM_ABI_REFERENCE,
+      static_cast<intptr_t>(likely ? WasmRelocation::Kind::kBranchHintTrue
+                                   : WasmRelocation::Kind::kBranchHintFalse));
 }
 
 void Assembler::Else() {

@@ -399,6 +399,8 @@ void PlatformEmbeddedFileWriterWasm::EmitCodeSection() {
               {kTagIndexLeb, offset, kExceptionTagSymbol, 0});
           break;
         case WasmRelocation::Kind::kCodeOffset:
+        case WasmRelocation::Kind::kBranchHintFalse:
+        case WasmRelocation::Kind::kBranchHintTrue:
           UNREACHABLE();
         case WasmRelocation::Kind::kCodeAddress: {
           CHECK_LT(relocation.value, size);

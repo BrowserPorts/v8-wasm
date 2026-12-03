@@ -438,6 +438,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void Block(WasmValType type = WasmValType::kVoid);
   void Loop(WasmValType type = WasmValType::kVoid);
   void If(WasmValType type = WasmValType::kVoid);
+  void RecordBranchHint(bool likely);
   void Else();
   void End();
   void TryTable(WasmValType type, CatchKind kind, uint32_t tag, uint32_t depth);

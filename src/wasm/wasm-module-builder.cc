@@ -206,7 +206,8 @@ WasmFunctionBuilder::WasmFunctionBuilder(WasmModuleBuilder* builder)
       i64_temps_(builder->zone()),
       f32_temps_(builder->zone()),
       f64_temps_(builder->zone()),
-      direct_calls_(builder->zone()) {}
+      direct_calls_(builder->zone()),
+      branch_hints_(builder->zone()) {}
 
 void WasmFunctionBuilder::EmitByte(uint8_t val) { body_.write_u8(val); }
 
@@ -980,10 +981,9 @@ void WasmModuleBuilder::WriteTo(ZoneBuffer* buffer) const {
       // table index and the type, and use the expressions-as-elements syntax.
       // The initial byte is one of 0x05, 0x06, and 0x07.
       uint8_t kind_mask =
-          segment.status == WasmElemSegment::kStatusActive
-              ? 0b10
-              : segment.status == WasmElemSegment::kStatusDeclarative ? 0b11
-                                                                      : 0b01;
+          segment.status == WasmElemSegment::kStatusActive        ? 0b10
+          : segment.status == WasmElemSegment::kStatusDeclarative ? 0b11
+                                                                  : 0b01;
       uint8_t expressions_as_elements_mask = 0b100;
       buffer->write_u8(kind_mask | expressions_as_elements_mask);
       if (is_active) {
@@ -993,12 +993,11 @@ void WasmModuleBuilder::WriteTo(ZoneBuffer* buffer) const {
       WriteValueType(buffer, segment.type);
       buffer->write_size(segment.entries.size());
       for (const WasmElemSegment::Entry entry : segment.entries) {
-        uint8_t opcode =
-            entry.kind == WasmElemSegment::Entry::kGlobalGetEntry
-                ? kExprGlobalGet
-                : entry.kind == WasmElemSegment::Entry::kRefFuncEntry
-                      ? kExprRefFunc
-                      : kExprRefNull;
+        uint8_t opcode = entry.kind == WasmElemSegment::Entry::kGlobalGetEntry
+                             ? kExprGlobalGet
+                         : entry.kind == WasmElemSegment::Entry::kRefFuncEntry
+                             ? kExprRefFunc
+                             : kExprRefNull;
         buffer->write_u8(opcode);
         buffer->write_u32v(entry.index);
         buffer->write_u8(kExprEnd);
@@ -1014,6 +1013,30 @@ void WasmModuleBuilder::WriteTo(ZoneBuffer* buffer) const {
     buffer->write_u8(kDataCountSectionCode);
     buffer->write_u32v(1);  // section length
     buffer->write_u32v(static_cast<uint32_t>(data_segments_.size()));
+  }
+
+  uint32_t hinted_function_count = 0;
+  for (auto* function : functions_) {
+    if (!function->branch_hints_.empty()) ++hinted_function_count;
+  }
+  if (hinted_function_count > 0) {
+    buffer->write_u8(kUnknownSectionCode);
+    size_t start = buffer->reserve_u32v();
+    buffer->write_string(base::StaticCharVector("metadata.code.branch_hint"));
+    buffer->write_u32v(hinted_function_count);
+    for (auto* function : functions_) {
+      if (function->branch_hints_.empty()) continue;
+      buffer->write_u32v(static_cast<uint32_t>(function->func_index() +
+                                               function_imports_.size()));
+      buffer->write_u32v(static_cast<uint32_t>(function->branch_hints_.size()));
+      for (const WasmFunctionBuilder::BranchHintEntry& hint :
+           function->branch_hints_) {
+        buffer->write_u32v(hint.offset);
+        buffer->write_u32v(1);
+        buffer->write_u8(hint.direction);
+      }
+    }
+    FixupSection(buffer, start);
   }
 
   // == Emit code ==============================================================
