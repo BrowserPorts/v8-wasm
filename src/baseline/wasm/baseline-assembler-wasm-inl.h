@@ -27,8 +27,8 @@ class BaselineAssembler::ScratchRegisterScope {
   ~ScratchRegisterScope() { assembler_->scratch_register_scope_ = prev_scope_; }
 
   Register AcquireScratch() {
-    static constexpr std::array<Register, 6> kScratchPool = {w5, w6, w7,
-                                                             w8, w1, w2};
+    static constexpr std::array<Register, 6> kScratchPool = {w6,  w7,  w8,
+                                                             w14, w10, w5};
     DCHECK_LT(next_index_, kScratchPool.size());
     return kScratchPool[next_index_++];
   }

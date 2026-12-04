@@ -697,9 +697,37 @@ int DeoptimizationExitSize(DeoptimizeKind kind) {
                                         : Deoptimizer::kLazyDeoptExitSize;
 }
 
+uint32_t Simd128DeoptRegisterMask(Instruction* instr) {
+  uint32_t mask = 0;
+  for (size_t index = 0; index < instr->InputCount(); ++index) {
+    InstructionOperand* input = instr->InputAt(index);
+    if (!input->IsAllocated()) continue;
+    LocationOperand* loc = LocationOperand::cast(input);
+    if (loc->IsSimd128Register()) {
+      mask |= 1u << loc->register_code();
+    }
+  }
+  return mask;
+}
+
 void AssembleDeoptimizationEntryCall(MacroAssembler* masm,
                                      DeoptimizationExit* exit,
-                                     const CallDescriptor* call_descriptor) {
+                                     const CallDescriptor* call_descriptor,
+                                     uint32_t simd128_mask = 0) {
+  if (masm->options().is_wasm) {
+    constexpr int kSavedGpSize = kNumRegs * kSystemPointerSize;
+    constexpr int kSavedSize = kSavedGpSize + kNumRegs * kDoubleSize;
+    constexpr int kSimd128SaveBase = kSavedSize + kNumRegs * kSimd128Size;
+    if (simd128_mask != 0) {
+      for (int code = 0; code < kNumRegs; ++code) {
+        if ((simd128_mask & (1u << code)) == 0) continue;
+        masm->StoreSimd128(kStackPointerRegister,
+                           -kSimd128SaveBase + code * kSimd128Size,
+                           DoubleRegister::from_code(code));
+      }
+    }
+    masm->Move(w14, static_cast<int32_t>(simd128_mask));
+  }
   if (masm->deopt_stubs_active()) {
     masm->PublishDeoptExitAddress(exit->label(),
                                   DeoptimizationExitSize(exit->kind()));
@@ -1061,6 +1089,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     __ Move(w15, 1);
     __ Store(w14, 0, w15, WasmByte::kI32Store8, 0);
 #endif
+    if (masm()->options().is_wasm) __ Move(w14, 0);
     if (masm()->deopt_stubs_active()) {
       __ PublishDeoptExitAddress(exit->label(),
                                  Deoptimizer::kLazyDeoptExitSize);
@@ -1452,7 +1481,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       DeoptimizationExit* exit =
           BuildTranslation(instr, -1, 0, 0, OutputFrameStateCombine::Ignore());
       AssembleDeoptimizationEntryCall(masm(), exit,
-                                      linkage()->GetIncomingDescriptor());
+                                      linkage()->GetIncomingDescriptor(),
+                                      Simd128DeoptRegisterMask(instr));
       break;
     }
     case kArchStoreSkippedWriteBarrier:
@@ -1989,7 +2019,8 @@ void CodeGenerator::AssembleArchDeoptBranch(Instruction* instr,
   __ RecordBranchHint(false);
   __ If();
   AssembleDeoptimizationEntryCall(masm(), exit,
-                                  linkage()->GetIncomingDescriptor());
+                                  linkage()->GetIncomingDescriptor(),
+                                  Simd128DeoptRegisterMask(instr));
   __ End();
 }
 

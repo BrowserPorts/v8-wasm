@@ -2929,8 +2929,16 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   __ SubImm(kCArgRegs[3], kCArgRegs[3], kSavedSize);
   __ IndirectLoadExternalReference(kCArgRegs[4],
                                    ExternalReference::isolate_address());
+#if V8_ENABLE_WEBASSEMBLY
+  __ SubImm(kStackPointerRegister, kStackPointerRegister,
+            kNumRegs * kSimd128Size);
+#endif
   CallCFunctionAt(masm, ExternalReference::new_deoptimizer_function(), 5,
                   MachineType::Pointer());
+#if V8_ENABLE_WEBASSEMBLY
+  __ AddImm(kStackPointerRegister, kStackPointerRegister,
+            kNumRegs * kSimd128Size);
+#endif
   __ Move(deoptimizer, kReturnRegister0);
 
   __ LoadSystemPointer(frame, deoptimizer, Deoptimizer::input_offset());
@@ -2949,6 +2957,37 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
         FrameDescription::simd128_registers_offset() + code * kSimd128Size,
         kScratchDoubleReg, WasmByte::kF64Store, 3);
   }
+#if V8_ENABLE_WEBASSEMBLY
+  __ LoadWord(w15, kFramePointerRegister,
+              CommonFrameConstants::kContextOrFrameTypeOffset);
+  TestCondition(masm, w15, WasmByte::kI32Eq,
+                StackFrame::TypeToMarker(StackFrame::WASM));
+  __ If(WasmValType::kVoid);
+  __ LoadSystemPointer(w14, kStackPointerRegister,
+                       w14.code() * kSystemPointerSize);
+  TestCondition(masm, w14, WasmByte::kI32Ne, 0);
+  __ If(WasmValType::kVoid);
+  for (int code = 0; code < kNumRegs; ++code) {
+    __ PushRegisterLocal(w14);
+    __ I32Const(1 << code);
+    __ emit_op(WasmByte::kI32And);
+    __ If(WasmValType::kVoid);
+    const int src_offset = -kNumRegs * kSimd128Size + code * kSimd128Size;
+    const int dst_offset =
+        FrameDescription::simd128_registers_offset() + code * kSimd128Size;
+    __ Load(w15, kStackPointerRegister, src_offset, WasmByte::kI64Load, 2,
+            MacroAssembler::kI64Bank);
+    __ Store(frame, dst_offset, w15, WasmByte::kI64Store, 2,
+             MacroAssembler::kI64Bank);
+    __ Load(w15, kStackPointerRegister, src_offset + kDoubleSize,
+            WasmByte::kI64Load, 2, MacroAssembler::kI64Bank);
+    __ Store(frame, dst_offset + kDoubleSize, w15, WasmByte::kI64Store, 2,
+             MacroAssembler::kI64Bank);
+    __ End();
+  }
+  __ End();
+  __ End();
+#endif
   __ Move(w15, 0);
   __ Store(kRootRegister,
            IsolateData::GetOffset(IsolateFieldId::kStackIsIterable), w15,
@@ -3170,8 +3209,8 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
         Register::from_code(code), w15,
         FrameDescription::registers_offset() + code * kSystemPointerSize);
   }
-  __ Move(w15, 0);
-  StoreDeoptLoopState(masm, wasm_frame_slot, w15);
+  __ Move(w14, 0);
+  StoreDeoptLoopState(masm, wasm_frame_slot, w14);
   __ End();
   LoadDeoptLoopState(masm, w14, wasm_code_start_slot);
   __ PushUniformBuiltinArgs();

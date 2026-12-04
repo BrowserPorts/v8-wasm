@@ -13,6 +13,7 @@
 #include "src/codegen/wasm/builtin-abi-wasm.h"
 #include "src/codegen/wasm/float32-local-wasm.h"
 #include "src/compiler/linkage.h"
+#include "src/deoptimizer/frame-description.h"
 #include "src/heap/memory-chunk.h"
 #include "src/wasm/baseline/liftoff-assembler.h"
 #include "src/wasm/baseline/liftoff-register.h"
@@ -694,6 +695,18 @@ void LiftoffAssembler::CodeEntry() {
 int LiftoffAssembler::PrepareStackFrame() {
   Else();
   ChargeHostFrame();
+  if (v8_flags.wasm_deopt) {
+    PushRegisterLocal(liftoff::kScratchGp);
+    If();
+    for (int code = 0; code < kNumRegs; ++code) {
+      const DoubleRegister reg = DoubleRegister::from_code(code);
+      if (!kLiftoffAssemblerFpCacheRegs.has(reg)) continue;
+      LoadSimd128(reg, liftoff::kScratchGp,
+                  FrameDescription::simd128_registers_offset() +
+                      code * kSimd128Size);
+    }
+    End();
+  }
   End();
   SaveHostStackUsed();
   BeginWasmCodeDispatch();
