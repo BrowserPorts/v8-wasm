@@ -1635,15 +1635,21 @@ inline void MaglevAssembler::AssertStackSizeCorrect() {
 inline Condition MaglevAssembler::FunctionEntryStackCheck(
     int stack_check_offset) {
   TemporaryRegisterScope temps(this);
-  Register stack_cmp_reg = kStackPointerRegister;
-  if (stack_check_offset > kStackLimitSlackForDeoptimizationInBytes) {
-    stack_cmp_reg = temps.AcquireScratch();
-    SubImm(stack_cmp_reg, kStackPointerRegister, stack_check_offset);
-  }
   Register interrupt_stack_limit = temps.AcquireScratch();
   LoadStackLimit(interrupt_stack_limit, StackLimitKind::kInterruptStackLimit);
-  PushCondition(kUnsignedGreaterThanEqual, stack_cmp_reg,
-                Operand(interrupt_stack_limit));
+  PushRegisterLocal(kStackPointerRegister);
+  PushRegisterLocal(interrupt_stack_limit);
+  PointerFromI32();
+  emit_op(kWasmPointerOps.greater_equal_unsigned);
+  if (stack_check_offset > kStackLimitSlackForDeoptimizationInBytes) {
+    PushRegisterLocal(kStackPointerRegister);
+    PushRegisterLocal(interrupt_stack_limit);
+    PointerFromI32();
+    emit_op(kWasmPointerOps.sub);
+    PointerConst(static_cast<Address>(stack_check_offset));
+    emit_op(kWasmPointerOps.greater_equal_unsigned);
+    emit_op(WasmByte::kI32And);
+  }
   PushHostStackAvailable();
   emit_op(WasmByte::kI32And);
   PopMaglevFlag();

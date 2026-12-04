@@ -1939,6 +1939,7 @@ void MacroAssembler::BeginMaglevCode() {
 void MacroAssembler::CallDeoptStub(Label* exit, int return_pc_offset,
                                    Label* shared_entry) {
   DCHECK_EQ(exit->pos(), pc_offset());
+  while (pc_offset() < return_pc_offset) nop();
   PushCodeAddress(return_pc_offset);
   GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   jmp(shared_entry);
