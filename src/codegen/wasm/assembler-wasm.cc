@@ -1159,8 +1159,10 @@ void Assembler::End() {
       nop();
     }
   }
-  EnsureSpace ensure_space(this);
-  emit(WasmByte::kEnd);
+  {
+    EnsureSpace ensure_space(this);
+    emit(WasmByte::kEnd);
+  }
   --control_depth_;
   EndOperandFrame();
   if (control_depth_ != 0) return;
