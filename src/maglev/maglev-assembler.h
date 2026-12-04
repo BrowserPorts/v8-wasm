@@ -653,6 +653,10 @@ class V8_EXPORT_PRIVATE MaglevAssembler : public MacroAssembler {
                                    int num_double_registers = 0);
 
   inline void CallSelf();
+#if V8_TARGET_ARCH_WASM
+  inline void CallJSDispatchEntry(JSDispatchHandle dispatch_handle,
+                                  uint16_t argument_count);
+#endif
   inline void CallJSBuiltin(Builtin builtin, uint16_t parameter_count);
   inline void CallBuiltin(Builtin builtin);
   template <Builtin kBuiltin, typename... Args>

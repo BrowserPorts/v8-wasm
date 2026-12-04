@@ -738,8 +738,12 @@ void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
   PointerStore(marker_memarg);
   Spill(WasmLiftoffFrameConstants::kInstanceDataOffset,
         LiftoffRegister(kWasmImplicitArgRegister), kRef);
-  Spill(WasmLiftoffFrameConstants::kFeedbackVectorOffset,
-        LiftoffRegister(liftoff::kScratchGp), kRef);
+  RecordUsedSpillOffset(WasmLiftoffFrameConstants::kFeedbackVectorOffset);
+  const uint32_t feedback_memarg = liftoff::PushBaseAndOffset(
+      this, kFramePointerRegister,
+      -WasmLiftoffFrameConstants::kFeedbackVectorOffset);
+  PushRegisterLocal(liftoff::kScratchGp);
+  MemOp(WasmByte::kI32Store, liftoff::kFrameSlotAlignLog2, feedback_memarg);
   SubImm(kStackPointerRegister, kFramePointerRegister,
          WasmLiftoffFrameConstants::kFeedbackVectorOffset);
 }

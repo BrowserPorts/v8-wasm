@@ -1213,6 +1213,25 @@ inline void MaglevAssembler::CallSelf() {
   BindReturnAddress(return_address);
 }
 
+inline void MaglevAssembler::CallJSDispatchEntry(
+    JSDispatchHandle dispatch_handle, uint16_t argument_count) {
+  Register code = kJavaScriptCallCodeStartRegister;
+  Register dispatch_handle_register = w15;
+  I32ConstPadded(static_cast<int32_t>(dispatch_handle.value()),
+                 RelocInfo::JS_DISPATCH_HANDLE);
+  PopResultToRegister(dispatch_handle_register);
+  static_assert(!JSDispatchTable::kSupportsCompaction);
+  LoadEntrypointFromJSDispatchTable(code, dispatch_handle_register);
+  CHECK_EQ(argument_count,
+           isolate()->js_dispatch_table().GetParameterCount(dispatch_handle));
+  const int return_address = PublishReturnAddress();
+  PushUniformBuiltinArgs();
+  PushRegisterLocal(code);
+  CallCallEntry();
+  PopResultToRegister(kReturnRegister0);
+  BindReturnAddress(return_address);
+}
+
 inline void MaglevAssembler::Jump(Label* target, Label::Distance) {
   DCHECK(!IsDeoptLabel(target));
   jmp(target);
