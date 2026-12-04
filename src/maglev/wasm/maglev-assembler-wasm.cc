@@ -192,15 +192,15 @@ void MaglevAssembler::MaybeEmitDeoptBuiltinsCall(size_t eager_deopt_count,
                                                  Label* lazy_deopt_entry) {
   if (eager_deopt_count > 0) {
     bind(eager_deopt_entry);
-    CallDeoptimizationEntryPublished(Builtin::kDeoptimizationEntry_Eager);
     ReleaseHostFrame();
-    Ret();
+    PushUniformBuiltinArgs();
+    TailCallBuiltin(Builtin::kDeoptimizationEntry_Eager);
   }
   if (lazy_deopt_count > 0) {
     bind(lazy_deopt_entry);
-    CallDeoptimizationEntryPublished(Builtin::kDeoptimizationEntry_Lazy);
     ReleaseHostFrame();
-    Ret();
+    PushUniformBuiltinArgs();
+    TailCallBuiltin(Builtin::kDeoptimizationEntry_Lazy);
   }
 }
 

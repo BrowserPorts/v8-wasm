@@ -3010,6 +3010,7 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   const Register next_pc_slot = w4;
   const Register wasm_frame_slot = w5;
   const Register new_target_slot = w6;
+  const Register wasm_code_start_slot = w7;
   StoreDeoptLoopState(masm, frame_slot, kFramePointerRegister);
   StoreDeoptLoopState(masm, pc_slot, top_pc);
   StoreDeoptLoopState(masm, stop_slot, stop_fp);
@@ -3146,7 +3147,7 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
                   MachineType::Pointer());
   TestCondition(masm, kReturnRegister0, WasmByte::kI32Ne, 0);
   __ If(WasmValType::kVoid);
-  __ Move(w14, kReturnRegister0);
+  StoreDeoptLoopState(masm, wasm_code_start_slot, kReturnRegister0);
   __ Move(kCArgRegs[0], current_pc);
   CallCFunctionAt(masm,
                   ExternalReference::wasm_resume_segment_for_pc_function(), 1,
@@ -3172,6 +3173,7 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   __ Move(w15, 0);
   StoreDeoptLoopState(masm, wasm_frame_slot, w15);
   __ End();
+  LoadDeoptLoopState(masm, w14, wasm_code_start_slot);
   __ PushUniformBuiltinArgs();
   __ PushRegisterLocal(w14);
   __ CallCallEntry();
