@@ -18,6 +18,7 @@
 #include "src/date/date.h"
 #include "src/debug/debug.h"
 #include "src/deoptimizer/deoptimizer.h"
+#include "src/deoptimizer/materialized-object-store.h"
 #include "src/execution/encoded-c-signature.h"
 #include "src/execution/isolate-utils.h"
 #include "src/execution/isolate.h"
@@ -613,10 +614,16 @@ int32_t MaglevFindExceptionHandler(Isolate* isolate, Address code_start,
                                    Address pc, Address fp) {
   DisallowGarbageCollection no_gc;
   Tagged<Code> code = isolate->heap()->FindCodeForInnerPointer(pc);
-  if (code.is_null() || !code->has_handler_table()) return -1;
+  if (code.is_null() || !code->has_handler_table()) {
+    isolate->materialized_object_store()->Remove(fp);
+    return -1;
+  }
   HandlerTable table(code);
   const int offset = table.LookupReturn(static_cast<int>(pc - code_start));
-  if (offset < 0) return -1;
+  if (offset < 0) {
+    isolate->materialized_object_store()->Remove(fp);
+    return -1;
+  }
   if (offset == HandlerTable::kLazyDeopt || code->marked_for_deoptimization()) {
     if (!code->marked_for_deoptimization()) {
       Tagged<JSFunction> function = Cast<JSFunction>(Tagged<Object>(

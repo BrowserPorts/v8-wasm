@@ -1309,8 +1309,7 @@ void MacroAssembler::CallRuntime(Runtime::FunctionId fid, int num_arguments) {
   const Runtime::Function* f = Runtime::FunctionForId(fid);
   DCHECK(f->nargs == -1 || f->nargs == num_arguments);
   Move(kRuntimeCallArgCountRegister, num_arguments);
-  IndirectLoadExternalReference(kRuntimeCallFunctionRegister,
-                                ExternalReference::Create(fid));
+  LoadAddress(kRuntimeCallFunctionRegister, ExternalReference::Create(fid));
   const int return_address = PublishReturnAddress();
   PushUniformBuiltinArgs();
   Call(static_cast<uint32_t>(

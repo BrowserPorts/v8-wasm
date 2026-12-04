@@ -728,6 +728,14 @@ Deoptimizer::Deoptimizer(Isolate* isolate, Tagged<JSFunction> function,
   DCHECK(!compiled_code_.is_null());
   DCHECK(IsCode(compiled_code_));
 
+  if (deoptimizing_throw_ && restart_frame_index_ < 0 &&
+      !compiled_code_->marked_for_deoptimization()) {
+    AllowSandboxAccess sandbox_access("DeoptimizeFunction on lazy throw");
+    Deoptimizer::DeoptimizeFunction(function_,
+                                    LazyDeoptimizeReason::kExceptionCaught,
+                                    compiled_code_);
+  }
+
   DCHECK_WITH_SANDBOX_ACCESS(IsJSFunction(function));
   CHECK(CodeKindCanDeoptimize(compiled_code_->kind()));
   {
