@@ -1630,19 +1630,25 @@ void MacroAssembler::EmitRecordWriteSlot(Register object, Register slot,
                             MemoryChunk::kPointersFromHereAreInterestingMask));
   RecordBranchHint(false);
   If();
-  PushRegisterLocal(WriteBarrierDescriptor::ObjectRegister());
-  PushRegisterLocal(WriteBarrierDescriptor::SlotAddressRegister());
-  PushRegisterLocal(object);
-  PushRegisterLocal(slot);
-  PopResultToRegister(WriteBarrierDescriptor::SlotAddressRegister());
-  PopResultToRegister(WriteBarrierDescriptor::ObjectRegister());
   GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
-  PushUniformBuiltinArgs();
-  CallBuiltin(barrier);
+  const int return_address = PublishReturnAddress();
+  for (int code = 0; code < kNumRegs; ++code) {
+    const Register reg = Register::from_code(code);
+    if (reg == WriteBarrierDescriptor::ObjectRegister()) {
+      PushRegisterLocal(object);
+    } else if (reg == WriteBarrierDescriptor::SlotAddressRegister()) {
+      PushRegisterLocal(slot);
+    } else {
+      PushRegisterLocal(reg);
+    }
+  }
+  for (int code = 0; code < kNumRegs; ++code) {
+    PushDoubleRegisterLocal(DoubleRegister::from_code(code));
+  }
+  CallBuiltinWithPublishedCallerPc(barrier);
+  BindReturnAddress(return_address);
   emit_op(WasmByte::kDrop);
   GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
-  PopResultToRegister(WriteBarrierDescriptor::SlotAddressRegister());
-  PopResultToRegister(WriteBarrierDescriptor::ObjectRegister());
   End();
   End();
   End();
@@ -2393,19 +2399,23 @@ int MacroAssembler::PopAll(DoubleRegList registers, int stack_slot_size) {
 
 void MacroAssembler::CallRecordWriteStub(Register object, Register slot_address,
                                          SaveFPRegsMode fp_mode) {
-  PushRegisterLocal(WriteBarrierDescriptor::ObjectRegister());
-  PushRegisterLocal(WriteBarrierDescriptor::SlotAddressRegister());
-  PushRegisterLocal(object);
-  PushRegisterLocal(slot_address);
-  PopResultToRegister(WriteBarrierDescriptor::SlotAddressRegister());
-  PopResultToRegister(WriteBarrierDescriptor::ObjectRegister());
   const int return_address = PublishReturnAddress();
-  PushUniformBuiltinArgs();
-  CallBuiltin(Builtins::RecordWrite(fp_mode));
+  for (int code = 0; code < kNumRegs; ++code) {
+    const Register reg = Register::from_code(code);
+    if (reg == WriteBarrierDescriptor::ObjectRegister()) {
+      PushRegisterLocal(object);
+    } else if (reg == WriteBarrierDescriptor::SlotAddressRegister()) {
+      PushRegisterLocal(slot_address);
+    } else {
+      PushRegisterLocal(reg);
+    }
+  }
+  for (int code = 0; code < kNumRegs; ++code) {
+    PushDoubleRegisterLocal(DoubleRegister::from_code(code));
+  }
+  CallBuiltinWithPublishedCallerPc(Builtins::RecordWrite(fp_mode));
   emit_op(WasmByte::kDrop);
   BindReturnAddress(return_address);
-  PopResultToRegister(WriteBarrierDescriptor::SlotAddressRegister());
-  PopResultToRegister(WriteBarrierDescriptor::ObjectRegister());
 }
 
 void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
