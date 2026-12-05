@@ -49,6 +49,7 @@ class V8_EXPORT_PRIVATE CodeDispatch : public AllStatic {
   static void AcknowledgeRetiredCodeIds();
   static Address Call(Address entry, size_t argc, const intptr_t* argv);
   static Address CallEntryAddress();
+  static Address HeapBase();
   static void CheckCallEntryTargetRange();
 
   static uint32_t CodeIdAt(Address entry);

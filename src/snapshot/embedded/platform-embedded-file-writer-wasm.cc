@@ -290,7 +290,8 @@ void PlatformEmbeddedFileWriterWasm::EmitFunctionSection() {
   std::vector<uint8_t> payload;
   EmitU32V(&payload, kBuiltinCount);
   for (uint32_t i = 0; i < kBuiltinCount; ++i) {
-    EmitU32V(&payload, wasm_builtin_abi::kBuiltinTypeIndex);
+    EmitU32V(&payload,
+             MacroAssembler::BuiltinTypeIndex(static_cast<Builtin>(i)));
   }
   EmitSection(kFunctionSectionId, payload);
 }
@@ -373,6 +374,8 @@ void PlatformEmbeddedFileWriterWasm::EmitCodeSection() {
           code_relocations_.push_back(
               {kFunctionIndexLeb, offset, kCallEntrySymbol, 0});
           break;
+        case WasmRelocation::Kind::kSelfFunctionIndex:
+          UNREACHABLE();
         case WasmRelocation::Kind::kFunctionPointer:
           CHECK_LT(relocation.value, kBuiltinCount);
           PatchPaddedLeb(field, 0);

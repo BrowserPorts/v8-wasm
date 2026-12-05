@@ -3,6 +3,9 @@
 // found in the LICENSE file.
 
 #include "src/maglev/maglev-concurrent-dispatcher.h"
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
 
 #include "src/base/fpu.h"
 #include "src/codegen/compiler.h"
@@ -386,6 +389,9 @@ void MaglevConcurrentDispatcher::EnqueueJob(
 
 void MaglevConcurrentDispatcher::FinalizeFinishedJobs() {
   HandleScope handle_scope(isolate_);
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+  CodeDispatch::BatchScope batch_scope;
+#endif
   while (!outgoing_queue_.IsEmpty()) {
     std::unique_ptr<MaglevCompilationJob> job;
     outgoing_queue_.Dequeue(&job);

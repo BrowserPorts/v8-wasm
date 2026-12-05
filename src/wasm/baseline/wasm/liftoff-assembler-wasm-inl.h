@@ -498,7 +498,11 @@ inline void CallStubPreservingRegisters(
     LiftoffAssembler* assm, Builtin builtin,
     std::initializer_list<std::pair<Register, Register>> arguments) {
   const int return_address = assm->PublishReturnAddress();
-  for (int code = 0; code < kNumRegs; ++code) {
+  for (int code = 0; code < V8_WASM_UNIFORM_GP_PARAMETER_COUNT; ++code) {
+    if (code == V8_WASM_STACK_POINTER_PARAMETER) {
+      assm->PointerConst(kNullAddress);
+      continue;
+    }
     const Register parameter_register = Register::from_code(code);
     Register source = parameter_register;
     for (const auto& [parameter, value] : arguments) {
@@ -509,7 +513,7 @@ inline void CallStubPreservingRegisters(
     }
     assm->PushRegisterLocal(source);
   }
-  for (int code = 0; code < kNumRegs; ++code) {
+  for (int code = 0; code < V8_WASM_UNIFORM_FP_PARAMETER_COUNT; ++code) {
     assm->PushDoubleRegisterLocal(DoubleRegister::from_code(code));
   }
   EmitStubCall(assm, builtin);
@@ -698,7 +702,7 @@ int LiftoffAssembler::PrepareStackFrame() {
   if (v8_flags.wasm_deopt) {
     PushRegisterLocal(liftoff::kScratchGp);
     If();
-    for (int code = 0; code < kNumRegs; ++code) {
+    for (int code = 0; code < kNumDoubleRegs; ++code) {
       const DoubleRegister reg = DoubleRegister::from_code(code);
       if (!kLiftoffAssemblerFpCacheRegs.has(reg)) continue;
       LoadSimd128(reg, liftoff::kScratchGp,

@@ -36,6 +36,7 @@ bool IsRewrittenAtInstall(WasmRelocation::Kind kind) {
     case WasmRelocation::Kind::kFunctionIndex:
     case WasmRelocation::Kind::kFunctionPointer:
     case WasmRelocation::Kind::kCallEntryFunctionIndex:
+    case WasmRelocation::Kind::kSelfFunctionIndex:
     case WasmRelocation::Kind::kCodeOffset:
       return true;
     case WasmRelocation::Kind::kCodeAddress:
@@ -144,13 +145,14 @@ HostFrameShape LocalsOf(base::Vector<const uint8_t> body) {
   return shape;
 }
 
-uint32_t HostFrameCharge(const HostFrameShape& shape) {
+uint32_t HostFrameCharge(const HostFrameShape& shape,
+                         uint32_t parameter_count) {
   const uint32_t operand_slot_size =
       shape.uses_simd128 || shape.simd128_locals > 0
           ? wasm_builtin_abi::kHostSimd128OperandSlotSize
           : wasm_builtin_abi::kHostOperandSlotSize;
   return wasm_builtin_abi::kHostLocalSlotSize *
-             (V8_WASM_UNIFORM_PARAMETER_COUNT + shape.scalar_locals) +
+             (parameter_count + shape.scalar_locals) +
          wasm_builtin_abi::kHostSimd128LocalSlotSize * shape.simd128_locals +
          operand_slot_size * shape.max_operand_depth +
          wasm_builtin_abi::kHostFrameFixedSize;
@@ -482,7 +484,7 @@ void Assembler::PatchHostFrameCharges() {
                 static_cast<size_t>(pc_offset() - body_start)});
   shape.max_operand_depth = max_operand_depth_;
   shape.uses_simd128 = uses_simd128_;
-  uint32_t charge = HostFrameCharge(shape);
+  uint32_t charge = HostFrameCharge(shape, FunctionParameterCount());
   if (options().generating_embedded_builtin) {
     charge = BuiltinHostFrameCharge(charge);
   }
@@ -518,6 +520,7 @@ void Assembler::PatchCodeBodySize() {
 
 void Assembler::bind(Label* label) {
   if (!label_dispatch_active_) {
+    if (TryStructuredBind(label)) return;
     label->bind_to(pc_offset());
     return;
   }
@@ -549,22 +552,29 @@ void Assembler::bind(Label* label) {
 }
 
 void Assembler::jmp(Label* label) {
+  if (TryStructuredJump(label)) return;
   CHECK(label_dispatch_active_);
   const uint32_t loop_depth = EmitDispatchTarget(label);
   Br(control_depth_ - loop_depth);
 }
 
 void Assembler::BranchIf(Label* label) {
+  if (TryStructuredBranchIf(label, /*unlikely=*/false)) return;
   CHECK(label_dispatch_active_);
+  If();
   const uint32_t loop_depth = EmitDispatchTarget(label);
-  BrIf(control_depth_ - loop_depth);
+  Br(control_depth_ - loop_depth);
+  End();
 }
 
 void Assembler::BranchIfUnlikely(Label* label) {
+  if (TryStructuredBranchIf(label, /*unlikely=*/true)) return;
   CHECK(label_dispatch_active_);
-  const uint32_t loop_depth = EmitDispatchTarget(label);
   RecordBranchHint(false);
-  BrIf(control_depth_ - loop_depth);
+  If();
+  const uint32_t loop_depth = EmitDispatchTarget(label);
+  Br(control_depth_ - loop_depth);
+  End();
 }
 
 void Assembler::PushDispatchSegment(Label* label) {
@@ -580,6 +590,20 @@ void Assembler::PushDispatchSegment(Label* label) {
 void Assembler::JumpToDispatchSegment() {
   CHECK(label_dispatch_active_);
   LocalSet(dispatch_state_local_);
+  if (dispatch_chunks_.size() == 1) {
+    Br(control_depth_ - dispatch_chunks_.front().loop_depth);
+    return;
+  }
+  // Dispatch directly to the chunk holding the target segment (innermost to
+  // outermost), avoiding a Chunk 0 -> Chunk 1 -> ... cascade on RegExp
+  // backtracks.
+  for (size_t i = dispatch_chunks_.size(); i-- > 1;) {
+    const DispatchChunk& chunk = dispatch_chunks_[i];
+    LocalGet(dispatch_state_local_);
+    I32Const(static_cast<int32_t>(chunk.first_segment));
+    emit_op(WasmByte::kI32GeU);
+    BrIf(control_depth_ - chunk.loop_depth);
+  }
   Br(control_depth_ - dispatch_chunks_.front().loop_depth);
 }
 
@@ -1273,6 +1297,30 @@ void Assembler::ReturnCallIndirect(uint32_t type_index, uint32_t table_index) {
   MarkOperandsUnreachable();
 }
 
+void Assembler::CallRef(uint32_t type_index) {
+  EnsureSpace ensure_space(this);
+  emit(WasmByte::kCallRef);
+  emit_relocatable_u32v(WasmRelocation::Kind::kTypeIndex, type_index);
+  const TypeArity& arity = AbiTypeArity(type_index);
+  ApplyOperandEffect(1 + arity.parameters, arity.results);
+}
+
+void Assembler::ReturnCallRef(uint32_t type_index) {
+  EnsureSpace ensure_space(this);
+  emit(WasmByte::kReturnCallRef);
+  emit_relocatable_u32v(WasmRelocation::Kind::kTypeIndex, type_index);
+  PopOperands(1 + AbiTypeArity(type_index).parameters);
+  MarkOperandsUnreachable();
+}
+
+void Assembler::CallSelf() {
+  EnsureSpace ensure_space(this);
+  emit(WasmByte::kCall);
+  emit_relocatable_u32v(WasmRelocation::Kind::kSelfFunctionIndex, 0);
+  const TypeArity& arity = AbiTypeArity(wasm_builtin_abi::kBuiltinTypeIndex);
+  ApplyOperandEffect(arity.parameters, arity.results);
+}
+
 void Assembler::CallCallEntry() {
   if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
   emit(WasmByte::kCall);
@@ -1287,6 +1335,21 @@ void Assembler::ReturnCallCallEntry() {
   emit_relocatable_u32v(WasmRelocation::Kind::kCallEntryFunctionIndex, 0);
   PopOperands(AbiTypeArity(wasm_builtin_abi::kCallEntryTypeIndex).parameters);
   MarkOperandsUnreachable();
+}
+
+void Assembler::TableGet(uint32_t table_index) {
+  EnsureSpace ensure_space(this);
+  emit(WasmByte::kTableGet);
+  emit_relocatable_u32v(WasmRelocation::Kind::kTableNumber, table_index);
+  ApplyOperandEffect(1, 1);
+}
+
+void Assembler::TableSize(uint32_t table_index) {
+  EnsureSpace ensure_space(this);
+  emit_u8(0xfc);
+  emit_u32v(0x10);
+  emit_relocatable_u32v(WasmRelocation::Kind::kTableNumber, table_index);
+  PushOperands(1);
 }
 
 void Assembler::GrowBuffer() {

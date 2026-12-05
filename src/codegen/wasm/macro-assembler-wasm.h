@@ -11,6 +11,8 @@
 
 #include <array>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -37,8 +39,21 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   static constexpr uint32_t kI64Bank = kNumRegs;
   static constexpr uint32_t kF64Bank = 2 * kNumRegs;
 
+  static bool IsBytecodeHandlerBuiltin(Builtin builtin) {
+    if (!Builtins::IsBuiltinId(builtin)) return false;
+    const Builtins::Kind kind = Builtins::KindOf(builtin);
+    return kind == Builtins::BCH || kind == Builtins::BCH_TSA ||
+           builtin == Builtin::kIllegalHandler;
+  }
+  static uint32_t BuiltinTypeIndex(Builtin builtin) {
+    return IsBytecodeHandlerBuiltin(builtin)
+               ? wasm_builtin_abi::kBytecodeHandlerTypeIndex
+               : wasm_builtin_abi::kBuiltinTypeIndex;
+  }
+
   void CodeEntry();
   void EmitUniformPrologue();
+  void EmitBytecodeHandlerPrologue();
   void FinishUniformBody();
   void BeginUniformBodyDispatch();
   void StoreCodeEntry(Register base, int32_t offset);
@@ -75,6 +90,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
                              DeoptimizeKind kind, Label* ret,
                              Label* jump_deoptimization_entry_label);
   void PublishDeoptExitAddress(Label* exit, int exit_size);
+  void SpillNonParamRegistersForDeopt();
   void CallDeoptimizationEntryPublished(Builtin target);
   void CallDeoptimizationEntry(Builtin target, Label* exit, int exit_size);
   void BeginDeoptStubs();
@@ -190,6 +206,13 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PopResultToRegister(Register reg, uint32_t bank = kI32Bank);
   void PopResultToDoubleRegister(DoubleRegister reg);
   void PushUniformBuiltinArgs();
+  void PushUniformBuiltinArgsWithEntry(Register entry);
+  void PushUniformJSArgs();
+  void PushUniformJSArgsWithEntry(Register entry);
+  void PushBytecodeHandlerArgs();
+  void CallEntryFast(Register target, bool js_call = false);
+  void TailCallEntryFast(Register target, bool js_call = false);
+  void CallSelfEntry(Register entry);
   void PushSimd128RegisterLocal(DoubleRegister reg);
   void PopResultToSimd128Register(DoubleRegister reg);
   bool uses_simd128_registers() const { return uses_simd128_registers_; }
@@ -274,6 +297,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void Call(Register target);
   void CallBuiltinEntry(Register entry);
+  void CallBytecodeHandlerEntry(Register entry);
   void CallBuiltin(Builtin builtin);
   void CallBuiltinWithPublishedCallerPc(Builtin builtin);
   void CallRuntime(Runtime::FunctionId fid);
@@ -293,6 +317,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
                    SmiCheck smi_check = SmiCheck::kInline);
   void TailCall(Register target);
   void TailCallBuiltinEntry(Register entry);
+  void TailCallBytecodeHandlerEntry(Register entry);
   void TailCallBuiltin(Builtin builtin);
   void CallUniformIndirect(int return_address);
   void LoadWasmCodePointerEntrypoint(Register destination,
@@ -363,10 +388,23 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void FinishBaselineDispatch(int frame_size);
   void BeginMaglevCode();
   void FinishMaglevCode(int total_frame_slots);
+  void BeginMaglevStructuredCode();
+  void FinishMaglevStructuredCode(int total_frame_slots);
   void CallDeoptStub(Label* exit, int return_pc_offset, Label* shared_entry);
 
+  struct CfgScopeSpec {
+    bool is_loop;
+    uint32_t close;
+  };
+
+  bool TryAnalyzeBlockGraph(
+      uint32_t block_count,
+      const std::vector<std::pair<uint32_t, uint32_t>>& edges,
+      std::vector<std::vector<CfgScopeSpec>>* out_opens_at) const;
   void BeginBlockGraph(uint32_t block_count,
                        const std::vector<std::pair<uint32_t, uint32_t>>& edges);
+  void BeginBlockGraphPrecomputed(
+      uint32_t block_count, std::vector<std::vector<CfgScopeSpec>> opens_at);
   void EmitDispatchScaffold(uint32_t block_count);
   void BeginBlockBody(uint32_t block);
   void BranchToBlock(uint32_t block);
@@ -377,37 +415,118 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   bool structured_cfg_active() const { return structured_cfg_active_; }
   uint32_t StructuredBranchDepth(uint32_t target) const;
 
+  // Structured Maglev CFG support (R1-R8).
+  void RegisterStructuredMaglevBlock(Label* label, uint32_t block_idx);
+  void BeginStructuredMaglevBlock(Label* label);
+  void RegisterStructuredMaglevDeopt(Label* label, DeoptimizeKind kind);
+  bool IsStructuredMaglevDeoptRegistered(const Label* label) const {
+    return structured_deopt_labels_.find(label) !=
+           structured_deopt_labels_.end();
+  }
+  void RegisterStructuredMaglevAllowedBind(Label* label);
+  void BeginStructuredForwardLabel(Label* label);
+  void EndStructuredForwardLabel(Label* label);
+  void BeginStructuredLoopLabel(Label* label);
+  void EndStructuredLoopLabel(Label* label);
+  void BeginStructuredForwardLabelIfActive(Label* label) {
+    if (structured_maglev_active_) BeginStructuredForwardLabel(label);
+  }
+  void EndStructuredForwardLabelOrBind(Label* label) {
+    if (structured_maglev_active_) {
+      EndStructuredForwardLabel(label);
+    } else {
+      bind(label);
+    }
+  }
+  bool structured_maglev_active() const { return structured_maglev_active_; }
+  bool structured_maglev_poisoned() const {
+    return structured_maglev_poisoned_;
+  }
+  void set_structured_maglev_poisoned() { structured_maglev_poisoned_ = true; }
+
  protected:
   void PushPageFlags(Register object, int mask);
+  bool TryStructuredBind(Label* label) final;
+  bool TryStructuredJump(Label* label) final;
+  bool TryStructuredBranchIf(Label* label, bool unlikely) final;
 
  private:
   using Assembler::Call;
   using Assembler::CallIndirect;
 
-  static constexpr uint32_t kRegisterLocalBase =
+  static constexpr uint32_t kBaseExtraGpLocalBase =
       V8_WASM_UNIFORM_PARAMETER_COUNT;
-  static constexpr uint32_t kStateLocal = kRegisterLocalBase + 3 * kNumRegs;
+  static constexpr uint32_t kBaseExtraGpLocalCount =
+      kBaseGpRegCount - V8_WASM_UNIFORM_GP_PARAMETER_COUNT;
+  static constexpr uint32_t kExtraFpLocalBase =
+      kBaseExtraGpLocalBase + kBaseExtraGpLocalCount;
+  static constexpr uint32_t kExtraFpLocalCount =
+      kNumDoubleRegs - V8_WASM_UNIFORM_FP_PARAMETER_COUNT;
+  static constexpr uint32_t kStateLocal =
+      kExtraFpLocalBase + kExtraFpLocalCount;
   static constexpr uint32_t kHostStackLocal = kStateLocal + 1;
-
-  static constexpr uint32_t LocalFor(Register reg, uint32_t bank) {
-    return kRegisterLocalBase + bank + static_cast<uint32_t>(reg.code());
-  }
-  static constexpr uint32_t LocalFor(DoubleRegister reg) {
-    return kRegisterLocalBase + kF64Bank + static_cast<uint32_t>(reg.code());
-  }
   static constexpr uint32_t kCallSiteHandlerLocal = kHostStackLocal + 1;
   static constexpr uint32_t kCallReturnAddressLocal = kCallSiteHandlerLocal;
   static constexpr uint32_t kMaglevFlagsLocal = kCallSiteHandlerLocal + 1;
-  static constexpr uint32_t kSimd128LocalBase = kMaglevFlagsLocal + 1;
+  static constexpr uint32_t kExtendedGpLocalBase = kMaglevFlagsLocal + 1;
+  static constexpr uint32_t kExtendedGpLocalCount = kNumRegs - kBaseGpRegCount;
+  static constexpr uint32_t kI64LocalBase =
+      kExtendedGpLocalBase + kExtendedGpLocalCount;
+  static constexpr uint32_t kSimd128LocalBase = kI64LocalBase + kNumRegs;
+
+  static constexpr std::array<uint8_t, kBaseGpRegCount>
+      kBytecodeHandlerGpLocal = {
+          0,   // w0  (param 0: accumulator)
+          7,   // w1
+          8,   // w2
+          9,   // w3
+          1,   // w4  (param 1: context)
+          10,  // w5
+          11,  // w6
+          2,   // w7  (param 2: bytecode_offset)
+          3,   // w8  (param 3: bytecode_array)
+          4,   // w9  (param 4: dispatch_table)
+          12,  // w10
+          5,   // w11 (param 5: fp)
+          13,  // w12 (sp is global)
+          6,   // w13 (param 6: root)
+          14,  // w14
+          15,  // w15
+      };
+
+  uint32_t LocalFor(Register reg, uint32_t bank) const {
+    const uint32_t code = static_cast<uint32_t>(reg.code());
+    if (bank == kI64Bank) return kI64LocalBase + code;
+    if (code >= kBaseGpRegCount) {
+      return kExtendedGpLocalBase + (code - kBaseGpRegCount);
+    }
+    if (is_bytecode_handler_abi_) return kBytecodeHandlerGpLocal[code];
+    if (code < V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return code;
+    return kBaseExtraGpLocalBase + (code - V8_WASM_UNIFORM_GP_PARAMETER_COUNT);
+  }
+  uint32_t LocalFor(DoubleRegister reg) const {
+    const uint32_t code = static_cast<uint32_t>(reg.code());
+    if (is_bytecode_handler_abi_) return kBaseGpRegCount + code;
+    if (code < V8_WASM_UNIFORM_FP_PARAMETER_COUNT) {
+      return V8_WASM_UNIFORM_GP_PARAMETER_COUNT + code;
+    }
+    return kExtraFpLocalBase + (code - V8_WASM_UNIFORM_FP_PARAMETER_COUNT);
+  }
   static constexpr uint32_t Simd128LocalFor(DoubleRegister reg) {
     return kSimd128LocalBase + static_cast<uint32_t>(reg.code());
   }
 
   void PatchInHeapNumberRequest(Address pc, Handle<HeapNumber> object) final;
   uint32_t BuiltinHostFrameCharge(uint32_t cost) final;
+  uint32_t FunctionParameterCount() const final {
+    return is_bytecode_handler_abi_
+               ? V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT
+               : V8_WASM_UNIFORM_PARAMETER_COUNT;
+  }
 
   void EmitRegisterLocalDeclarations(uint32_t group_count);
-  void CopyUniformParametersToRegisters();
+  void EnsureExtendedGpLocalsDeclared();
+  void EnsureI64LocalsDeclared();
   uint32_t PushAddress(Register base, int32_t offset);
   void PushPointerRegister(Register reg);
   void PopPointerToRegister(Register reg);
@@ -418,13 +537,14 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   int stack_frame_size_position_ = -1;
   int call_site_handler_position_ = -1;
   bool has_call_site_handlers_ = false;
+  bool is_bytecode_handler_abi_ = false;
+  int extended_gp_local_count_position_ = -1;
+  bool uses_extended_gp_registers_ = false;
+  int i64_local_count_position_ = -1;
+  bool uses_i64_registers_ = false;
   int simd128_local_count_position_ = -1;
   bool uses_simd128_registers_ = false;
   bool records_call_return_address_ = false;
-  struct CfgScopeSpec {
-    bool is_loop;
-    uint32_t close;
-  };
   struct ActiveCfgScope {
     bool is_loop;
     uint32_t target;
@@ -432,12 +552,16 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
     uint32_t depth;
   };
 
+  static constexpr uint32_t kInvalidCfgDepth =
+      std::numeric_limits<uint32_t>::max();
   uint32_t dispatch_scaffold_depth_ = 0;
   uint32_t wasm_code_reentry_depth_ = 0;
   bool structured_cfg_active_ = false;
   uint32_t current_cfg_block_ = 0;
   std::vector<std::vector<CfgScopeSpec>> cfg_opens_at_;
   std::vector<ActiveCfgScope> cfg_scopes_;
+  std::vector<uint32_t> cfg_loop_depth_;
+  std::vector<uint32_t> cfg_block_depth_;
 
   struct PendingDeoptExitAddress {
     Label* exit;
@@ -448,6 +572,22 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   bool deopt_stubs_active_ = false;
   std::array<uint32_t, kDeoptimizeKindCount> deopt_stub_depths_{};
   std::array<bool, kDeoptimizeKindCount> deopt_stub_used_{};
+
+  struct MaglevDeoptTarget {
+    DeoptimizeKind kind;
+    int exit_size;
+  };
+  struct StructuredLocalLabel {
+    const Label* label;
+    uint32_t depth;
+    bool is_loop;
+  };
+  bool structured_maglev_active_ = false;
+  bool structured_maglev_poisoned_ = false;
+  std::unordered_map<const Label*, uint32_t> structured_block_labels_;
+  std::unordered_map<const Label*, MaglevDeoptTarget> structured_deopt_labels_;
+  std::unordered_set<const Label*> structured_allowed_binds_;
+  std::vector<StructuredLocalLabel> structured_local_labels_;
 
   DISALLOW_IMPLICIT_CONSTRUCTORS(MacroAssembler);
 };

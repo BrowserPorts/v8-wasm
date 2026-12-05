@@ -248,6 +248,11 @@ inline Label* MaglevAssembler::MakeDeferredCode(Function&& deferred_code_gen,
   deferred_code->set_allow_allocate(allow_allocate_);
 #endif  // DEBUG
 
+#if V8_TARGET_ARCH_WASM
+  if (structured_maglev_active()) {
+    set_structured_maglev_poisoned();
+  }
+#endif
   code_gen_state()->PushDeferredCode(deferred_code);
   return &deferred_code->deferred_code_label;
 }
@@ -1104,6 +1109,10 @@ inline void MaglevAssembler::DefineLazyDeoptPoint(LazyDeoptInfo* info) {
   safepoint_table_builder()->DefineSafepoint(this);
   MaybeEmitPlaceHolderForDeopt();
 #if V8_TARGET_ARCH_WASM
+  if (structured_maglev_active()) {
+    RegisterStructuredMaglevDeopt(info->deopt_entry_label(),
+                                  DeoptimizeKind::kLazy);
+  }
   LoadCodeObjectFromCodeStart(w15);
   TestCodeIsMarkedForDeoptimization(w15, w15);
   RecordBranchHint(false);
@@ -1133,6 +1142,10 @@ inline void SaveRegisterStateForCall::DefineSafepointWithLazyDeopt(
   DefineSafepoint();
   masm->MaybeEmitPlaceHolderForDeopt();
 #if V8_TARGET_ARCH_WASM
+  if (masm->structured_maglev_active()) {
+    masm->RegisterStructuredMaglevDeopt(lazy_deopt_info->deopt_entry_label(),
+                                        DeoptimizeKind::kLazy);
+  }
   masm->LoadCodeObjectFromCodeStart(w15);
   masm->TestCodeIsMarkedForDeoptimization(w15, w15);
   masm->RecordBranchHint(false);

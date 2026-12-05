@@ -142,6 +142,15 @@ inline std::type_identity_t<T> Relaxed_AtomicIncrement(
 
 template <AtomicTypeForTrivialOperations T>
 inline void Relaxed_Store(T* ptr, std::type_identity_t<T> value) {
+#if defined(__wasm__)
+  if constexpr (sizeof(T) <= 4) {
+    // Under -sPROXY_TO_PTHREAD, LLVM lowers std::atomic_ref relaxed stores to
+    // Wasm atomic.store (always seq-cst -> ARM64 stlr barrier). Aligned <=4B
+    // plain Wasm stores are single-copy atomic on ARM64/x64 without barriers.
+    *reinterpret_cast<volatile T*>(ptr) = value;
+    return;
+  }
+#endif
   std::atomic_ref<T>(*ptr).store(value, std::memory_order_relaxed);
 }
 
@@ -157,6 +166,11 @@ inline void SeqCst_Store(T* ptr, std::type_identity_t<T> value) {
 
 template <AtomicTypeForTrivialOperations T>
 inline T Relaxed_Load(const T* ptr) {
+#if defined(__wasm__)
+  if constexpr (sizeof(T) <= 4) {
+    return *reinterpret_cast<const volatile T*>(ptr);
+  }
+#endif
   return std::atomic_ref<T>(*const_cast<T*>(ptr))
       .load(std::memory_order_relaxed);
 }

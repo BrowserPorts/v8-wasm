@@ -47,6 +47,47 @@ void AllocateRaw(MaglevAssembler* masm, Isolate* isolate,
     __ AddImm(new_top, object, size_in_bytes);
   }
   __ LoadWord(w15, kRootRegister, IsolateData::GetOffset(limit));
+  if (__ structured_maglev_active()) {
+    __ PushRegisterLocal(new_top);
+    __ PushRegisterLocal(w15);
+    __ emit_op(WasmByte::kI32GeU);
+    __ RecordBranchHint(false);
+    __ If();
+    {
+      register_snapshot.live_registers.clear(object);
+      register_snapshot.live_tagged_registers.clear(object);
+      SaveRegisterStateForCall save_register_state(masm, register_snapshot);
+      using D = AllocateDescriptor;
+      __ Move(D::GetRegisterParameter(D::kRequestedSize), size_in_bytes);
+      __ CallBuiltin(AllocateBuiltin(alloc_type));
+      save_register_state.DefineSafepoint();
+      __ Move(object, kReturnRegister0);
+    }
+    __ Else();
+    __ StoreWord(kRootRegister, IsolateData::GetOffset(top), new_top);
+#if V8_VERIFY_WRITE_BARRIERS
+    if (v8_flags.verify_write_barriers) {
+      ExternalReference last_young_allocation =
+          ExternalReference::last_young_allocation_address(isolate);
+      __ Push(object);
+      if (alloc_type == AllocationType::kYoung) {
+        if constexpr (std::is_same_v<T, Register>) {
+          __ Sub(object, object, size_in_bytes);
+        } else {
+          __ SubImm(object, object, size_in_bytes);
+        }
+      } else {
+        __ Move(object, 0);
+      }
+      __ Move(w15, last_young_allocation);
+      __ StoreWord(w15, 0, object);
+      __ Pop(object);
+    }
+#endif
+    SubSizeAndTagObject(masm, object, size_in_bytes);
+    __ End();
+    return;
+  }
   __ SetMaglevFlag(kUnsignedGreaterThanEqual, new_top, Operand(w15));
   __ JumpToDeferredIf(kNotEqual, AllocateSlow<T>, register_snapshot, object,
                       AllocateBuiltin(alloc_type), size_in_bytes, done);
@@ -96,7 +137,11 @@ void MaglevAssembler::OSRPrologue(Graph* graph) {
   DCHECK(graph->is_osr());
   CHECK(!graph->has_recursive_calls());
 
+#ifndef V8_JITLESS
+  RestoreHostStackUsed();
+#else
   ChargeHostFrame();
+#endif
   uint32_t source_frame_size =
       graph->min_maglev_stackslots_for_unoptimized_frame_size();
 
@@ -159,17 +204,33 @@ void MaglevAssembler::Prologue(Graph* graph) {
     bind(code_gen_state()->entry_label());
   }
 
-  EnterFrame(StackFrame::MAGLEV);
+  // Fuse EnterFrame(StackFrame::MAGLEV) and frame slot SP subtraction into
+  // a single SP update, and reuse kHostStackLocal from BeginRestartFrameCatch.
+  static_assert(kPCOnStackSize == kSystemPointerSize);
   const int tagged_slots = graph->tagged_stack_slots();
   const int untagged_slots = graph->untagged_stack_slots();
   const int total_slots = 3 + tagged_slots + untagged_slots;
-  SubImm(kStackPointerRegister, kStackPointerRegister,
-         total_slots * kSystemPointerSize);
-  StoreWord(kFramePointerRegister, StandardFrameConstants::kContextOffset,
+  const int frame_below_fp_bytes = total_slots * kSystemPointerSize;
+  const int total_sp_delta =
+      kSystemPointerSize + kPCOnStackSize + frame_below_fp_bytes;
+  Move(w15, kStackPointerRegister);
+  SubImm(w15, w15, total_sp_delta);
+  Move(kStackPointerRegister, w15);
+  PushRegisterLocal(w15);
+  GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  MemOp(WasmByte::kI32Store, 2, frame_below_fp_bytes + kSystemPointerSize);
+  StoreWord(w15, frame_below_fp_bytes, kFramePointerRegister);
+  AddImm(kFramePointerRegister, w15, frame_below_fp_bytes);
+#ifndef V8_JITLESS
+  RestoreHostStackUsed();
+#else
+  ChargeHostFrame();
+#endif
+  StoreWord(w15, frame_below_fp_bytes + StandardFrameConstants::kContextOffset,
             kContextRegister);
-  StoreWord(kFramePointerRegister, StandardFrameConstants::kFunctionOffset,
+  StoreWord(w15, frame_below_fp_bytes + StandardFrameConstants::kFunctionOffset,
             kJSFunctionRegister);
-  StoreWord(kFramePointerRegister, StandardFrameConstants::kArgCOffset,
+  StoreWord(w15, frame_below_fp_bytes + StandardFrameConstants::kArgCOffset,
             kJavaScriptCallArgCountRegister);
   if (tagged_slots >= 4) {
     AddImm(w15, kFramePointerRegister,
@@ -192,12 +253,14 @@ void MaglevAssembler::MaybeEmitDeoptBuiltinsCall(size_t eager_deopt_count,
                                                  Label* lazy_deopt_entry) {
   if (eager_deopt_count > 0) {
     bind(eager_deopt_entry);
+    SpillNonParamRegistersForDeopt();
     ReleaseHostFrame();
     PushUniformBuiltinArgs();
     TailCallBuiltin(Builtin::kDeoptimizationEntry_Eager);
   }
   if (lazy_deopt_count > 0) {
     bind(lazy_deopt_entry);
+    SpillNonParamRegistersForDeopt();
     ReleaseHostFrame();
     PushUniformBuiltinArgs();
     TailCallBuiltin(Builtin::kDeoptimizationEntry_Lazy);

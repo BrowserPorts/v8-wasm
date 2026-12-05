@@ -55,6 +55,19 @@ class V8_EXPORT_PRIVATE RegExpMacroAssemblerWasm
                            Handle<ByteArray> nibble_table, int advance_by,
                            int bounds_check_offset, Label* on_match,
                            Label* on_no_match) override;
+  bool SkipUntilBitInTableUseSimd(int advance_by) override;
+  bool SkipUntilCharUseSimd(int advance_by) override;
+  void SkipUntilCharSimd(int cp_offset, int advance_by, unsigned character,
+                         int bounds_check_offset, Label* on_match,
+                         Label* on_no_match) override;
+  bool SkipUntilCharAndUseSimd(int advance_by) override;
+  void SkipUntilCharAndSimd(int cp_offset, int advance_by, unsigned character,
+                            unsigned mask, int bounds_check_offset,
+                            Label* on_match, Label* on_no_match) override;
+  bool SkipUntilCharOrCharUseSimd(int advance_by) override;
+  void SkipUntilCharOrCharSimd(int cp_offset, int advance_by, unsigned char1,
+                               unsigned char2, int bounds_check_offset,
+                               Label* on_match, Label* on_no_match) override;
   void CheckPosition(int cp_offset, Label* on_outside_input) override;
   void CheckSpecialClassRanges(StandardCharacterSet type,
                                Label* on_no_match) override;

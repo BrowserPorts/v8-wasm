@@ -40,6 +40,8 @@ enum class WasmByte : uint8_t {
   kCallIndirect = 0x11,
   kReturnCall = 0x12,
   kReturnCallIndirect = 0x13,
+  kCallRef = 0x14,
+  kReturnCallRef = 0x15,
   kDrop = 0x1a,
   kSelect = 0x1b,
   kTryTable = 0x1f,
@@ -48,6 +50,7 @@ enum class WasmByte : uint8_t {
   kLocalTee = 0x22,
   kGlobalGet = 0x23,
   kGlobalSet = 0x24,
+  kTableGet = 0x25,
   kI32Load = 0x28,
   kI64Load = 0x29,
   kF32Load = 0x2a,
@@ -489,8 +492,13 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void CallIndirect(uint32_t type_index, uint32_t table_index);
   void ReturnCall(uint32_t function_index);
   void ReturnCallIndirect(uint32_t type_index, uint32_t table_index);
+  void CallRef(uint32_t type_index);
+  void ReturnCallRef(uint32_t type_index);
+  void CallSelf();
   void CallCallEntry();
   void ReturnCallCallEntry();
+  void TableGet(uint32_t table_index);
+  void TableSize(uint32_t table_index);
 
   uint32_t control_depth() const { return control_depth_; }
   bool has_code_header() const { return has_code_header_; }
@@ -501,6 +509,9 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
     host_frame_charge_positions_.push_back(position);
   }
   virtual uint32_t BuiltinHostFrameCharge(uint32_t cost);
+  virtual uint32_t FunctionParameterCount() const {
+    return V8_WASM_UNIFORM_PARAMETER_COUNT;
+  }
   void PushOperands(uint32_t count);
   void PopOperands(uint32_t count);
   void emit(WasmByte opcode) { emit_u8(static_cast<uint8_t>(opcode)); }
@@ -510,6 +521,13 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   static void write_u32v_padded(uint8_t* dst, uint32_t value);
   void emit_relocatable_u32v(WasmRelocation::Kind kind, uint32_t value);
   void emit_valtype(WasmValType type) { emit_u8(static_cast<uint8_t>(type)); }
+
+  void BindLabelPosition(Label* label) { label->bind_to(pc_offset()); }
+  virtual bool TryStructuredBind(Label* label) { return false; }
+  virtual bool TryStructuredJump(Label* label) { return false; }
+  virtual bool TryStructuredBranchIf(Label* label, bool unlikely) {
+    return false;
+  }
 
  private:
   friend class EnsureSpace;
@@ -560,8 +578,8 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
     uint32_t loop_depth;
   };
 
-  static constexpr uint32_t kFirstDispatchChunkCapacity = 16;
-  static constexpr uint32_t kMaxDispatchChunkCapacityShift = 11;
+  static constexpr uint32_t kFirstDispatchChunkCapacity = 64;
+  static constexpr uint32_t kMaxDispatchChunkCapacityShift = 9;
 
   void OpenDispatchChunk(uint32_t first_segment);
   uint32_t EmitDispatchTarget(Label* label);

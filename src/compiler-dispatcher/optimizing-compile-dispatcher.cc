@@ -3,6 +3,9 @@
 // found in the LICENSE file.
 
 #include "src/compiler-dispatcher/optimizing-compile-dispatcher.h"
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+#include "src/codegen/wasm/code-dispatch-wasm.h"
+#endif
 
 #include "src/base/atomicops.h"
 #include "src/base/fpu.h"
@@ -326,6 +329,9 @@ void OptimizingCompileDispatcher::StartTearDown() {
 
 void OptimizingCompileDispatcher::InstallOptimizedFunctions() {
   HandleScope handle_scope(isolate_);
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+  CodeDispatch::BatchScope batch_scope;
+#endif
 
   for (;;) {
     std::unique_ptr<TurbofanCompilationJob> job = output_queue_.Dequeue();

@@ -219,24 +219,25 @@ void MaglevAssembler::PushReverse(T... vals) {
 inline void MaglevAssembler::BindJumpTarget(Label* label) { bind(label); }
 
 inline void MaglevAssembler::BindBlock(BasicBlock* block) {
+  if (structured_maglev_active()) {
+    BeginStructuredMaglevBlock(block->label());
+  }
   bind(block->label());
 }
 
 inline Condition MaglevAssembler::TrySmiTagInt32(Register dst, Register src) {
   static_assert(!SmiValuesAre32Bits());
   PushRegisterLocal(src);
-  emit_op(WasmByte::kI64ExtendI32S);
-  I64Const(1);
-  emit_op(WasmByte::kI64Shl);
-  PopResultToRegister(w15, kI64Bank);
-  PushRegisterLocal(w15, kI64Bank);
-  emit_op(WasmByte::kI32WrapI64);
-  PopResultToRegister(dst);
-  PushRegisterLocal(w15, kI64Bank);
-  PushRegisterLocal(dst);
-  emit_op(WasmByte::kI64ExtendI32S);
-  emit_op(WasmByte::kI64Ne);
+  I32Const(1);
+  emit_op(WasmByte::kI32Shl);
+  PopResultToRegister(w15);
+  PushRegisterLocal(w15);
+  I32Const(1);
+  emit_op(WasmByte::kI32ShrS);
+  PushRegisterLocal(src);
+  emit_op(WasmByte::kI32Ne);
   PopMaglevFlag();
+  Move(dst, w15);
   return kNoOverflow;
 }
 
@@ -262,19 +263,20 @@ inline void MaglevAssembler::SmiAddConstant(Register dst, Register src,
     Move(dst, src);
     return;
   }
+  const int32_t smi_imm = static_cast<int32_t>(Smi::FromInt(value).ptr());
+  PushRegisterLocal(src);
+  I32Const(smi_imm);
+  emit_op(WasmByte::kI32Add);
+  PopResultToRegister(w15);
   PushRegisterLocal(src);
   emit_op(WasmByte::kI64ExtendI32S);
-  I64Const(static_cast<int32_t>(Smi::FromInt(value).ptr()));
+  I64Const(smi_imm);
   emit_op(WasmByte::kI64Add);
-  PopResultToRegister(w15, kI64Bank);
-  PushRegisterLocal(w15, kI64Bank);
-  emit_op(WasmByte::kI32WrapI64);
-  PopResultToRegister(dst);
-  PushRegisterLocal(w15, kI64Bank);
-  PushRegisterLocal(dst);
+  PushRegisterLocal(w15);
   emit_op(WasmByte::kI64ExtendI32S);
   emit_op(WasmByte::kI64Ne);
   BranchIf(fail);
+  Move(dst, w15);
 }
 
 inline void MaglevAssembler::SmiSubConstant(Register dst, Register src,
@@ -286,19 +288,20 @@ inline void MaglevAssembler::SmiSubConstant(Register dst, Register src,
     Move(dst, src);
     return;
   }
+  const int32_t smi_imm = static_cast<int32_t>(Smi::FromInt(value).ptr());
+  PushRegisterLocal(src);
+  I32Const(smi_imm);
+  emit_op(WasmByte::kI32Sub);
+  PopResultToRegister(w15);
   PushRegisterLocal(src);
   emit_op(WasmByte::kI64ExtendI32S);
-  I64Const(static_cast<int32_t>(Smi::FromInt(value).ptr()));
+  I64Const(smi_imm);
   emit_op(WasmByte::kI64Sub);
-  PopResultToRegister(w15, kI64Bank);
-  PushRegisterLocal(w15, kI64Bank);
-  emit_op(WasmByte::kI32WrapI64);
-  PopResultToRegister(dst);
-  PushRegisterLocal(w15, kI64Bank);
-  PushRegisterLocal(dst);
+  PushRegisterLocal(w15);
   emit_op(WasmByte::kI64ExtendI32S);
   emit_op(WasmByte::kI64Ne);
   BranchIf(fail);
+  Move(dst, w15);
 }
 
 inline void MaglevAssembler::MoveHeapNumber(Register dst, double value) {
@@ -747,29 +750,41 @@ inline void MaglevAssembler::StoreInt32(MemOperand dst, Register src) {
 }
 
 inline void MaglevAssembler::LoadFloat32(DoubleRegister dst, MemOperand src) {
-  Load(w15, src, WasmByte::kI32Load, 2);
-  PushRegisterLocal(w15);
-  emit_op(WasmByte::kF32ReinterpretI32);
+  Register base = src.base();
+  if (src.has_index()) {
+    CalcScaledAddress(w15, src.base(), src.index(), src.shift());
+    base = w15;
+  }
+  PushRegisterLocal(base);
+  uint32_t memarg_offset = 0;
+  if (src.offset() >= 0) {
+    memarg_offset = static_cast<uint32_t>(src.offset());
+  } else {
+    I32Const(src.offset());
+    emit_op(WasmByte::kI32Add);
+  }
+  MemOp(WasmByte::kF32Load, 2, memarg_offset);
   emit_op(WasmByte::kF64PromoteF32);
   PopResultToDoubleRegister(dst);
 }
 
 inline void MaglevAssembler::StoreFloat32(MemOperand dst, DoubleRegister src) {
+  Register base = dst.base();
   if (dst.has_index()) {
     CalcScaledAddress(w15, dst.base(), dst.index(), dst.shift());
-    if (dst.offset() != 0) AddImm(w15, w15, dst.offset());
-    PushRegisterLocal(w15);
-    PushDoubleRegisterLocal(src);
-    emit_op(WasmByte::kF32DemoteF64);
-    emit_op(WasmByte::kI32ReinterpretF32);
-    MemOp(WasmByte::kI32Store, 2, 0);
-  } else {
-    PushDoubleRegisterLocal(src);
-    emit_op(WasmByte::kF32DemoteF64);
-    emit_op(WasmByte::kI32ReinterpretF32);
-    PopResultToRegister(w15);
-    Store(dst, w15, WasmByte::kI32Store, 2);
+    base = w15;
   }
+  PushRegisterLocal(base);
+  uint32_t memarg_offset = 0;
+  if (dst.offset() >= 0) {
+    memarg_offset = static_cast<uint32_t>(dst.offset());
+  } else {
+    I32Const(dst.offset());
+    emit_op(WasmByte::kI32Add);
+  }
+  PushDoubleRegisterLocal(src);
+  emit_op(WasmByte::kF32DemoteF64);
+  MemOp(WasmByte::kF32Store, 2, memarg_offset);
 }
 
 inline void MaglevAssembler::LoadFloat64(DoubleRegister dst, MemOperand src) {
@@ -1109,6 +1124,42 @@ inline void MaglevAssembler::CompareUInt32AndEmitEagerDeoptIf(
 inline void MaglevAssembler::CompareFloat64AndJumpIf(
     DoubleRegister src1, DoubleRegister src2, Condition cond, Label* target,
     Label* nan_failed, Label::Distance distance) {
+  // When NaN branches to the same target as the comparison, IEEE-754 ordered
+  // compares negated with i32.eqz (or f64.ne directly) handle NaN natively in
+  // 1 FP compare instead of 3 compares + 2 i32.or ops.
+  if (nan_failed == target && cond != kEqual) {
+    PushDoubleRegisterLocal(src1);
+    PushDoubleRegisterLocal(src2);
+    switch (cond) {
+      case kNotEqual:
+        emit_op(WasmByte::kF64Ne);
+        break;
+      case kLessThan:
+      case kUnsignedLessThan:
+        emit_op(WasmByte::kF64Ge);
+        emit_op(WasmByte::kI32Eqz);
+        break;
+      case kGreaterThanEqual:
+      case kUnsignedGreaterThanEqual:
+        emit_op(WasmByte::kF64Lt);
+        emit_op(WasmByte::kI32Eqz);
+        break;
+      case kLessThanEqual:
+      case kUnsignedLessThanEqual:
+        emit_op(WasmByte::kF64Gt);
+        emit_op(WasmByte::kI32Eqz);
+        break;
+      case kGreaterThan:
+      case kUnsignedGreaterThan:
+        emit_op(WasmByte::kF64Le);
+        emit_op(WasmByte::kI32Eqz);
+        break;
+      default:
+        UNREACHABLE();
+    }
+    BranchIf(target);
+    return;
+  }
   PushDoubleRegisterLocal(src1);
   PushDoubleRegisterLocal(src1);
   emit_op(WasmByte::kF64Ne);
@@ -1157,14 +1208,19 @@ inline void MaglevAssembler::CompareFloat64AndBranch(
     DoubleRegister src1, DoubleRegister src2, Condition cond,
     BasicBlock* if_true, BasicBlock* if_false, BasicBlock* next_block,
     BasicBlock* nan_failed) {
-  PushDoubleRegisterLocal(src1);
-  PushDoubleRegisterLocal(src1);
-  emit_op(WasmByte::kF64Ne);
-  PushDoubleRegisterLocal(src2);
-  PushDoubleRegisterLocal(src2);
-  emit_op(WasmByte::kF64Ne);
-  emit_op(WasmByte::kI32Or);
-  BranchIf(nan_failed->label());
+  const bool nan_handled_natively =
+      (cond != kNotEqual && nan_failed == if_false) ||
+      (cond == kNotEqual && nan_failed == if_true);
+  if (!nan_handled_natively) {
+    PushDoubleRegisterLocal(src1);
+    PushDoubleRegisterLocal(src1);
+    emit_op(WasmByte::kF64Ne);
+    PushDoubleRegisterLocal(src2);
+    PushDoubleRegisterLocal(src2);
+    emit_op(WasmByte::kF64Ne);
+    emit_op(WasmByte::kI32Or);
+    BranchIf(nan_failed->label());
+  }
   PushDoubleRegisterLocal(src1);
   PushDoubleRegisterLocal(src2);
   switch (cond) {
@@ -1193,8 +1249,15 @@ inline void MaglevAssembler::CompareFloat64AndBranch(
     default:
       UNREACHABLE();
   }
-  PopMaglevFlag();
-  Branch(kNotEqual, if_true, if_false, next_block);
+  if (if_false == next_block) {
+    BranchIf(if_true->label());
+  } else if (if_true == next_block) {
+    emit_op(WasmByte::kI32Eqz);
+    BranchIf(if_false->label());
+  } else {
+    BranchIf(if_true->label());
+    jmp(if_false->label());
+  }
 }
 
 inline void MaglevAssembler::PrepareCallCFunction(int num_reg_arguments,
@@ -1206,9 +1269,7 @@ inline void MaglevAssembler::CallSelf() {
   DCHECK(code_gen_state()->entry_label()->is_bound());
   ComputeCodeStartAddress(w15);
   const int return_address = PublishReturnAddress();
-  PushUniformBuiltinArgs();
-  PushRegisterLocal(w15);
-  CallCallEntry();
+  CallSelfEntry(w15);
   PopResultToRegister(kReturnRegister0);
   BindReturnAddress(return_address);
 }
@@ -1225,9 +1286,7 @@ inline void MaglevAssembler::CallJSDispatchEntry(
   CHECK_EQ(argument_count,
            isolate()->js_dispatch_table().GetParameterCount(dispatch_handle));
   const int return_address = PublishReturnAddress();
-  PushUniformBuiltinArgs();
-  PushRegisterLocal(code);
-  CallCallEntry();
+  CallEntryFast(code, /*js_call=*/true);
   PopResultToRegister(kReturnRegister0);
   BindReturnAddress(return_address);
 }
@@ -1291,21 +1350,14 @@ inline void MaglevAssembler::Float64ExtractHighWord32(Register dst,
 inline void MaglevAssembler::JumpIfUndefinedNan(DoubleRegister value,
                                                 Register scratch, Label* target,
                                                 Label::Distance distance) {
-  DCHECK(compilation_info()->zone()->Contains(target));
-  ZoneLabelRef is_undefined = ZoneLabelRef::UnsafeFromLabelPointer(target);
-  ZoneLabelRef is_not_undefined(this);
-  JumpIfNan(
-      value,
-      MakeDeferredCode(
-          [](MaglevAssembler* masm, DoubleRegister value, Register scratch,
-             ZoneLabelRef is_undefined, ZoneLabelRef is_not_undefined) {
-            masm->Float64ExtractHighWord32(scratch, value);
-            masm->CompareInt32AndJumpIf(scratch, kUndefinedNanUpper32, kEqual,
-                                        *is_undefined);
-            masm->Jump(*is_not_undefined);
-          },
-          value, scratch, is_undefined, is_not_undefined));
-  bind(*is_not_undefined);
+  PushDoubleRegisterLocal(value);
+  PushDoubleRegisterLocal(value);
+  emit_op(WasmByte::kF64Ne);
+  RecordBranchHint(false);
+  If();
+  Float64ExtractHighWord32(scratch, value);
+  CompareInt32AndJumpIf(scratch, kUndefinedNanUpper32, kEqual, target);
+  End();
 }
 
 inline void MaglevAssembler::JumpIfUndefinedNan(MemOperand operand,
@@ -1334,20 +1386,14 @@ inline void MaglevAssembler::JumpIfNotUndefinedNan(DoubleRegister value,
 inline void MaglevAssembler::JumpIfHoleNan(DoubleRegister value,
                                            Register scratch, Label* target,
                                            Label::Distance distance) {
-  DCHECK(compilation_info()->zone()->Contains(target));
-  ZoneLabelRef is_hole = ZoneLabelRef::UnsafeFromLabelPointer(target);
-  ZoneLabelRef is_not_hole(this);
-  JumpIfNan(value, MakeDeferredCode(
-                       [](MaglevAssembler* masm, DoubleRegister value,
-                          Register scratch, ZoneLabelRef is_hole,
-                          ZoneLabelRef is_not_hole) {
-                         masm->Float64ExtractHighWord32(scratch, value);
-                         masm->CompareInt32AndJumpIf(scratch, kHoleNanUpper32,
-                                                     kEqual, *is_hole);
-                         masm->Jump(*is_not_hole);
-                       },
-                       value, scratch, is_hole, is_not_hole));
-  bind(*is_not_hole);
+  PushDoubleRegisterLocal(value);
+  PushDoubleRegisterLocal(value);
+  emit_op(WasmByte::kF64Ne);
+  RecordBranchHint(false);
+  If();
+  Float64ExtractHighWord32(scratch, value);
+  CompareInt32AndJumpIf(scratch, kHoleNanUpper32, kEqual, target);
+  End();
 }
 
 inline void MaglevAssembler::JumpIfHoleNan(MemOperand operand, Label* target,
@@ -1449,27 +1495,42 @@ inline void MaglevAssembler::CompareInt32AndBranch(
     Register r1, int32_t value, Condition cond, Label* if_true,
     Label::Distance true_distance, bool fallthrough_when_true, Label* if_false,
     Label::Distance false_distance, bool fallthrough_when_false) {
-  SetMaglevFlag(cond, r1, Operand(value));
-  Branch(kNotEqual, if_true, true_distance, fallthrough_when_true, if_false,
-         false_distance, fallthrough_when_false);
+  if (fallthrough_when_false) {
+    CompareAndBranch(cond, r1, Operand(value), if_true);
+  } else if (fallthrough_when_true) {
+    CompareAndBranch(NegateCondition(cond), r1, Operand(value), if_false);
+  } else {
+    CompareAndBranch(cond, r1, Operand(value), if_true);
+    jmp(if_false);
+  }
 }
 
 inline void MaglevAssembler::CompareInt32AndBranch(
     Register r1, Register r2, Condition cond, Label* if_true,
     Label::Distance true_distance, bool fallthrough_when_true, Label* if_false,
     Label::Distance false_distance, bool fallthrough_when_false) {
-  SetMaglevFlag(cond, r1, Operand(r2));
-  Branch(kNotEqual, if_true, true_distance, fallthrough_when_true, if_false,
-         false_distance, fallthrough_when_false);
+  if (fallthrough_when_false) {
+    CompareAndBranch(cond, r1, Operand(r2), if_true);
+  } else if (fallthrough_when_true) {
+    CompareAndBranch(NegateCondition(cond), r1, Operand(r2), if_false);
+  } else {
+    CompareAndBranch(cond, r1, Operand(r2), if_true);
+    jmp(if_false);
+  }
 }
 
 inline void MaglevAssembler::CompareIntPtrAndBranch(
     Register r1, int32_t value, Condition cond, Label* if_true,
     Label::Distance true_distance, bool fallthrough_when_true, Label* if_false,
     Label::Distance false_distance, bool fallthrough_when_false) {
-  SetMaglevFlag(cond, r1, Operand(value));
-  Branch(kNotEqual, if_true, true_distance, fallthrough_when_true, if_false,
-         false_distance, fallthrough_when_false);
+  if (fallthrough_when_false) {
+    CompareAndBranch(cond, r1, Operand(value), if_true);
+  } else if (fallthrough_when_true) {
+    CompareAndBranch(NegateCondition(cond), r1, Operand(value), if_false);
+  } else {
+    CompareAndBranch(cond, r1, Operand(value), if_true);
+    jmp(if_false);
+  }
 }
 
 inline void MaglevAssembler::CompareSmiAndJumpIf(Register r1, Tagged<Smi> value,
@@ -1676,8 +1737,13 @@ inline Condition MaglevAssembler::FunctionEntryStackCheck(
 }
 
 inline void MaglevAssembler::FinishCode() {
-  FinishMaglevCode(code_gen_state()->stack_slots() +
-                   StandardFrameConstants::kFixedSlotCount);
+  const int total_slots =
+      code_gen_state()->stack_slots() + StandardFrameConstants::kFixedSlotCount;
+  if (structured_maglev_active()) {
+    FinishMaglevStructuredCode(total_slots);
+  } else {
+    FinishMaglevCode(total_slots);
+  }
 }
 
 template <typename NodeT>

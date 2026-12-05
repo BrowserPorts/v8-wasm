@@ -1198,6 +1198,15 @@ class ImplicationProcessor {
 #define FLAG_MODE_DEFINE_IMPLICATIONS
 #include "src/flags/flag-definitions.h"  // NOLINT(build/include)
 #undef FLAG_MODE_DEFINE_IMPLICATIONS
+#if V8_TARGET_ARCH_WASM && defined(V8_ENABLE_SPARKPLUG)
+    // On the Wasm JIT target, Sparkplug's flat state-machine dispatch loop
+    // triggers extra host-Wasm compilation and slows down warmup vs. going
+    // directly from Ignition to Maglev/TurboFan. Use a weak implication so
+    // explicit --sparkplug and --always-sparkplug still take precedence.
+    changed |= TriggerImplication(!always_sparkplug, "!always_sparkplug",
+                                  &v8_flags.sparkplug, "sparkplug", false,
+                                  /*weak_implication=*/true);
+#endif
     CheckForCycle();
     return changed;
   }

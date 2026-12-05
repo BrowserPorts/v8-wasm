@@ -222,7 +222,7 @@ void EmitFloatCompare(MacroAssembler* masm, FlagsCondition condition,
 }
 
 void PushConditionValue(CodeGenerator* gen, Instruction* instr,
-                        FlagsCondition condition) {
+                        FlagsCondition condition, bool needs_bool = false) {
   MacroAssembler* masm = gen->masm();
   WasmOperandConverter i(gen, instr);
   switch (instr->arch_opcode()) {
@@ -233,8 +233,14 @@ void PushConditionValue(CodeGenerator* gen, Instruction* instr,
       return;
     case kWasmCmpZero:
       i.PushInt32Input(masm, 0);
-      masm->I32Const(0);
-      masm->emit_op(FlagsConditionToI32Compare(condition));
+      if (condition == kEqual) {
+        masm->emit_op(WasmByte::kI32Eqz);
+      } else if (condition == kNotEqual && !needs_bool) {
+        // Wasm control flow and select consume any non-zero i32 as true.
+      } else {
+        masm->I32Const(0);
+        masm->emit_op(FlagsConditionToI32Compare(condition));
+      }
       return;
     case kWasmF32Cmp:
     case kWasmF64Cmp: {
@@ -254,8 +260,14 @@ void PushConditionValue(CodeGenerator* gen, Instruction* instr,
       i.PushInt32Input(masm, 0);
       masm->emit_op(
           FlagsConditionToI32Compare(kStackPointerGreaterThanCondition));
-      masm->PushHostStackAvailable();
-      masm->emit_op(WasmByte::kI32And);
+      // Loop back-edge stack checks (kJSIterationBody) cannot grow the host
+      // Wasm stack without calling another function (which checks on entry),
+      // so skip the imported mutable global read inside hot loops.
+      if (StackCheckField::decode(instr->opcode()) !=
+          StackCheckKind::kJSIterationBody) {
+        masm->PushHostStackAvailable();
+        masm->emit_op(WasmByte::kI32And);
+      }
       if (condition != kStackPointerGreaterThanCondition) {
         DCHECK_EQ(condition,
                   NegateFlagsCondition(kStackPointerGreaterThanCondition));
@@ -266,10 +278,7 @@ void PushConditionValue(CodeGenerator* gen, Instruction* instr,
     case kWasmI32AddOvf:
     case kWasmI32SubOvf:
     case kWasmI32MulOvf:
-      masm->PushRegisterLocal(w14, MacroAssembler::kI64Bank);
-      masm->PushRegisterLocal(i.OutputRegister());
-      masm->emit_op(WasmByte::kI64ExtendI32S);
-      masm->emit_op(WasmByte::kI64Ne);
+      masm->PushRegisterLocal(w14);
       if (condition == kNotOverflow) {
         masm->emit_op(WasmByte::kI32Eqz);
       } else {
@@ -334,16 +343,27 @@ void AssembleI32MulHigh(MacroAssembler* masm, WasmOperandConverter& i,
 }
 
 void AssembleI32BinopWithOverflow(MacroAssembler* masm, WasmOperandConverter& i,
-                                  WasmByte op) {
+                                  WasmByte op64, WasmByte op32) {
+  Register out = i.OutputRegister();
+  DCHECK_NE(out, w14);
+  DCHECK_NE(out, w15);
+  // Compute the wrapped i32 result into w15 first (so aliasing out with either
+  // input preserves inputs for the i64 overflow check), then store the 0/1
+  // overflow flag into w14 without touching the lazy 28-local i64 bank.
+  i.PushInt32Input(masm, 0);
+  i.PushInt32Input(masm, 1);
+  masm->emit_op(op32);
+  masm->PopResultToRegister(w15);
   i.PushInt32Input(masm, 0);
   masm->emit_op(WasmByte::kI64ExtendI32S);
   i.PushInt32Input(masm, 1);
   masm->emit_op(WasmByte::kI64ExtendI32S);
-  masm->emit_op(op);
-  masm->PopResultToRegister(w14, MacroAssembler::kI64Bank);
-  masm->PushRegisterLocal(w14, MacroAssembler::kI64Bank);
-  masm->emit_op(WasmByte::kI32WrapI64);
-  i.PopInt32Output(masm);
+  masm->emit_op(op64);
+  masm->PushRegisterLocal(w15);
+  masm->emit_op(WasmByte::kI64ExtendI32S);
+  masm->emit_op(WasmByte::kI64Ne);
+  masm->PopResultToRegister(w14);
+  masm->Move(out, w15);
 }
 
 void AssembleI32PairBinop(MacroAssembler* masm, WasmOperandConverter& i,
@@ -715,15 +735,13 @@ void AssembleDeoptimizationEntryCall(MacroAssembler* masm,
                                      const CallDescriptor* call_descriptor,
                                      uint32_t simd128_mask = 0) {
   if (masm->options().is_wasm) {
-    constexpr int kSavedGpSize = kNumRegs * kSystemPointerSize;
-    constexpr int kSavedSize = kSavedGpSize + kNumRegs * kDoubleSize;
-    constexpr int kSimd128SaveBase = kSavedSize + kNumRegs * kSimd128Size;
     if (simd128_mask != 0) {
-      for (int code = 0; code < kNumRegs; ++code) {
+      for (int code = 0; code < kNumDoubleRegs; ++code) {
         if ((simd128_mask & (1u << code)) == 0) continue;
-        masm->StoreSimd128(kStackPointerRegister,
-                           -kSimd128SaveBase + code * kSimd128Size,
-                           DoubleRegister::from_code(code));
+        masm->StoreSimd128(
+            kStackPointerRegister,
+            -wasm_builtin_abi::kDeoptSimd128SaveBase + code * kSimd128Size,
+            DoubleRegister::from_code(code));
       }
     }
     masm->Move(w14, static_cast<int32_t>(simd128_mask));
@@ -1033,7 +1051,13 @@ void CodeGenerator::AssembleBlockEntry(const InstructionBlock* block) {
         }
       }
     }
-    if (__ control_depth() == 0) __ EmitUniformPrologue();
+    if (__ control_depth() == 0) {
+      if (info()->code_kind() == CodeKind::BYTECODE_HANDLER) {
+        __ EmitBytecodeHandlerPrologue();
+      } else {
+        __ EmitUniformPrologue();
+      }
+    }
 #ifndef V8_JITLESS
     if (info()->IsOptimizing()) {
       __ BeginRestartFrameCatch();
@@ -1214,8 +1238,9 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ CallBuiltin(builtin);
       } else {
         LoadCodeEntrypoint(masm(), i.InputRegister(0), w15);
-        __ PushUniformBuiltinArgs();
-        __ Call(w15);
+        const int return_address = __ PublishReturnAddress();
+        __ CallEntryFast(w15);
+        __ BindReturnAddress(return_address);
       }
       RecordCallPosition(instr);
       AssembleCallResults(masm(), instr);
@@ -1244,8 +1269,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ TailCallBuiltin(builtin);
       } else {
         LoadCodeEntrypoint(masm(), i.InputRegister(0), w15);
-        __ PushUniformBuiltinArgs();
-        __ TailCall(w15);
+        __ TailCallEntryFast(w15);
       }
       frame_access_state()->ClearSPDelta();
       frame_access_state()->SetFrameAccessToDefault();
@@ -1253,8 +1277,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kArchTailCallAddress: {
       CHECK(!HasImmediateInput(instr, 0));
-      __ PushUniformBuiltinArgs();
-      __ TailCallBuiltinEntry(i.InputRegister(0));
+      if (info()->code_kind() == CodeKind::BYTECODE_HANDLER) {
+        __ PushBytecodeHandlerArgs();
+        __ TailCallBytecodeHandlerEntry(i.InputRegister(0));
+      } else {
+        __ PushUniformBuiltinArgs();
+        __ TailCallBuiltinEntry(i.InputRegister(0));
+      }
       frame_access_state()->ClearSPDelta();
       frame_access_state()->SetFrameAccessToDefault();
       break;
@@ -1275,11 +1304,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       } else {
         target = i.InputRegister(0);
       }
-      __ PushUniformBuiltinArgs();
       if (builtin_entry) {
+        __ PushUniformBuiltinArgs();
         __ CallBuiltinEntry(target);
       } else {
-        __ Call(target);
+        const int return_address = __ PublishReturnAddress();
+        __ CallEntryFast(target);
+        __ BindReturnAddress(return_address);
       }
       RecordCallPosition(instr);
       AssembleCallResults(masm(), instr);
@@ -1302,11 +1333,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       } else {
         target = i.InputRegister(0);
       }
-      __ PushUniformBuiltinArgs();
       if (builtin_entry) {
+        __ PushUniformBuiltinArgs();
         __ TailCallBuiltinEntry(target);
       } else {
-        __ TailCall(target);
+        __ TailCallEntryFast(target);
       }
       frame_access_state()->ClearSPDelta();
       frame_access_state()->SetFrameAccessToDefault();
@@ -1607,13 +1638,16 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       AssembleI32MulHigh(masm(), i, false);
       break;
     case kWasmI32AddOvf:
-      AssembleI32BinopWithOverflow(masm(), i, WasmByte::kI64Add);
+      AssembleI32BinopWithOverflow(masm(), i, WasmByte::kI64Add,
+                                   WasmByte::kI32Add);
       break;
     case kWasmI32SubOvf:
-      AssembleI32BinopWithOverflow(masm(), i, WasmByte::kI64Sub);
+      AssembleI32BinopWithOverflow(masm(), i, WasmByte::kI64Sub,
+                                   WasmByte::kI32Sub);
       break;
     case kWasmI32MulOvf:
-      AssembleI32BinopWithOverflow(masm(), i, WasmByte::kI64Mul);
+      AssembleI32BinopWithOverflow(masm(), i, WasmByte::kI64Mul,
+                                   WasmByte::kI32Mul);
       break;
     case kWasmI32PairAdd:
       AssembleI32PairBinop(masm(), i, instr, WasmByte::kI64Add);
@@ -2048,13 +2082,36 @@ void CodeGenerator::AssembleArchConditionalTrap(Instruction* instr,
 void CodeGenerator::AssembleArchBoolean(Instruction* instr,
                                         FlagsCondition condition) {
   WasmOperandConverter i(this, instr);
-  PushConditionValue(this, instr, condition);
+  PushConditionValue(this, instr, condition, /*needs_bool=*/true);
   __ PopResultToRegister(i.OutputRegister(instr->OutputCount() - 1));
 }
 
 void CodeGenerator::AssembleArchSelect(Instruction* instr,
                                        FlagsCondition condition) {
-  UNREACHABLE();
+  WasmOperandConverter i(this, instr);
+  size_t output_index = instr->OutputCount() - 1;
+  MachineRepresentation rep =
+      LocationOperand::cast(instr->OutputAt(output_index))->representation();
+  DCHECK_GE(instr->InputCount(), 2u);
+  size_t true_value_index = instr->InputCount() - 2;
+  size_t false_value_index = instr->InputCount() - 1;
+  if (rep == MachineRepresentation::kFloat32 ||
+      rep == MachineRepresentation::kFloat64) {
+    // Both f32 and f64 values live in the f64 double-register bank; selecting
+    // the raw f64 local directly preserves f32 bit patterns without
+    // f32<->f64 reinterprets.
+    __ PushDoubleRegisterLocal(i.InputDoubleRegister(true_value_index));
+    __ PushDoubleRegisterLocal(i.InputDoubleRegister(false_value_index));
+    PushConditionValue(this, instr, condition);
+    __ emit_op(WasmByte::kSelect);
+    __ PopResultToDoubleRegister(i.OutputDoubleRegister(output_index));
+  } else {
+    __ PushRegisterLocal(i.InputRegister(true_value_index));
+    __ PushRegisterLocal(i.InputRegister(false_value_index));
+    PushConditionValue(this, instr, condition);
+    __ emit_op(WasmByte::kSelect);
+    __ PopResultToRegister(i.OutputRegister(output_index));
+  }
 }
 
 void CodeGenerator::AssembleArchBinarySearchSwitch(Instruction* instr) {
@@ -2113,12 +2170,53 @@ void CodeGenerator::FinishFrame(Frame* frame) {}
 
 void CodeGenerator::AssembleConstructFrame() {
   auto call_descriptor = linkage()->GetIncomingDescriptor();
+  int required_slots =
+      frame()->GetTotalFrameSlotCount() - frame()->GetFixedSlotCount();
   if (frame_access_state()->has_frame()) {
     if (call_descriptor->IsJSFunctionCall()) {
       if (info()->is_osr()) {
+#ifndef V8_JITLESS
+        if (info()->IsOptimizing()) {
+          __ RestoreHostStackUsed();
+        } else {
+          __ ChargeHostFrame();
+        }
+#else
         __ ChargeHostFrame();
+#endif
       } else {
-        __ Prologue();
+        // Fuse Prologue() and required_slots SP adjustment into one SP update,
+        // and reuse kHostStackLocal from BeginRestartFrameCatch when optimizing.
+        static_assert(kPCOnStackSize == kSystemPointerSize);
+        const int extra_bytes =
+            required_slots > 0 ? required_slots * kSystemPointerSize : 0;
+        const int total_sp_delta =
+            4 * kSystemPointerSize + kPCOnStackSize + extra_bytes;
+        __ Move(w15, kStackPointerRegister);
+        __ SubImm(w15, w15, total_sp_delta);
+        __ Move(kStackPointerRegister, w15);
+        __ PushRegisterLocal(w15);
+        __ GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+        __ MemOp(WasmByte::kI32Store, 2, extra_bytes + 4 * kSystemPointerSize);
+        __ StoreWord(w15, extra_bytes + 3 * kSystemPointerSize,
+                     kFramePointerRegister);
+        __ AddImm(kFramePointerRegister, w15,
+                  extra_bytes + 3 * kSystemPointerSize);
+        __ StoreWord(w15, extra_bytes + 2 * kSystemPointerSize,
+                     kContextRegister);
+        __ StoreWord(w15, extra_bytes + kSystemPointerSize,
+                     kJSFunctionRegister);
+        __ StoreWord(w15, extra_bytes, kJavaScriptCallArgCountRegister);
+#ifndef V8_JITLESS
+        if (info()->IsOptimizing()) {
+          __ RestoreHostStackUsed();
+        } else {
+          __ ChargeHostFrame();
+        }
+#else
+        __ ChargeHostFrame();
+#endif
+        return;
       }
     } else if (call_descriptor->IsCFunctionCall()) {
       __ PushCommonFrame();
@@ -2147,8 +2245,6 @@ void CodeGenerator::AssembleConstructFrame() {
 #endif
     }
   }
-  int required_slots =
-      frame()->GetTotalFrameSlotCount() - frame()->GetFixedSlotCount();
   if (info()->is_osr()) {
     osr_pc_offset_ = __ pc_offset();
     required_slots -= static_cast<int>(osr_helper()->UnoptimizedFrameSlots());
@@ -2176,20 +2272,44 @@ void CodeGenerator::AssembleReturn(InstructionOperand* additional_pop_count) {
       __ LoadWord(w14, kFramePointerRegister,
                   StandardFrameConstants::kArgCOffset);
     }
-    AssembleDeconstructFrame();
-  }
-  if (drop_jsargs) {
-    __ PushRegisterLocal(kStackPointerRegister);
-    __ PushRegisterLocal(w14);
-    __ I32Const(parameter_slots);
-    __ PushRegisterLocal(w14);
-    __ I32Const(parameter_slots);
-    __ emit_op(WasmByte::kI32GtU);
-    __ emit_op(WasmByte::kSelect);
-    __ I32Const(kSystemPointerSizeLog2);
-    __ emit_op(WasmByte::kI32Shl);
-    __ emit_op(WasmByte::kI32Add);
-    __ PopResultToRegister(kStackPointerRegister);
+    // Fuse LeaveFrame + argument drop into a single SP global write while
+    // preserving ReleaseHostFrame -> PublishCallerPCFromFrame ordering.
+    __ ReleaseHostFrame();
+    __ PublishCallerPCFromFrame();
+    __ Move(w15, kFramePointerRegister);
+    __ LoadWord(kFramePointerRegister, w15, 0);
+    constexpr int kFrameExitBytes = kSystemPointerSize + kPCOnStackSize;
+    if (drop_jsargs) {
+      __ PushRegisterLocal(w15);
+      __ PushRegisterLocal(w14);
+      __ I32Const(parameter_slots);
+      __ PushRegisterLocal(w14);
+      __ I32Const(parameter_slots);
+      __ emit_op(WasmByte::kI32GtU);
+      __ emit_op(WasmByte::kSelect);
+      __ I32Const(kSystemPointerSizeLog2);
+      __ emit_op(WasmByte::kI32Shl);
+      __ emit_op(WasmByte::kI32Add);
+      __ I32Const(kFrameExitBytes);
+      __ emit_op(WasmByte::kI32Add);
+      __ PopResultToRegister(kStackPointerRegister);
+    } else if (additional_pop_count->IsImmediate()) {
+      int drop = parameter_slots + g.ToConstant(additional_pop_count).ToInt32();
+      __ AddImm(kStackPointerRegister, w15,
+                kFrameExitBytes + drop * kSystemPointerSize);
+    } else {
+      Register pop_reg = g.ToRegister(additional_pop_count);
+      DCHECK_NE(pop_reg, w15);
+      DCHECK_NE(pop_reg, kFramePointerRegister);
+      __ PushRegisterLocal(w15);
+      __ PushRegisterLocal(pop_reg);
+      __ I32Const(kSystemPointerSizeLog2);
+      __ emit_op(WasmByte::kI32Shl);
+      __ emit_op(WasmByte::kI32Add);
+      __ I32Const(kFrameExitBytes + parameter_slots * kSystemPointerSize);
+      __ emit_op(WasmByte::kI32Add);
+      __ PopResultToRegister(kStackPointerRegister);
+    }
   } else if (additional_pop_count->IsImmediate()) {
     int drop = parameter_slots + g.ToConstant(additional_pop_count).ToInt32();
     if (drop != 0) {
@@ -2224,10 +2344,18 @@ void CodeGenerator::FinishCode() {
     for (DeoptimizeKind kind : kDeoptKinds) {
       const bool used = __ EndDeoptStub(kind);
       if (used) {
-        __ CallDeoptimizationEntryPublished(
-            Deoptimizer::GetDeoptimizationEntry(kind));
-        __ ReleaseHostFrame();
-        AssembleReturnValues(masm(), linkage()->GetIncomingDescriptor());
+        const Builtin target = Deoptimizer::GetDeoptimizationEntry(kind);
+        if (linkage()->GetIncomingDescriptor()->IsJSFunctionCall() &&
+            !__ options().is_wasm) {
+          __ SpillNonParamRegistersForDeopt();
+          __ ReleaseHostFrame();
+          __ PushUniformBuiltinArgs();
+          __ TailCallBuiltin(target);
+        } else {
+          __ CallDeoptimizationEntryPublished(target);
+          __ ReleaseHostFrame();
+          AssembleReturnValues(masm(), linkage()->GetIncomingDescriptor());
+        }
       }
       ended_with_return = used;
     }

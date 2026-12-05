@@ -5,11 +5,14 @@
 #ifndef V8_CODEGEN_WASM_BUILTIN_ABI_WASM_H_
 #define V8_CODEGEN_WASM_BUILTIN_ABI_WASM_H_
 
-#define V8_WASM_UNIFORM_PARAMETER_COUNT 32
+#define V8_WASM_UNIFORM_GP_PARAMETER_COUNT 14
+#define V8_WASM_UNIFORM_FP_PARAMETER_COUNT 7
+#define V8_WASM_UNIFORM_PARAMETER_COUNT 21
+#define V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT 7
 #define V8_WASM_STACK_POINTER_PARAMETER 12
-#define V8_WASM_CALL_ENTRY_TARGET_PARAMETER 32
-#define V8_WASM_CALL_ENTRY_ID_LOCAL 33
-#define V8_WASM_INSTALLER_ID_LOCAL 32
+#define V8_WASM_CALL_ENTRY_TARGET_PARAMETER 21
+#define V8_WASM_CALL_ENTRY_ID_LOCAL 22
+#define V8_WASM_INSTALLER_ID_LOCAL 21
 #define V8_WASM_REDISPATCH_CODE_ID 1
 
 #define V8_WASM_UNIFORM_PARAMETERS(FIRST_GP, GP, SP, FP) \
@@ -27,24 +30,13 @@
   GP(11)                                                 \
   SP(12)                                                 \
   GP(13)                                                 \
-  GP(14)                                                 \
-  GP(15)                                                 \
+  FP(14)                                                 \
+  FP(15)                                                 \
   FP(16)                                                 \
   FP(17)                                                 \
   FP(18)                                                 \
   FP(19)                                                 \
-  FP(20)                                                 \
-  FP(21)                                                 \
-  FP(22)                                                 \
-  FP(23)                                                 \
-  FP(24)                                                 \
-  FP(25)                                                 \
-  FP(26)                                                 \
-  FP(27)                                                 \
-  FP(28)                                                 \
-  FP(29)                                                 \
-  FP(30)                                                 \
-  FP(31)
+  FP(20)
 
 #if !defined(__ASSEMBLER__)
 
@@ -80,6 +72,7 @@ struct WasmRelocation {
     kTagIndex,
     kCodeAddress,
     kCallEntryFunctionIndex,
+    kSelfFunctionIndex,
     kCodeOffset,
     kBranchHintFalse,
     kBranchHintTrue,
@@ -117,7 +110,7 @@ inline constexpr uint32_t kHostSimd128LocalSlotSize = 18;
 inline constexpr uint32_t kHostOperandSlotSize = 8;
 inline constexpr uint32_t kHostSimd128OperandSlotSize = 16;
 inline constexpr uint32_t kHostFrameFixedSize = 244;
-inline constexpr uint32_t kHostBuiltinFrameSize = 1254;
+inline constexpr uint32_t kHostBuiltinFrameSize = 1536;
 
 #ifdef V8_JITLESS
 inline constexpr uint32_t kMaxCCallArity = 8;
@@ -137,7 +130,8 @@ inline constexpr uint32_t kRuntimePairCallTypeIndex =
     kFirstF64CallTypeIndex + kMaxCCallArity + 1;
 inline constexpr uint32_t kWideI32CallTypeIndex = kRuntimePairCallTypeIndex + 1;
 inline constexpr uint32_t kCallEntryTypeIndex = kWideI32CallTypeIndex + 1;
-inline constexpr uint32_t kTypeCount = kCallEntryTypeIndex + 1;
+inline constexpr uint32_t kBytecodeHandlerTypeIndex = kCallEntryTypeIndex + 1;
+inline constexpr uint32_t kTypeCount = kBytecodeHandlerTypeIndex + 1;
 
 inline constexpr uint32_t kCodeIdOffset = 0;
 inline constexpr uint32_t kCodeBodySizeOffset = kCodeIdOffset + kUInt32Size;
@@ -157,13 +151,48 @@ constexpr uint32_t F64CallTypeIndex(uint32_t arity) {
   return kFirstF64CallTypeIndex + arity;
 }
 
-static_assert(V8_WASM_UNIFORM_PARAMETER_COUNT == 2 * kNumRegs);
+static_assert(V8_WASM_UNIFORM_PARAMETER_COUNT ==
+              V8_WASM_UNIFORM_GP_PARAMETER_COUNT +
+                  V8_WASM_UNIFORM_FP_PARAMETER_COUNT);
+static_assert(V8_WASM_UNIFORM_GP_PARAMETER_COUNT <= kNumRegs);
+static_assert(V8_WASM_UNIFORM_FP_PARAMETER_COUNT <= kNumDoubleRegs);
 static_assert(V8_WASM_STACK_POINTER_PARAMETER == kStackPointerRegister.code());
+static_assert(V8_WASM_UNIFORM_GP_PARAMETER_COUNT > kRootRegister.code());
 static_assert(V8_WASM_CALL_ENTRY_TARGET_PARAMETER ==
               V8_WASM_UNIFORM_PARAMETER_COUNT);
 static_assert(V8_WASM_CALL_ENTRY_ID_LOCAL ==
               V8_WASM_CALL_ENTRY_TARGET_PARAMETER + 1);
 static_assert(V8_WASM_INSTALLER_ID_LOCAL == V8_WASM_UNIFORM_PARAMETER_COUNT);
+
+inline constexpr std::array<Register, V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT>
+    kBytecodeHandlerParamRegs = {
+        kInterpreterAccumulatorRegister,     // w0  -> param 0
+        kContextRegister,                    // w4  -> param 1
+        kInterpreterBytecodeOffsetRegister,  // w7  -> param 2
+        kInterpreterBytecodeArrayRegister,   // w8  -> param 3
+        kInterpreterDispatchTableRegister,   // w9  -> param 4
+        kFramePointerRegister,               // w11 -> param 5
+        kRootRegister,                       // w13 -> param 6
+};
+
+static_assert([]() {
+  for (Register r : kBytecodeHandlerParamRegs) {
+    if (r.code() >= V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return false;
+  }
+  for (Register r : kCArgRegs) {
+    if (r.code() >= V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return false;
+  }
+  return true;
+}());
+
+// Shared stack red-zone layout between SpillNonParamRegistersForDeopt()
+// (caller), AssembleDeoptimizationEntryCall() (Simd128), and
+// Generate_DeoptimizationEntry() (callee).
+inline constexpr int kDeoptSavedGpSize = kNumRegs * kSystemPointerSize;
+inline constexpr int kDeoptSavedSize =
+    kDeoptSavedGpSize + kNumDoubleRegs * kDoubleSize;
+inline constexpr int kDeoptSimd128SaveBase =
+    kDeoptSavedSize + kNumDoubleRegs * kSimd128Size;
 
 inline constexpr uint32_t kCodeEntryParameter = V8_WASM_STACK_POINTER_PARAMETER;
 
@@ -264,7 +293,16 @@ inline void ForEachType(EmitType emit_type) {
   emit_type(base::VectorOf(kRuntimeCallParameters),
             base::VectorOf(kRuntimePairCallResults));
   emit_type(i32_parameters, base::VectorOf(kI32Results));
+  static constexpr std::array<uint8_t, V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT>
+      kBytecodeHandlerParameters = [] {
+        std::array<uint8_t, V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT> params{};
+        params.fill(kGeneral);
+        return params;
+      }();
+
   emit_type(base::VectorOf(kCallEntryParameters),
+            base::VectorOf(kUniformResults));
+  emit_type(base::VectorOf(kBytecodeHandlerParameters),
             base::VectorOf(kUniformResults));
 }
 

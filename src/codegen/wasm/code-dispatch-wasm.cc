@@ -40,13 +40,46 @@
 
 EM_JS(void, V8WasmInstallGeneratedCodeBatch,
       (uintptr_t ids_ptr, uintptr_t exports_ptr, uint32_t count,
-       uintptr_t module_start, size_t module_size, uint32_t pointer_bits),
+       uintptr_t imports_ptr, uint32_t imports_count, uintptr_t module_start,
+       size_t module_size, uintptr_t installer, uint32_t gp_count,
+       uint32_t fp_count, uint32_t pointer_bits),
       {
         const start =
             Number(BigInt.asUintN(pointer_bits, BigInt(module_start)));
         const size = Number(BigInt.asUintN(pointer_bits, BigInt(module_size)));
         const bytes = new Uint8Array(wasmMemory.buffer, start, size).slice();
         const module = new WebAssembly.Module(bytes);
+        let typedMap = globalThis.__v8WasmTypedTableCache;
+        if (typedMap == null) {
+          typedMap = new WeakMap();
+          globalThis.__v8WasmTypedTableCache = typedMap;
+        }
+        let typedTable = typedMap.get(wasmExports);
+        if (typedTable == null) {
+          const initFn = wasmTable.get(
+              Number(BigInt.asUintN(pointer_bits, BigInt(installer))));
+          const ptrType = pointer_bits === 64 ? 0x7e : 0x7f;
+          const sec = (id, b) => [id, b.length, ...b];
+          const sig = [0x60, gp_count + fp_count];
+          for (let i = 0; i < gp_count; ++i) sig.push(ptrType);
+          for (let i = 0; i < fp_count; ++i) sig.push(0x7c);
+          sig.push(1, ptrType);
+          const bootBytes = new Uint8Array([
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            ...sec(1, [1, ...sig]),
+            ...sec(2, [1, 2, 0x76, 0x38, 4, 0x69, 0x6e, 0x69, 0x74, 0x00, 0x00]),
+            ...sec(4, [1, 0x40, 0x00, 0x64, 0x00, 0x00, 0x01, 0xd2, 0x00, 0x0b]),
+            ...sec(7, [1, 1, 0x74, 1, 0]),
+            ...sec(9, [1, 0x03, 0x00, 1, 0]),
+          ]);
+          typedTable = new WebAssembly.Instance(
+              new WebAssembly.Module(bootBytes), {v8 : {init : initFn}}).exports.t;
+          const rawLen = wasmExports['v8_wasm_generated_code_table'].length;
+          if (rawLen > typedTable.length) {
+            typedTable.grow(rawLen - typedTable.length, initFn);
+          }
+          typedMap.set(wasmExports, typedTable);
+        }
         let cacheMap = globalThis.__v8WasmImportCache;
         if (cacheMap == null) {
           cacheMap = new WeakMap();
@@ -57,27 +90,29 @@ EM_JS(void, V8WasmInstallGeneratedCodeBatch,
           v8 = {
             memory : wasmMemory,
             __indirect_function_table : wasmTable,
+            v8_wasm_typed_code_table : typedTable,
           };
           for (const key of Object.keys(wasmExports)) {
             v8[key] = wasmExports[key];
           }
           cacheMap.set(wasmExports, v8);
+        } else if (v8.v8_wasm_typed_code_table == null) {
+          v8.v8_wasm_typed_code_table = typedTable;
         }
-        for (const entry of WebAssembly.Module.imports(module)) {
-          if (entry.kind == 'function') {
-            if (v8[entry.name] == null) {
-              const index = Number(entry.name);
-              if (!Number.isInteger(index)) {
-                throw new TypeError('Invalid V8 Wasm function import');
-              }
+        if (imports_count > 0) {
+          const importsStart =
+              Number(BigInt.asUintN(pointer_bits, BigInt(imports_ptr)));
+          const importsView =
+              new Uint32Array(wasmMemory.buffer, importsStart, imports_count);
+          for (let i = 0; i < imports_count; ++i) {
+            const index = importsView[i];
+            if (v8[index] == null) {
               const value = wasmTable.get(index);
               if (value == null) {
-                throw new TypeError('Missing V8 Wasm import ' + entry.name);
+                throw new TypeError('Missing V8 Wasm import ' + index);
               }
-              v8[entry.name] = value;
+              v8[index] = value;
             }
-          } else if (v8[entry.name] == null) {
-            throw new TypeError('Missing V8 Wasm import ' + entry.name);
           }
         }
         const instance = new WebAssembly.Instance(module, {v8 : v8});
@@ -89,20 +124,81 @@ EM_JS(void, V8WasmInstallGeneratedCodeBatch,
         const exportsView =
             new Uint32Array(wasmMemory.buffer, exportsStart, count);
         for (let i = 0; i < count; ++i) {
-          table.set(idsView[i], instance.exports['e' + exportsView[i]]);
+          const fn = instance.exports['e' + exportsView[i]];
+          const id = idsView[i];
+          table.set(id, fn);
+          typedTable.set(id, fn);
         }
       });
 
-EM_JS(void, V8WasmGrowGeneratedCodeTable,
-      (uint32_t size, uintptr_t installer, uint32_t pointer_bits,
-       uint32_t limit),
+EM_JS(uint32_t, V8WasmGrowGeneratedCodeTable,
+      (uint32_t size, uintptr_t installer, uint32_t gp_count, uint32_t fp_count,
+       uint32_t pointer_bits, uint32_t limit),
       {
         const table = wasmExports['v8_wasm_generated_code_table'];
-        const length = table.length;
-        if (size <= length) return;
         const fill = wasmTable.get(
             Number(BigInt.asUintN(pointer_bits, BigInt(installer))));
-        table.grow(Math.min(Math.max(size, 2 * length), limit) - length, fill);
+        let typedMap = globalThis.__v8WasmTypedTableCache;
+        if (typedMap == null) {
+          typedMap = new WeakMap();
+          globalThis.__v8WasmTypedTableCache = typedMap;
+        }
+        let typedTable = typedMap.get(wasmExports);
+        if (typedTable == null) {
+          const ptrType = pointer_bits === 64 ? 0x7e : 0x7f;
+          const sec = (id, b) => [id, b.length, ...b];
+          const sig = [0x60, gp_count + fp_count];
+          for (let i = 0; i < gp_count; ++i) sig.push(ptrType);
+          for (let i = 0; i < fp_count; ++i) sig.push(0x7c);
+          sig.push(1, ptrType);
+          const bootBytes = new Uint8Array([
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            ...sec(1, [1, ...sig]),
+            ...sec(2, [1, 2, 0x76, 0x38, 4, 0x69, 0x6e, 0x69, 0x74, 0x00, 0x00]),
+            ...sec(4, [1, 0x40, 0x00, 0x64, 0x00, 0x00, 0x01, 0xd2, 0x00, 0x0b]),
+            ...sec(7, [1, 1, 0x74, 1, 0]),
+            ...sec(9, [1, 0x03, 0x00, 1, 0]),
+          ]);
+          typedTable = new WebAssembly.Instance(
+              new WebAssembly.Module(bootBytes), {v8 : {init : fill}}).exports.t;
+          typedMap.set(wasmExports, typedTable);
+        }
+        const length = table.length;
+        const nextLength = size <= length
+                               ? length
+                               : Math.min(Math.max(size, 2 * length), limit);
+        if (nextLength > length) {
+          table.grow(nextLength - length, fill);
+        }
+        if (nextLength > typedTable.length) {
+          typedTable.grow(nextLength - typedTable.length, fill);
+        }
+        return nextLength;
+      });
+
+EM_JS(void, V8WasmResetTypedCodeTable,
+      (uintptr_t installer, uint32_t pointer_bits),
+      {
+        const typedMap = globalThis.__v8WasmTypedTableCache;
+        if (typedMap == null) return;
+        const typedTable = typedMap.get(wasmExports);
+        if (typedTable == null) return;
+        const fill = wasmTable.get(
+            Number(BigInt.asUintN(pointer_bits, BigInt(installer))));
+        const len = typedTable.length;
+        for (let i = 0; i < len; ++i) typedTable.set(i, fill);
+      });
+
+EM_JS(void, V8WasmResetTypedCode,
+      (uint32_t id, uintptr_t installer, uint32_t pointer_bits),
+      {
+        const typedMap = globalThis.__v8WasmTypedTableCache;
+        if (typedMap == null) return;
+        const typedTable = typedMap.get(wasmExports);
+        if (typedTable == null || id >= typedTable.length) return;
+        const fill = wasmTable.get(
+            Number(BigInt.asUintN(pointer_bits, BigInt(installer))));
+        typedTable.set(id, fill);
       });
 
 EM_JS(uint32_t, V8WasmFunctionTableSize, (), { return wasmTable.length; });
@@ -288,6 +384,7 @@ struct CodeRecord {
   std::vector<uint32_t> segment_offsets;
   base::Mutex module_mutex;
   std::vector<uint8_t> module;
+  std::vector<uint32_t> import_indices;
   std::shared_ptr<CodeSlab> slab;
 };
 
@@ -300,6 +397,7 @@ struct CodeSlab {
 
   std::vector<Entry> entries;
   std::vector<uint8_t> module;
+  std::vector<uint32_t> import_indices;
 };
 
 struct ModuleInput {
@@ -307,8 +405,12 @@ struct ModuleInput {
   const CodeRecord* record;
 };
 
-std::vector<uint8_t> BuildModuleForRecords(
-    base::Vector<const ModuleInput> inputs) {
+struct BuiltModule {
+  std::vector<uint8_t> bytes;
+  std::vector<uint32_t> import_indices;
+};
+
+BuiltModule BuildModuleForRecords(base::Vector<const ModuleInput> inputs) {
   CHECK(!inputs.empty());
   AccountingAllocator allocator;
   Zone zone(&allocator, ZONE_NAME);
@@ -338,12 +440,16 @@ std::vector<uint8_t> BuildModuleForRecords(
                wasm::kWasmFuncRef, 0, std::nullopt,
                AddressTypeOf(wasm_builtin_abi::kFunctionTableIndexType),
                module_name));
-  CHECK_EQ(wasm_builtin_abi::kGeneratedCodeTableIndex,
-           builder.AddTableImport(
-               base::StaticCharVector("v8_wasm_generated_code_table"),
-               wasm::kWasmFuncRef, 0, std::nullopt,
-               AddressTypeOf(wasm_builtin_abi::kGeneratedCodeTableIndexType),
-               module_name));
+  CHECK_EQ(
+      wasm_builtin_abi::kGeneratedCodeTableIndex,
+      builder.AddTableImport(
+          base::StaticCharVector("v8_wasm_typed_code_table"),
+          wasm::ValueType::Ref(
+              wasm::ModuleTypeIndex{wasm_builtin_abi::kBuiltinTypeIndex},
+              SharedFlag{false}, wasm::RefTypeKind::kFunction),
+          0, std::nullopt,
+          AddressTypeOf(wasm_builtin_abi::kGeneratedCodeTableIndexType),
+          module_name));
 
   std::deque<std::string> names;
   for (uint32_t index = 0; index < kAbiGlobalCount; ++index) {
@@ -364,7 +470,9 @@ std::vector<uint8_t> BuildModuleForRecords(
                builder.GetSignature(wasm_builtin_abi::kExceptionTagTypeIndex),
                module_name));
 
+  std::vector<uint32_t> import_indices;
   auto add_function_import = [&](Address table_index, uint32_t type_index) {
+    import_indices.push_back(static_cast<uint32_t>(table_index));
     names.push_back(std::to_string(table_index));
     return builder.AddImport(base::VectorOf(names.back()),
                              builder.GetSignature(type_index), module_name);
@@ -390,6 +498,8 @@ std::vector<uint8_t> BuildModuleForRecords(
       }
     }
   }
+  const uint32_t total_function_imports =
+      static_cast<uint32_t>(import_indices.size());
 
   for (size_t index = 0; index < inputs.size(); ++index) {
     const Address start = inputs[index].start;
@@ -408,6 +518,10 @@ std::vector<uint8_t> BuildModuleForRecords(
         case WasmRelocation::Kind::kCallEntryFunctionIndex:
           Assembler::WritePaddedI32(field,
                                     static_cast<int32_t>(*call_entry_import));
+          break;
+        case WasmRelocation::Kind::kSelfFunctionIndex:
+          Assembler::WritePaddedI32(
+              field, static_cast<int32_t>(total_function_imports + index));
           break;
         case WasmRelocation::Kind::kFunctionPointer: {
           CHECK_LT(relocation.value, Builtins::kBuiltinCount);
@@ -458,10 +572,11 @@ std::vector<uint8_t> BuildModuleForRecords(
   }
   wasm::ZoneBuffer output(&zone);
   builder.WriteTo(&output);
-  return std::vector<uint8_t>(output.begin(), output.end());
+  return {std::vector<uint8_t>(output.begin(), output.end()),
+          std::move(import_indices)};
 }
 
-std::vector<uint8_t> BuildModule(Address start, const CodeRecord& record) {
+BuiltModule BuildModule(Address start, const CodeRecord& record) {
   const ModuleInput input{start, &record};
   return BuildModuleForRecords(base::VectorOf(&input, 1));
 }
@@ -509,7 +624,9 @@ class Registry {
         inputs.push_back({record->start, record.get()});
       }
       if (inputs.size() <= 1) return;
-      slab->module = BuildModuleForRecords(base::VectorOf(inputs));
+      BuiltModule built = BuildModuleForRecords(base::VectorOf(inputs));
+      slab->module = std::move(built.bytes);
+      slab->import_indices = std::move(built.import_indices);
       for (const auto& entry : slab->entries) {
         if (auto live = entry.record.lock()) {
           live->slab = slab;
@@ -552,6 +669,11 @@ class Registry {
 
   void Move(Address from, Address to) {
     if (registered_count_.load(std::memory_order_acquire) == 0) return;
+    const Address min_start =
+        min_registered_start_.load(std::memory_order_acquire);
+    const Address max_end =
+        max_registered_end_.load(std::memory_order_acquire);
+    if (from < min_start || from >= max_end) return;
     base::MutexGuard guard(&mutex_);
     auto it = ids_by_start_.find(from);
     if (it == ids_by_start_.end()) return;
@@ -567,7 +689,13 @@ class Registry {
   }
 
   void Release(Address start, size_t size) {
+    if (size == 0) return;
     if (registered_count_.load(std::memory_order_acquire) == 0) return;
+    const Address min_start =
+        min_registered_start_.load(std::memory_order_acquire);
+    const Address max_end =
+        max_registered_end_.load(std::memory_order_acquire);
+    if (start >= max_end || start + size <= min_start) return;
     base::MutexGuard guard(&mutex_);
     RetireOverlapping(start, size);
     PublishRegisteredCount();
@@ -710,11 +838,26 @@ class Registry {
   }
 
   void PublishRegisteredCount() {
+    if (ids_by_start_.empty()) {
+      min_registered_start_.store(std::numeric_limits<Address>::max(),
+                                  std::memory_order_release);
+      max_registered_end_.store(0, std::memory_order_release);
+      registered_count_.store(0, std::memory_order_release);
+      return;
+    }
+    const Address min_start = ids_by_start_.begin()->first;
+    const auto last = ids_by_start_.rbegin();
+    const Address max_end = last->first + records_[last->second]->size;
+    min_registered_start_.store(min_start, std::memory_order_release);
+    max_registered_end_.store(max_end, std::memory_order_release);
     registered_count_.store(ids_by_start_.size(), std::memory_order_release);
   }
 
   base::Mutex mutex_;
   std::atomic<size_t> registered_count_{0};
+  std::atomic<Address> min_registered_start_{
+      std::numeric_limits<Address>::max()};
+  std::atomic<Address> max_registered_end_{0};
   std::vector<std::shared_ptr<CodeRecord>> records_;
   std::map<Address, uint32_t> ids_by_start_;
   std::vector<uint32_t> free_ids_;
@@ -768,6 +911,7 @@ class ThreadTable {
   ThreadTable() {
     acknowledged_epoch_ = GetRegistry()->AddThread(this);
     v8_wasm_reset_generated_code_table();
+    V8WasmResetTypedCodeTable(InstallerAddress(), kPointerBits);
     registered_thread_table = this;
   }
 
@@ -783,7 +927,10 @@ class ThreadTable {
     if (GetRegistry()->CurrentEpoch() == acknowledged_epoch_) return;
     uint64_t epoch;
     const std::vector<uint32_t> ids = GetRegistry()->RetiredSince(this, &epoch);
-    for (uint32_t id : ids) v8_wasm_reset_generated_code(id);
+    for (uint32_t id : ids) {
+      v8_wasm_reset_generated_code(id);
+      V8WasmResetTypedCode(id, InstallerAddress(), kPointerBits);
+    }
     GetRegistry()->Acknowledge(this, epoch);
     acknowledged_epoch_ = epoch;
   }
@@ -831,11 +978,14 @@ void AcknowledgeOnThisThread() {
   }
 }
 
-const std::vector<uint8_t>& ModuleOf(const std::shared_ptr<CodeRecord>& record,
-                                     Address start) {
+void EnsureModuleBuilt(const std::shared_ptr<CodeRecord>& record,
+                       Address start) {
   base::MutexGuard guard(&record->module_mutex);
-  if (record->module.empty()) record->module = BuildModule(start, *record);
-  return record->module;
+  if (record->module.empty()) {
+    BuiltModule built = BuildModule(start, *record);
+    record->module = std::move(built.bytes);
+    record->import_indices = std::move(built.import_indices);
+  }
 }
 
 }  // namespace
@@ -907,6 +1057,10 @@ Address CodeDispatch::CallEntryAddress() {
   return reinterpret_cast<Address>(&v8_wasm_call_entry);
 }
 
+Address CodeDispatch::HeapBase() {
+  return reinterpret_cast<Address>(&__heap_base);
+}
+
 void CodeDispatch::CheckCallEntryTargetRange() {
   CHECK_LT(static_cast<uintptr_t>(V8WasmFunctionTableSize()),
            reinterpret_cast<uintptr_t>(&__heap_base));
@@ -940,6 +1094,18 @@ bool CodeDispatch::IsLazyCompileSlot(Address target) {
 }  // namespace internal
 }  // namespace v8
 
+namespace {
+thread_local uint32_t g_known_generated_code_table_length = 0;
+
+void EnsureGeneratedCodeTableLength(uint32_t required) {
+  if (required <= g_known_generated_code_table_length) return;
+  g_known_generated_code_table_length = V8WasmGrowGeneratedCodeTable(
+      required, v8::internal::InstallerAddress(),
+      V8_WASM_UNIFORM_GP_PARAMETER_COUNT, V8_WASM_UNIFORM_FP_PARAMETER_COUNT,
+      v8::internal::kPointerBits, v8::internal::kMaxCodeIds);
+}
+}  // namespace
+
 extern "C" void v8_wasm_grow_generated_code_table(uint32_t id) {
   if (id == v8::internal::kUnregisteredCodeId) {
     FATAL("Call into Wasm generated code that was never registered");
@@ -949,9 +1115,7 @@ extern "C" void v8_wasm_grow_generated_code_table(uint32_t id) {
           id);
   }
   v8::internal::AcknowledgeOnThisThread();
-  V8WasmGrowGeneratedCodeTable(id + 1, v8::internal::InstallerAddress(),
-                               v8::internal::kPointerBits,
-                               v8::internal::kMaxCodeIds);
+  EnsureGeneratedCodeTableLength(id + 1);
 }
 
 extern "C" void v8_wasm_install_generated_code_on_this_thread(uint32_t id) {
@@ -972,24 +1136,27 @@ extern "C" void v8_wasm_install_generated_code_on_this_thread(uint32_t id) {
     for (uint32_t live_id : live_ids) {
       if (live_id > max_id) max_id = live_id;
     }
-    V8WasmGrowGeneratedCodeTable(max_id + 1, v8::internal::InstallerAddress(),
-                                 v8::internal::kPointerBits,
-                                 v8::internal::kMaxCodeIds);
+    EnsureGeneratedCodeTableLength(max_id + 1);
     V8WasmInstallGeneratedCodeBatch(
         reinterpret_cast<uintptr_t>(live_ids.data()),
         reinterpret_cast<uintptr_t>(live_exports.data()),
         static_cast<uint32_t>(live_ids.size()),
+        reinterpret_cast<uintptr_t>(slab->import_indices.data()),
+        static_cast<uint32_t>(slab->import_indices.size()),
         reinterpret_cast<uintptr_t>(slab->module.data()), slab->module.size(),
-        v8::internal::kPointerBits);
+        v8::internal::InstallerAddress(), V8_WASM_UNIFORM_GP_PARAMETER_COUNT,
+        V8_WASM_UNIFORM_FP_PARAMETER_COUNT, v8::internal::kPointerBits);
     return;
   }
-  const std::vector<uint8_t>& module = v8::internal::ModuleOf(record, start);
-  V8WasmGrowGeneratedCodeTable(id + 1, v8::internal::InstallerAddress(),
-                               v8::internal::kPointerBits,
-                               v8::internal::kMaxCodeIds);
+  v8::internal::EnsureModuleBuilt(record, start);
+  EnsureGeneratedCodeTableLength(id + 1);
   const uint32_t export_index = 0;
-  V8WasmInstallGeneratedCodeBatch(reinterpret_cast<uintptr_t>(&id),
-                                  reinterpret_cast<uintptr_t>(&export_index), 1,
-                                  reinterpret_cast<uintptr_t>(module.data()),
-                                  module.size(), v8::internal::kPointerBits);
+  V8WasmInstallGeneratedCodeBatch(
+      reinterpret_cast<uintptr_t>(&id),
+      reinterpret_cast<uintptr_t>(&export_index), 1,
+      reinterpret_cast<uintptr_t>(record->import_indices.data()),
+      static_cast<uint32_t>(record->import_indices.size()),
+      reinterpret_cast<uintptr_t>(record->module.data()), record->module.size(),
+      v8::internal::InstallerAddress(), V8_WASM_UNIFORM_GP_PARAMETER_COUNT,
+      V8_WASM_UNIFORM_FP_PARAMETER_COUNT, v8::internal::kPointerBits);
 }

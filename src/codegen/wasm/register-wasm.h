@@ -26,7 +26,19 @@ namespace internal {
   V(w12)                     \
   V(w13)                     \
   V(w14)                     \
-  V(w15)
+  V(w15)                     \
+  V(w16)                     \
+  V(w17)                     \
+  V(w18)                     \
+  V(w19)                     \
+  V(w20)                     \
+  V(w21)                     \
+  V(w22)                     \
+  V(w23)                     \
+  V(w24)                     \
+  V(w25)                     \
+  V(w26)                     \
+  V(w27)
 
 #define ALLOCATABLE_GENERAL_REGISTERS(V) \
   V(w0)                                  \
@@ -39,7 +51,19 @@ namespace internal {
   V(w7)                                  \
   V(w8)                                  \
   V(w9)                                  \
-  V(w10)
+  V(w10)                                 \
+  V(w16)                                 \
+  V(w17)                                 \
+  V(w18)                                 \
+  V(w19)                                 \
+  V(w20)                                 \
+  V(w21)                                 \
+  V(w22)                                 \
+  V(w23)                                 \
+  V(w24)                                 \
+  V(w25)                                 \
+  V(w26)                                 \
+  V(w27)
 
 #define DOUBLE_REGISTERS(V) \
   V(d0)                     \
@@ -80,7 +104,8 @@ namespace internal {
   V(d14)
 
 #define C_CALL_CALLEE_SAVE_REGISTERS
-#define C_CALL_CALLEE_SAVE_FP_REGISTERS
+#define C_CALL_CALLEE_SAVE_FP_REGISTERS \
+  d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14
 
 enum RegisterCode {
 #define REGISTER_CODE(R) kRegCode_##R,
@@ -131,7 +156,11 @@ DOUBLE_REGISTERS(DEFINE_REGISTER)
 #undef DEFINE_REGISTER
 constexpr DoubleRegister no_dreg = DoubleRegister::no_reg();
 
-constexpr int kNumRegs = 16;
+constexpr int kBaseGpRegCount = 16;
+constexpr int kNumRegs = kRegAfterLast;
+constexpr int kNumDoubleRegs = kDoubleAfterLast;
+static_assert(kNumRegs == 28);
+static_assert(kNumDoubleRegs == 16);
 
 DEFINE_REGISTER_NAMES(Register, GENERAL_REGISTERS)
 DEFINE_REGISTER_NAMES(DoubleRegister, DOUBLE_REGISTERS)

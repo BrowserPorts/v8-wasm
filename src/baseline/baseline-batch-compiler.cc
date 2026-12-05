@@ -130,6 +130,9 @@ class BaselineBatchCompilerJob {
   // Executed in the background thread.
   void Compile(LocalIsolate* local_isolate) {
     local_isolate->heap()->AttachPersistentHandles(std::move(handles_));
+#if V8_TARGET_ARCH_WASM
+    CodeDispatch::BatchScope dispatch_batch;
+#endif
     for (auto& task : tasks_) {
       task.Compile(local_isolate);
     }

@@ -108,18 +108,18 @@ void RegExpMacroAssemblerWasm::AdvanceRegister(int reg, int by) {
 void RegExpMacroAssemblerWasm::Backtrack() {
   CheckPreemption();
   if (has_backtrack_limit()) {
-    Label next;
     __ LoadWord(w0, frame_pointer(), kBacktrackCountOffset);
     __ AddImm(w0, w0, 1);
     __ StoreWord(frame_pointer(), kBacktrackCountOffset, w0);
-    PushCompare(w0, static_cast<int32_t>(backtrack_limit()), WasmByte::kI32Ne);
-    __ BranchIf(&next);
+    PushCompare(w0, static_cast<int32_t>(backtrack_limit()), WasmByte::kI32Eq);
+    __ RecordBranchHint(false);
+    __ If();
     if (can_fallback()) {
       __ jmp(&fallback_label_);
     } else {
       Fail();
     }
-    __ bind(&next);
+    __ End();
   }
   Pop(w0);
   __ PushRegisterLocal(w0);
@@ -405,6 +405,24 @@ void RegExpMacroAssemblerWasm::CheckBitInTable(Handle<ByteArray> table,
   BranchOrBacktrack(on_bit_set);
 }
 
+namespace {
+
+constexpr uint32_t kSimdI8x16Swizzle = 0x100;  // i8x16.relaxed_swizzle (indices guaranteed in 0..15)
+constexpr uint32_t kSimdI8x16Splat = 0x0f;
+constexpr uint32_t kSimdI16x8Splat = 0x10;
+constexpr uint32_t kSimdI8x16Eq = 0x23;
+constexpr uint32_t kSimdI16x8Eq = 0x2d;
+constexpr uint32_t kSimdV128And = 0x4e;
+constexpr uint32_t kSimdV128Or = 0x50;
+constexpr uint32_t kSimdI8x16Bitmask = 0x64;
+constexpr uint32_t kSimdI8x16ShrU = 0x6d;
+
+}  // namespace
+
+bool RegExpMacroAssemblerWasm::SkipUntilBitInTableUseSimd(int advance_by) {
+  return v8_flags.regexp_simd && advance_by * char_size() == 1;
+}
+
 void RegExpMacroAssemblerWasm::SkipUntilBitInTable(
     int cp_offset, Handle<ByteArray> table, Handle<ByteArray> nibble_table,
     int advance_by, int bounds_check_offset, Label* on_match,
@@ -417,28 +435,299 @@ void RegExpMacroAssemblerWasm::SkipUntilBitInTable(
   if (check_offset < 0) {
     __ LoadWord(w3, frame_pointer(), kStringStartMinusOneOffset);
   }
+  auto emit_scalar_step = [&]() {
+    if (check_offset >= 0) {
+      PushCompare(current_input_offset(), -check_offset * char_size(),
+                  WasmByte::kI32GeS);
+    } else {
+      __ AddImm(w0, current_input_offset(), check_offset * char_size());
+      PushCompare(w0, w3, WasmByte::kI32LeS);
+    }
+    BranchOrBacktrack(on_no_match);
+    LoadCurrentCharacterUnchecked(cp_offset, 1);
+    if (mode() != LATIN1 || kTableMask != String::kMaxOneByteCharCode) {
+      BinopImm(w1, current_character(), kTableSize - 1, WasmByte::kI32And);
+      __ Add(w0, w2, w1);
+    } else {
+      __ Add(w0, w2, current_character());
+    }
+    __ Load(w0, w0, 0, WasmByte::kI32Load8U, 0);
+    PushCompare(w0, 0, WasmByte::kI32Ne);
+    BranchOrBacktrack(on_match);
+    AdvanceCurrentPosition(advance_by);
+  };
+
+  if (SkipUntilBitInTableUseSimd(advance_by) && !nibble_table.is_null() &&
+      cp_offset >= 0 && check_offset >= 0) {
+    // Check the first position in scalar mode to avoid SIMD setup cost on
+    // immediate matches.
+    emit_scalar_step();
+
+    static constexpr int kVectorSize = 16;
+    const int simd_check_offset = check_offset + kVectorSize - 1;
+    PushCompare(current_input_offset(), -simd_check_offset, WasmByte::kI32LtS);
+    __ If();
+    // Hoist the 16-byte nibble table and masks into v128 locals.
+    __ Move(w0, nibble_table);
+    __ PushRegisterLocal(w0);
+    __ SimdMemOp(Assembler::kSimd128LoadOpcode, 0,
+                 OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag);
+    __ PopResultToSimd128Register(d0);
+
+    static constexpr uint8_t kNibbleMask[16] = {
+        0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f,
+        0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f, 0x0f};
+    __ V128Const(kNibbleMask);
+    __ PopResultToSimd128Register(d1);
+
+    static constexpr uint8_t kHiNibbleLookup[16] = {
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80};
+    __ V128Const(kHiNibbleLookup);
+    __ PopResultToSimd128Register(d2);
+
+    __ Loop();
+    __ Add(w0, end_of_input_address(), current_input_offset());
+    __ PushRegisterLocal(w0);
+    __ SimdMemOp(Assembler::kSimd128LoadOpcode, 0,
+                 static_cast<uint32_t>(cp_offset));
+    __ PopResultToSimd128Register(d3);
+
+    // row = nibble_table[input & 0x0f]
+    __ PushSimd128RegisterLocal(d0);
+    __ PushSimd128RegisterLocal(d3);
+    __ PushSimd128RegisterLocal(d1);
+    __ SimdOp(kSimdV128And);
+    __ SimdOp(kSimdI8x16Swizzle);
+
+    // bitmask = hi_nibble_lookup[input >> 4] = 1 << ((input >> 4) & 7)
+    __ PushSimd128RegisterLocal(d2);
+    __ PushSimd128RegisterLocal(d3);
+    __ I32Const(4);
+    __ SimdOp(kSimdI8x16ShrU);
+    __ SimdOp(kSimdI8x16Swizzle);
+    __ PopResultToSimd128Register(d4);
+
+    // hit = ((row & bitmask) == bitmask), extract byte bitmask to w0.
+    __ PushSimd128RegisterLocal(d4);
+    __ SimdOp(kSimdV128And);
+    __ PushSimd128RegisterLocal(d4);
+    __ SimdOp(kSimdI8x16Eq);
+    __ SimdOp(kSimdI8x16Bitmask);
+    __ PopResultToRegister(w0);
+
+    __ PushRegisterLocal(w0);
+    __ If();
+    __ PushRegisterLocal(current_input_offset());
+    __ PushRegisterLocal(w0);
+    __ emit_op(WasmByte::kI32Ctz);
+    __ emit_op(WasmByte::kI32Add);
+    __ PopResultToRegister(current_input_offset());
+    GoTo(on_match);
+    __ End();
+
+    AdvanceCurrentPosition(kVectorSize);
+    PushCompare(current_input_offset(), -simd_check_offset, WasmByte::kI32LtS);
+    __ BrIf(0);
+    __ End();  // Loop
+    __ End();  // If
+  }
+
   __ Loop();
-  if (check_offset >= 0) {
-    PushCompare(current_input_offset(), -check_offset * char_size(),
-                WasmByte::kI32GeS);
-  } else {
-    __ AddImm(w0, current_input_offset(), check_offset * char_size());
-    PushCompare(w0, w3, WasmByte::kI32LeS);
-  }
-  BranchOrBacktrack(on_no_match);
-  LoadCurrentCharacterUnchecked(cp_offset, 1);
-  if (mode() != LATIN1 || kTableMask != String::kMaxOneByteCharCode) {
-    BinopImm(w1, current_character(), kTableSize - 1, WasmByte::kI32And);
-    __ Add(w0, w2, w1);
-  } else {
-    __ Add(w0, w2, current_character());
-  }
-  __ Load(w0, w0, 0, WasmByte::kI32Load8U, 0);
-  PushCompare(w0, 0, WasmByte::kI32Ne);
-  BranchOrBacktrack(on_match);
-  AdvanceCurrentPosition(advance_by);
+  emit_scalar_step();
   __ Br(0);
   __ End();
+}
+
+bool RegExpMacroAssemblerWasm::SkipUntilCharUseSimd(int advance_by) {
+  return v8_flags.regexp_simd && advance_by == 1;
+}
+
+void RegExpMacroAssemblerWasm::SkipUntilCharSimd(int cp_offset, int advance_by,
+                                                 unsigned character,
+                                                 int bounds_check_offset,
+                                                 Label* on_match,
+                                                 Label* on_no_match) {
+  const int base_check_offset =
+      bounds_check_offset == kDefaultBoundsCheckOffset
+          ? CalculateBoundsCheckOffset(cp_offset, 1)
+          : bounds_check_offset;
+  if (cp_offset < 0 || base_check_offset < 0) return;
+  if (mode() == LATIN1 && character > String::kMaxOneByteCharCode) return;
+
+  static constexpr int kVectorSize = 16;
+  const int chars_per_vector = kVectorSize / char_size();
+  const int simd_check_offset = base_check_offset + chars_per_vector - 1;
+  const uint32_t splat_op =
+      mode() == LATIN1 ? kSimdI8x16Splat : kSimdI16x8Splat;
+  const uint32_t eq_op = mode() == LATIN1 ? kSimdI8x16Eq : kSimdI16x8Eq;
+
+  PushCompare(current_input_offset(), -simd_check_offset * char_size(),
+              WasmByte::kI32LtS);
+  __ If();
+  __ I32Const(static_cast<int32_t>(character));
+  __ SimdOp(splat_op);
+  __ PopResultToSimd128Register(d0);
+
+  __ Loop();
+  __ Add(w0, end_of_input_address(), current_input_offset());
+  __ PushRegisterLocal(w0);
+  __ SimdMemOp(Assembler::kSimd128LoadOpcode, 0,
+               static_cast<uint32_t>(cp_offset * char_size()));
+  __ PushSimd128RegisterLocal(d0);
+  __ SimdOp(eq_op);
+  __ SimdOp(kSimdI8x16Bitmask);
+  __ PopResultToRegister(w0);
+
+  __ PushRegisterLocal(w0);
+  __ If();
+  __ PushRegisterLocal(current_input_offset());
+  __ PushRegisterLocal(w0);
+  __ emit_op(WasmByte::kI32Ctz);
+  __ emit_op(WasmByte::kI32Add);
+  __ PopResultToRegister(current_input_offset());
+  LoadCurrentCharacterUnchecked(cp_offset, 1);
+  GoTo(on_match);
+  __ End();
+
+  AdvanceCurrentPosition(chars_per_vector);
+  PushCompare(current_input_offset(), -simd_check_offset * char_size(),
+              WasmByte::kI32LtS);
+  __ BrIf(0);
+  __ End();  // Loop
+  __ End();  // If
+}
+
+bool RegExpMacroAssemblerWasm::SkipUntilCharAndUseSimd(int advance_by) {
+  return v8_flags.regexp_simd && advance_by == 1;
+}
+
+void RegExpMacroAssemblerWasm::SkipUntilCharAndSimd(
+    int cp_offset, int advance_by, unsigned character, unsigned mask,
+    int bounds_check_offset, Label* on_match, Label* on_no_match) {
+  const int base_check_offset =
+      bounds_check_offset == kDefaultBoundsCheckOffset
+          ? CalculateBoundsCheckOffset(cp_offset, 1)
+          : bounds_check_offset;
+  if (cp_offset < 0 || base_check_offset < 0) return;
+  if (mode() == LATIN1 && character > String::kMaxOneByteCharCode) return;
+
+  static constexpr int kVectorSize = 16;
+  const int chars_per_vector = kVectorSize / char_size();
+  const int simd_check_offset = base_check_offset + chars_per_vector - 1;
+  const uint32_t splat_op =
+      mode() == LATIN1 ? kSimdI8x16Splat : kSimdI16x8Splat;
+  const uint32_t eq_op = mode() == LATIN1 ? kSimdI8x16Eq : kSimdI16x8Eq;
+
+  PushCompare(current_input_offset(), -simd_check_offset * char_size(),
+              WasmByte::kI32LtS);
+  __ If();
+  __ I32Const(static_cast<int32_t>(character));
+  __ SimdOp(splat_op);
+  __ PopResultToSimd128Register(d0);
+  __ I32Const(static_cast<int32_t>(mask));
+  __ SimdOp(splat_op);
+  __ PopResultToSimd128Register(d1);
+
+  __ Loop();
+  __ Add(w0, end_of_input_address(), current_input_offset());
+  __ PushRegisterLocal(w0);
+  __ SimdMemOp(Assembler::kSimd128LoadOpcode, 0,
+               static_cast<uint32_t>(cp_offset * char_size()));
+  __ PushSimd128RegisterLocal(d1);
+  __ SimdOp(kSimdV128And);
+  __ PushSimd128RegisterLocal(d0);
+  __ SimdOp(eq_op);
+  __ SimdOp(kSimdI8x16Bitmask);
+  __ PopResultToRegister(w0);
+
+  __ PushRegisterLocal(w0);
+  __ If();
+  __ PushRegisterLocal(current_input_offset());
+  __ PushRegisterLocal(w0);
+  __ emit_op(WasmByte::kI32Ctz);
+  __ emit_op(WasmByte::kI32Add);
+  __ PopResultToRegister(current_input_offset());
+  LoadCurrentCharacterUnchecked(cp_offset, 1);
+  GoTo(on_match);
+  __ End();
+
+  AdvanceCurrentPosition(chars_per_vector);
+  PushCompare(current_input_offset(), -simd_check_offset * char_size(),
+              WasmByte::kI32LtS);
+  __ BrIf(0);
+  __ End();  // Loop
+  __ End();  // If
+}
+
+bool RegExpMacroAssemblerWasm::SkipUntilCharOrCharUseSimd(int advance_by) {
+  return v8_flags.regexp_simd && advance_by == 1;
+}
+
+void RegExpMacroAssemblerWasm::SkipUntilCharOrCharSimd(
+    int cp_offset, int advance_by, unsigned char1, unsigned char2,
+    int bounds_check_offset, Label* on_match, Label* on_no_match) {
+  const int base_check_offset =
+      bounds_check_offset == kDefaultBoundsCheckOffset
+          ? CalculateBoundsCheckOffset(cp_offset, 1)
+          : bounds_check_offset;
+  if (cp_offset < 0 || base_check_offset < 0) return;
+  if (mode() == LATIN1 && (char1 > String::kMaxOneByteCharCode ||
+                           char2 > String::kMaxOneByteCharCode)) {
+    return;
+  }
+
+  static constexpr int kVectorSize = 16;
+  const int chars_per_vector = kVectorSize / char_size();
+  const int simd_check_offset = base_check_offset + chars_per_vector - 1;
+  const uint32_t splat_op =
+      mode() == LATIN1 ? kSimdI8x16Splat : kSimdI16x8Splat;
+  const uint32_t eq_op = mode() == LATIN1 ? kSimdI8x16Eq : kSimdI16x8Eq;
+
+  PushCompare(current_input_offset(), -simd_check_offset * char_size(),
+              WasmByte::kI32LtS);
+  __ If();
+  __ I32Const(static_cast<int32_t>(char1));
+  __ SimdOp(splat_op);
+  __ PopResultToSimd128Register(d0);
+  __ I32Const(static_cast<int32_t>(char2));
+  __ SimdOp(splat_op);
+  __ PopResultToSimd128Register(d1);
+
+  __ Loop();
+  __ Add(w0, end_of_input_address(), current_input_offset());
+  __ PushRegisterLocal(w0);
+  __ SimdMemOp(Assembler::kSimd128LoadOpcode, 0,
+               static_cast<uint32_t>(cp_offset * char_size()));
+  __ PopResultToSimd128Register(d2);
+
+  __ PushSimd128RegisterLocal(d2);
+  __ PushSimd128RegisterLocal(d0);
+  __ SimdOp(eq_op);
+  __ PushSimd128RegisterLocal(d2);
+  __ PushSimd128RegisterLocal(d1);
+  __ SimdOp(eq_op);
+  __ SimdOp(kSimdV128Or);
+  __ SimdOp(kSimdI8x16Bitmask);
+  __ PopResultToRegister(w0);
+
+  __ PushRegisterLocal(w0);
+  __ If();
+  __ PushRegisterLocal(current_input_offset());
+  __ PushRegisterLocal(w0);
+  __ emit_op(WasmByte::kI32Ctz);
+  __ emit_op(WasmByte::kI32Add);
+  __ PopResultToRegister(current_input_offset());
+  LoadCurrentCharacterUnchecked(cp_offset, 1);
+  GoTo(on_match);
+  __ End();
+
+  AdvanceCurrentPosition(chars_per_vector);
+  PushCompare(current_input_offset(), -simd_check_offset * char_size(),
+              WasmByte::kI32LtS);
+  __ BrIf(0);
+  __ End();  // Loop
+  __ End();  // If
 }
 
 void RegExpMacroAssemblerWasm::CheckSpecialClassRanges(
@@ -581,37 +870,42 @@ DirectHandle<HeapObject> RegExpMacroAssemblerWasm::GetCode(
 
   __ EnterFrame(StackFrame::IRREGEXP);
   static_assert(kInputEndOffset == kFrameTypeOffset - kSystemPointerSize);
-  __ PushSystemPointer(w3);
   static_assert(kInputStartOffset == kInputEndOffset - kSystemPointerSize);
-  __ PushSystemPointer(w2);
   static_assert(kStartIndexOffset == kInputStartOffset - kSystemPointerSize);
-  __ PushSystemPointer(w1);
   static_assert(kInputStringOffset == kStartIndexOffset - kSystemPointerSize);
-  __ PushSystemPointer(w0);
-  __ Move(w0, 0);
   static_assert(kSuccessfulCapturesOffset ==
                 kInputStringOffset - kSystemPointerSize);
-  __ PushSystemPointer(w0);
   static_assert(kStringStartMinusOneOffset ==
                 kSuccessfulCapturesOffset - kSystemPointerSize);
-  __ PushSystemPointer(w0);
   static_assert(kBacktrackCountOffset ==
                 kStringStartMinusOneOffset - kSystemPointerSize);
-  __ PushSystemPointer(w0);
   static_assert(kRegExpStackBasePointerOffset ==
                 kBacktrackCountOffset - kSystemPointerSize);
-  __ PushSystemPointer(w0);
   static_assert(kRegisterOutputOffset ==
                 kRegExpStackBasePointerOffset - kSystemPointerSize);
-  __ PushSystemPointer(w4);
   static_assert(kNumOutputRegistersOffset ==
                 kRegisterOutputOffset - kSystemPointerSize);
-  __ PushSystemPointer(w5);
   static_assert(kDirectCallOffset ==
                 kNumOutputRegistersOffset - kSystemPointerSize);
-  __ PushSystemPointer(w6);
   static_assert(kIsolateOffset == kDirectCallOffset - kSystemPointerSize);
-  __ PushSystemPointer(w7);
+  // Allocate all 12 RegExp frame slots with a single __stack_pointer update
+  // instead of 12 PushSystemPointer calls (36 global ops -> 2).
+  __ Move(w15, kStackPointerRegister);
+  __ SubImm(w15, w15, 12 * kSystemPointerSize);
+  __ Move(kStackPointerRegister, w15);
+  __ StoreWord(w15, 11 * kSystemPointerSize, w3);
+  __ StoreWord(w15, 10 * kSystemPointerSize, w2);
+  __ StoreWord(w15, 9 * kSystemPointerSize, w1);
+  __ StoreWord(w15, 8 * kSystemPointerSize, w0);
+  __ Move(w0, 0);
+  __ StoreWord(w15, 7 * kSystemPointerSize, w0);
+  __ StoreWord(w15, 6 * kSystemPointerSize, w0);
+  __ StoreWord(w15, 5 * kSystemPointerSize, w0);
+  __ StoreWord(w15, 4 * kSystemPointerSize, w0);
+  __ StoreWord(w15, 3 * kSystemPointerSize, w4);
+  __ StoreWord(w15, 2 * kSystemPointerSize, w5);
+  __ StoreWord(w15, 1 * kSystemPointerSize, w6);
+  __ StoreWord(w15, 0, w7);
 
   LoadRegExpStackPointerFromMemory(backtrack_stackpointer());
   PushRegExpBasePointer(backtrack_stackpointer(), w1);
@@ -1075,26 +1369,41 @@ void RegExpMacroAssemblerWasm::Pop(Register target) {
 }
 
 void RegExpMacroAssemblerWasm::CheckPreemption() {
-  Label no_preemption;
+  Label return_point;
   __ LoadAddress(w0, ExternalReference::address_of_jslimit(isolate()));
   __ LoadSystemPointer(w0, w0, 0);
   PushCompare(kStackPointerRegister, w0, WasmByte::kI32GtU);
   __ PushHostStackAvailable();
   __ emit_op(WasmByte::kI32And);
-  __ BranchIf(&no_preemption);
-  SafeCall(&check_preempt_label_);
-  __ bind(&no_preemption);
+  __ emit_op(WasmByte::kI32Eqz);
+  __ RecordBranchHint(false);
+  __ If();
+  __ AddPointerImm(kStackPointerRegister, kStackPointerRegister,
+                   -kSystemPointerSize);
+  __ PushRegisterLocal(kStackPointerRegister);
+  __ PushDispatchSegment(&return_point);
+  __ MemOp(WasmByte::kI32Store, 2, 0);
+  __ jmp(&check_preempt_label_);
+  __ End();
+  __ bind(&return_point);
 }
 
 void RegExpMacroAssemblerWasm::CheckStackLimit() {
-  Label no_overflow;
+  Label return_point;
   __ LoadAddress(
       w0, ExternalReference::address_of_regexp_stack_limit_address(isolate()));
   __ LoadSystemPointer(w0, w0, 0);
-  PushCompare(backtrack_stackpointer(), w0, WasmByte::kI32GtU);
-  __ BranchIf(&no_overflow);
-  SafeCall(&stack_overflow_label_);
-  __ bind(&no_overflow);
+  PushCompare(backtrack_stackpointer(), w0, WasmByte::kI32LeU);
+  __ RecordBranchHint(false);
+  __ If();
+  __ AddPointerImm(kStackPointerRegister, kStackPointerRegister,
+                   -kSystemPointerSize);
+  __ PushRegisterLocal(kStackPointerRegister);
+  __ PushDispatchSegment(&return_point);
+  __ MemOp(WasmByte::kI32Store, 2, 0);
+  __ jmp(&stack_overflow_label_);
+  __ End();
+  __ bind(&return_point);
 }
 
 void RegExpMacroAssemblerWasm::AssertAboveStackLimitMinusSlack() {

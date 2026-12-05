@@ -1074,6 +1074,17 @@ inline Label* MaglevAssembler::GetDeoptLabel(NodeT* node,
   if (deopt_info->reason() != DeoptimizeReason::kUnknown) {
     DCHECK_EQ(deopt_info->reason(), reason);
   }
+#if V8_TARGET_ARCH_WASM
+  if (structured_maglev_active()) {
+    Label* label = deopt_info->deopt_entry_label();
+    if (!IsStructuredMaglevDeoptRegistered(label)) {
+      code_gen_state()->PushEagerDeopt(deopt_info);
+      deopt_info->set_reason(reason);
+      RegisterStructuredMaglevDeopt(label, DeoptimizeKind::kEager);
+    }
+    return label;
+  }
+#endif
   if (deopt_info->deopt_entry_label()->is_unused()) {
     code_gen_state()->PushEagerDeopt(deopt_info);
     deopt_info->set_reason(reason);

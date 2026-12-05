@@ -112,6 +112,9 @@ void MaglevAssembler::JumpIfUndetectable(Register object, Register scratch,
                                          CheckType check_type, Label* target,
                                          Label::Distance distance) {
   Label detectable;
+#if V8_TARGET_ARCH_WASM
+  BeginStructuredForwardLabelIfActive(&detectable);
+#endif
   if (check_type == CheckType::kCheckHeapObject) {
     JumpIfSmi(object, &detectable, Label::kNear);
   } else if (v8_flags.debug_code) {
@@ -122,7 +125,11 @@ void MaglevAssembler::JumpIfUndetectable(Register object, Register scratch,
   TestUint8AndJumpIfAnySet(FieldMemOperand(scratch, offsetof(Map, bit_field_)),
                            Map::Bits1::IsUndetectableBit::kMask, target,
                            distance);
+#if V8_TARGET_ARCH_WASM
+  EndStructuredForwardLabelOrBind(&detectable);
+#else
   bind(&detectable);
+#endif
 }
 
 void MaglevAssembler::JumpIfNotCallable(Register object, Register scratch,
@@ -143,6 +150,24 @@ void MaglevAssembler::JumpIfNotCallable(Register object, Register scratch,
 void MaglevAssembler::EnsureWritableFastElements(
     RegisterSnapshot register_snapshot, Register elements, Register object,
     Register scratch) {
+#if V8_TARGET_ARCH_WASM
+  if (structured_maglev_active()) {
+    CompareMapWithRoot(elements, RootIndex::kFixedArrayMap, scratch);
+    PushMaglevFlagCondition(kNotEqual);
+    RecordBranchHint(false);
+    If();
+    {
+      register_snapshot.live_registers.clear(elements);
+      register_snapshot.live_tagged_registers.clear(elements);
+      SaveRegisterStateForCall save_register_state(this, register_snapshot);
+      CallBuiltin<Builtin::kCopyFastSmiOrObjectElements>(object);
+      save_register_state.DefineSafepoint();
+      Move(elements, kReturnRegister0);
+    }
+    End();
+    return;
+  }
+#endif
   ZoneLabelRef done(this);
   CompareMapWithRoot(elements, RootIndex::kFixedArrayMap, scratch);
   JumpToDeferredIf(
@@ -169,20 +194,31 @@ void MaglevAssembler::ToBoolean(Register value, CheckType check_type,
   TemporaryRegisterScope temps(this);
 
   if (check_type == CheckType::kCheckHeapObject) {
-    // Check if {{value}} is Smi. Going through JumpIfSmi rather than a
-    // CheckSmi condition lets arm64 use tbz instead of tst+b.eq.
-    if (v8_flags.code_comments) {
-      RecordComment("-- Jump to deferred code");
+#if V8_TARGET_ARCH_WASM
+    if (structured_maglev_active()) {
+      CheckSmi(value);
+      If();
+      CompareSmiAndJumpIf(value, Smi::FromInt(0), kEqual, *is_false);
+      Jump(*is_true);
+      End();
+    } else
+#endif
+    {
+      // Check if {{value}} is Smi. Going through JumpIfSmi rather than a
+      // CheckSmi condition lets arm64 use tbz instead of tst+b.eq.
+      if (v8_flags.code_comments) {
+        RecordComment("-- Jump to deferred code");
+      }
+      JumpIfSmi(value, MakeDeferredCode(
+                           [](MaglevAssembler* masm, Register value,
+                              ZoneLabelRef is_true, ZoneLabelRef is_false) {
+                             // Check if {value} is not zero.
+                             __ CompareSmiAndJumpIf(value, Smi::FromInt(0),
+                                                    kEqual, *is_false);
+                             __ Jump(*is_true);
+                           },
+                           value, is_true, is_false));
     }
-    JumpIfSmi(value, MakeDeferredCode(
-                         [](MaglevAssembler* masm, Register value,
-                            ZoneLabelRef is_true, ZoneLabelRef is_false) {
-                           // Check if {value} is not zero.
-                           __ CompareSmiAndJumpIf(value, Smi::FromInt(0),
-                                                  kEqual, *is_false);
-                           __ Jump(*is_true);
-                         },
-                         value, is_true, is_false));
   } else if (v8_flags.debug_code) {
     AssertNotSmi(value);
   }
@@ -252,32 +288,60 @@ void MaglevAssembler::ToBoolean(Register value, CheckType check_type,
   }
 
   // Check if {{value}} is a HeapNumber.
-  JumpIfRoot(map, RootIndex::kHeapNumberMap,
-             MakeDeferredCode(
-                 [](MaglevAssembler* masm, Register value, ZoneLabelRef is_true,
-                    ZoneLabelRef is_false) {
-                   __ CompareDoubleAndJumpIfZeroOrNaN(
-                       FieldMemOperand(value, offsetof(HeapNumber, value_)),
-                       *is_false);
-                   __ Jump(*is_true);
-                 },
-                 value, is_true, is_false));
+#if V8_TARGET_ARCH_WASM
+  if (structured_maglev_active()) {
+    CompareRoot(map, RootIndex::kHeapNumberMap);
+    PushMaglevFlagCondition(kEqual);
+    RecordBranchHint(false);
+    If();
+    CompareDoubleAndJumpIfZeroOrNaN(
+        FieldMemOperand(value, offsetof(HeapNumber, value_)), *is_false);
+    Jump(*is_true);
+    End();
 
-  // Check if {{value}} is a BigInt.
-  // {{map}} is not needed after this check, we pass to the deferred code, so it
-  // can be added to the temporary registers.
-  JumpIfRoot(map, RootIndex::kBigIntMap,
-             MakeDeferredCode(
-                 [](MaglevAssembler* masm, Register value, Register map,
-                    ZoneLabelRef is_true, ZoneLabelRef is_false) {
-                   TemporaryRegisterScope temps(masm);
-                   temps.IncludeScratch(map);
-                   __ TestInt32AndJumpIfAllClear(
-                       FieldMemOperand(value, offsetof(BigInt, bitfield_)),
-                       BigInt::LengthBits::kMask, *is_false);
-                   __ Jump(*is_true);
-                 },
-                 value, map, is_true, is_false));
+    CompareRoot(map, RootIndex::kBigIntMap);
+    PushMaglevFlagCondition(kEqual);
+    RecordBranchHint(false);
+    If();
+    {
+      TemporaryRegisterScope bigint_temps(this);
+      bigint_temps.IncludeScratch(map);
+      TestInt32AndJumpIfAllClear(
+          FieldMemOperand(value, offsetof(BigInt, bitfield_)),
+          BigInt::LengthBits::kMask, *is_false);
+      Jump(*is_true);
+    }
+    End();
+  } else
+#endif
+  {
+    JumpIfRoot(map, RootIndex::kHeapNumberMap,
+               MakeDeferredCode(
+                   [](MaglevAssembler* masm, Register value,
+                      ZoneLabelRef is_true, ZoneLabelRef is_false) {
+                     __ CompareDoubleAndJumpIfZeroOrNaN(
+                         FieldMemOperand(value, offsetof(HeapNumber, value_)),
+                         *is_false);
+                     __ Jump(*is_true);
+                   },
+                   value, is_true, is_false));
+
+    // Check if {{value}} is a BigInt.
+    // {{map}} is not needed after this check, we pass to the deferred code, so
+    // it can be added to the temporary registers.
+    JumpIfRoot(map, RootIndex::kBigIntMap,
+               MakeDeferredCode(
+                   [](MaglevAssembler* masm, Register value, Register map,
+                      ZoneLabelRef is_true, ZoneLabelRef is_false) {
+                     TemporaryRegisterScope temps(masm);
+                     temps.IncludeScratch(map);
+                     __ TestInt32AndJumpIfAllClear(
+                         FieldMemOperand(value, offsetof(BigInt, bitfield_)),
+                         BigInt::LengthBits::kMask, *is_false);
+                     __ Jump(*is_true);
+                   },
+                   value, map, is_true, is_false));
+  }
   // Otherwise true.
   if (!fallthrough_when_true) {
     Jump(*is_true);
@@ -525,6 +589,81 @@ void MaglevAssembler::CheckAndEmitDeferredWriteBarrier(
     Register object, OffsetTypeFor<store_mode> offset, Register value,
     RegisterSnapshot register_snapshot, ValueIsCompressed value_is_compressed,
     ValueCanBeSmi value_can_be_smi) {
+#if V8_TARGET_ARCH_WASM
+  if (structured_maglev_active()) {
+    Label done;
+    BeginStructuredForwardLabel(&done);
+    if (!value_can_be_smi) {
+      AssertNotSmi(value);
+    }
+    MaybeJumpIfReadOnlyOrSmallSmi(value, &done);
+    if (value_can_be_smi) {
+      JumpIfSmi(value, &done);
+    }
+    static_assert(WriteBarrier::kUninterestingPagesCanBeSkipped);
+    PushPageFlags(object, MemoryChunk::kPointersFromHereAreInterestingMask);
+    RecordBranchHint(false);
+    If();
+    if (PointerCompressionIsEnabled() &&
+        value_is_compressed == kValueIsCompressed) {
+      DecompressTagged(value, value);
+    }
+    PushPageFlags(value, MemoryChunk::kPointersToHereAreInterestingMask);
+    RecordBranchHint(false);
+    If();
+    {
+      Register stub_object_reg = WriteBarrierDescriptor::ObjectRegister();
+      Register slot_reg = WriteBarrierDescriptor::SlotAddressRegister();
+
+      RegList saved;
+      CHECK((register_snapshot.live_registers - kAllocatableGeneralRegisters)
+                .is_empty());
+      if (object != stub_object_reg &&
+          register_snapshot.live_registers.has(stub_object_reg)) {
+        saved.set(stub_object_reg);
+      }
+      if (register_snapshot.live_registers.has(slot_reg)) {
+        saved.set(slot_reg);
+      }
+
+      PushAll(saved);
+      {
+        MaglevAssembler::TemporaryRegisterScope temp(this);
+        Register call_object = object;
+        auto call_offset = offset;
+        if constexpr (store_mode == kFixedArrayElement) {
+          if (call_offset == stub_object_reg || call_offset == slot_reg) {
+            Register scratch = temp.AcquireScratch();
+            Move(scratch, call_offset);
+            call_offset = scratch;
+          }
+        }
+        if (call_object != stub_object_reg) {
+          Move(stub_object_reg, call_object);
+          call_object = stub_object_reg;
+        }
+        if constexpr (store_mode == kFixedArrayElement) {
+          CHECK(!AreAliased(slot_reg, call_object, call_offset));
+          SetSlotAddressForFixedArrayElement(slot_reg, call_object,
+                                             call_offset);
+        } else {
+          static_assert(store_mode == kField);
+          SetSlotAddressForTaggedField(slot_reg, call_object, call_offset);
+        }
+      }
+      SaveFPRegsMode const save_fp_mode =
+          !register_snapshot.live_double_registers.is_empty()
+              ? SaveFPRegsMode::kSave
+              : SaveFPRegsMode::kIgnore;
+      CallRecordWriteStub(stub_object_reg, slot_reg, save_fp_mode);
+      PopAll(saved);
+    }
+    End();
+    End();
+    EndStructuredForwardLabel(&done);
+    return;
+  }
+#endif
   ZoneLabelRef done(this);
   Label* deferred_write_barrier = MakeDeferredCode(
       [](MaglevAssembler* masm, ZoneLabelRef done, Register object,
@@ -885,6 +1024,55 @@ void MaglevAssembler::TryOnStackReplacement(ReduceInterruptBudgetForLoop* node,
   // expensive OSR logic.
   static_assert(FeedbackVector::MaybeHasTurbofanOsrCodeBit::encode(true) >
                 FeedbackVector::kMaxOsrUrgency);
+#if V8_TARGET_ARCH_WASM
+  if (structured_maglev_active()) {
+    PushRegisterLocal(osr_state);
+    I32Const(node->loop_depth());
+    emit_op(WasmByte::kI32GtU);
+    RecordBranchHint(false);
+    If();
+    Label no_code_for_osr_label, deopt_label;
+    BeginStructuredForwardLabel(&no_code_for_osr_label);
+    BeginStructuredForwardLabel(&deopt_label);
+    AssertFeedbackVector(scratch0, scratch1);
+    TryLoadOptimizedOsrCode(scratch1, CodeKind::TURBOFAN_JS, scratch0,
+                            feedback_slot, &deopt_label, Label::kFar);
+    {
+      LoadByte(scratch1, FieldMemOperand(
+                             scratch0, offsetof(FeedbackVector, osr_state_)));
+      DecodeField<FeedbackVector::OsrUrgencyBits>(scratch1);
+      JumpIfByte(kUnsignedLessThanEqual, scratch1, node->loop_depth(),
+                 &no_code_for_osr_label);
+      LoadByte(scratch1,
+               FieldMemOperand(scratch0, offsetof(FeedbackVector, flags_)));
+      DecodeField<FeedbackVector::OsrTieringInProgressBit>(scratch1);
+      JumpIfByte(kNotEqual, scratch1, 0, &no_code_for_osr_label);
+      {
+        RegisterSnapshot snapshot = node->register_snapshot();
+        DCHECK(!snapshot.live_registers.has(scratch1));
+        SaveRegisterStateForCall save_register_state(this, snapshot);
+        Push(Smi::FromInt(node->osr_offset().ToInt()));
+        Move(kContextRegister, native_context().object());
+        CallRuntime(Runtime::kCompileOptimizedOSRFromMaglev, 1);
+        save_register_state.DefineSafepoint();
+        Move(scratch1, kReturnRegister0);
+      }
+      CompareInt32AndJumpIf(scratch1, 0, kEqual, &no_code_for_osr_label);
+    }
+    EndStructuredForwardLabel(&deopt_label);
+    if (V8_LIKELY(v8_flags.turbofan)) {
+      DCHECK_REGLIST_EMPTY(
+          RegList{scratch0, scratch1} &
+          GetGeneralRegistersUsedAsInputs(node->eager_deopt_info()));
+      EmitEagerDeopt(node, DeoptimizeReason::kPrepareForOnStackReplacement);
+    } else {
+      Jump(&no_code_for_osr_label);
+    }
+    EndStructuredForwardLabel(&no_code_for_osr_label);
+    End();
+    return;
+  }
+#endif
   CompareInt32AndJumpIf(
       osr_state, node->loop_depth(), kUnsignedGreaterThan,
       MakeDeferredCode(AttemptOnStackReplacement, no_code_for_osr, node,

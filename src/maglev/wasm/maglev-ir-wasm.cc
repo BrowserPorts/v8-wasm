@@ -355,19 +355,19 @@ void Int32AddWithOverflow::GenerateCode(MaglevAssembler* masm,
                        GetGeneralRegistersUsedAsInputs(eager_deopt_info()));
   Label* deopt = __ GetDeoptLabel(this, DeoptimizeReason::kOverflow);
   __ PushRegisterLocal(left);
+  __ PushRegisterLocal(right);
+  __ emit_op(WasmByte::kI32Add);
+  __ PopResultToRegister(w15);
+  __ PushRegisterLocal(left);
   __ emit_op(WasmByte::kI64ExtendI32S);
   __ PushRegisterLocal(right);
   __ emit_op(WasmByte::kI64ExtendI32S);
   __ emit_op(WasmByte::kI64Add);
-  __ PopResultToRegister(w15, MacroAssembler::kI64Bank);
-  __ PushRegisterLocal(w15, MacroAssembler::kI64Bank);
-  __ emit_op(WasmByte::kI32WrapI64);
-  __ PopResultToRegister(out);
-  __ PushRegisterLocal(w15, MacroAssembler::kI64Bank);
-  __ PushRegisterLocal(out);
+  __ PushRegisterLocal(w15);
   __ emit_op(WasmByte::kI64ExtendI32S);
   __ emit_op(WasmByte::kI64Ne);
   __ BranchIfUnlikely(deopt);
+  __ Move(out, w15);
 }
 
 void Int32SubtractWithOverflow::SetValueLocationConstraints() {
@@ -385,19 +385,19 @@ void Int32SubtractWithOverflow::GenerateCode(MaglevAssembler* masm,
                        GetGeneralRegistersUsedAsInputs(eager_deopt_info()));
   Label* deopt = __ GetDeoptLabel(this, DeoptimizeReason::kOverflow);
   __ PushRegisterLocal(left);
+  __ PushRegisterLocal(right);
+  __ emit_op(WasmByte::kI32Sub);
+  __ PopResultToRegister(w15);
+  __ PushRegisterLocal(left);
   __ emit_op(WasmByte::kI64ExtendI32S);
   __ PushRegisterLocal(right);
   __ emit_op(WasmByte::kI64ExtendI32S);
   __ emit_op(WasmByte::kI64Sub);
-  __ PopResultToRegister(w15, MacroAssembler::kI64Bank);
-  __ PushRegisterLocal(w15, MacroAssembler::kI64Bank);
-  __ emit_op(WasmByte::kI32WrapI64);
-  __ PopResultToRegister(out);
-  __ PushRegisterLocal(w15, MacroAssembler::kI64Bank);
-  __ PushRegisterLocal(out);
+  __ PushRegisterLocal(w15);
   __ emit_op(WasmByte::kI64ExtendI32S);
   __ emit_op(WasmByte::kI64Ne);
   __ BranchIfUnlikely(deopt);
+  __ Move(out, w15);
 }
 
 void Int32MultiplyWithOverflow::SetValueLocationConstraints() {
@@ -413,15 +413,14 @@ void Int32MultiplyWithOverflow::GenerateCode(MaglevAssembler* masm,
   Register out = ToRegister(result());
   Label* deopt = __ GetDeoptLabel(this, DeoptimizeReason::kOverflow);
   __ PushRegisterLocal(left);
+  __ PushRegisterLocal(right);
+  __ emit_op(WasmByte::kI32Mul);
+  __ PopResultToRegister(w15);
+  __ PushRegisterLocal(left);
   __ emit_op(WasmByte::kI64ExtendI32S);
   __ PushRegisterLocal(right);
   __ emit_op(WasmByte::kI64ExtendI32S);
   __ emit_op(WasmByte::kI64Mul);
-  __ PopResultToRegister(w15, MacroAssembler::kI64Bank);
-  __ PushRegisterLocal(w15, MacroAssembler::kI64Bank);
-  __ emit_op(WasmByte::kI32WrapI64);
-  __ PopResultToRegister(w15);
-  __ PushRegisterLocal(w15, MacroAssembler::kI64Bank);
   __ PushRegisterLocal(w15);
   __ emit_op(WasmByte::kI64ExtendI32S);
   __ emit_op(WasmByte::kI64Ne);
@@ -982,6 +981,42 @@ void GenerateReduceInterruptBudget(MaglevAssembler* masm, Node* node,
   __ StoreWord(
       FieldMemOperand(feedback_cell, offsetof(FeedbackCell, interrupt_budget_)),
       budget);
+  if (__ structured_maglev_active()) {
+    __ PushRegisterLocal(budget);
+    __ I32Const(0);
+    __ emit_op(WasmByte::kI32LtS);
+    __ RecordBranchHint(false);
+    __ If();
+    if (v8_flags.verify_write_barriers) {
+      __ ResetLastYoungAllocation();
+    }
+    if (type == ReduceInterruptBudgetType::kLoop) {
+      SaveRegisterStateForCall save_register_state(masm,
+                                                   node->register_snapshot());
+      Register function = budget;
+      __ LoadWord(function, MemOperand(kFramePointerRegister,
+                                       StandardFrameConstants::kFunctionOffset));
+      __ Push(function);
+      __ Push(Smi::FromInt(
+          node->Cast<ReduceInterruptBudgetForLoop>()->osr_offset().ToInt()));
+      __ Move(kContextRegister, masm->native_context().object());
+      __ CallRuntime(Runtime::kBytecodeBudgetLoopInterrupt_Maglev, 2);
+      save_register_state.DefineSafepointWithLazyDeopt(node->lazy_deopt_info());
+    } else {
+      DCHECK_EQ(type, ReduceInterruptBudgetType::kReturn);
+      SaveRegisterStateForCall save_register_state(masm,
+                                                   node->register_snapshot());
+      Register function = budget;
+      __ LoadWord(function, MemOperand(kFramePointerRegister,
+                                       StandardFrameConstants::kFunctionOffset));
+      __ Push(function);
+      __ Move(kContextRegister, masm->native_context().object());
+      __ CallRuntime(Runtime::kBytecodeBudgetInterrupt_Maglev, 1);
+      save_register_state.DefineSafepoint();
+    }
+    __ End();
+    return;
+  }
   ZoneLabelRef done(masm);
   __ SetMaglevFlag(kLessThan, budget, Operand(0));
   __ JumpToDeferredIf(kNotEqual, HandleInterruptsAndTiering, done, node, type,
@@ -1029,23 +1064,31 @@ void Return::GenerateCode(MaglevAssembler* masm, const ProcessingState& state) {
       masm->compilation_info()->toplevel_compilation_unit()->parameter_count();
 
   Register actual_params_size = w4;
-  Register params_size = w8;
 
   __ LoadWord(
       actual_params_size,
       MemOperand(kFramePointerRegister, StandardFrameConstants::kArgCOffset));
 
-  __ LeaveFrame(StackFrame::MAGLEV);
+  // Fuse LeaveFrame(StackFrame::MAGLEV) and DropArguments into one SP update.
+  __ ReleaseHostFrame();
+  __ PublishCallerPCFromFrame();
+  __ Move(w15, kFramePointerRegister);
+  __ LoadWord(kFramePointerRegister, w15, 0);
 
+  __ PushRegisterLocal(w15);
   __ I32Const(formal_params_size);
   __ PushRegisterLocal(actual_params_size);
   __ I32Const(formal_params_size);
   __ PushRegisterLocal(actual_params_size);
   __ emit_op(WasmByte::kI32GeS);
   __ emit_op(WasmByte::kSelect);
-  __ PopResultToRegister(params_size);
+  __ I32Const(kSystemPointerSizeLog2);
+  __ emit_op(WasmByte::kI32Shl);
+  __ emit_op(WasmByte::kI32Add);
+  __ I32Const(kSystemPointerSize + kPCOnStackSize);
+  __ emit_op(WasmByte::kI32Add);
+  __ PopResultToRegister(kStackPointerRegister);
 
-  __ DropArguments(params_size);
   __ Ret();
 }
 

@@ -1395,6 +1395,26 @@ void FunctionEntryStackCheck::GenerateCode(MaglevAssembler* masm,
           : Builtin::kMaglevFunctionEntryStackCheck_WithoutNewTarget;
   ZoneLabelRef done(masm);
   Condition cond = __ FunctionEntryStackCheck(stack_check_offset);
+#if V8_TARGET_ARCH_WASM
+  if (__ structured_maglev_active()) {
+    __ PushMaglevFlagCondition(NegateCondition(cond));
+    __ RecordBranchHint(false);
+    __ If();
+    __ Move(kReturnRegister0, Smi::FromInt(stack_check_offset));
+    const int return_address = __ PublishReturnAddress();
+    __ PushUniformBuiltinArgs();
+    __ CallBuiltinWithPublishedCallerPc(builtin);
+    __ PopResultToRegister(kReturnRegister0);
+    if (builtin == Builtin::kMaglevFunctionEntryStackCheck_WithNewTarget) {
+      __ GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+      __ PopResultToRegister(kJavaScriptCallNewTargetRegister);
+    }
+    __ BindReturnAddress(return_address);
+    masm->DefineLazyDeoptPoint(lazy_deopt_info());
+    __ End();
+    return;
+  }
+#endif
   if (masm->isolate()->is_short_builtin_calls_enabled()) {
     __ JumpIf(cond, *done, Label::kNear);
     __ Move(kReturnRegister0, Smi::FromInt(stack_check_offset));
@@ -2216,6 +2236,9 @@ void JumpToFailIfNotHeapNumberOrOddball(MaglevAssembler* masm, Register value,
     }
 #else
     Label done;
+#if V8_TARGET_ARCH_WASM
+    __ BeginStructuredForwardLabelIfActive(&done);
+#endif
     __ LoadMap(map, value);
     __ CompareRoot(map, RootIndex::kHeapNumberMap);
     __ JumpIf(kEqual, &done);
@@ -2225,7 +2248,11 @@ void JumpToFailIfNotHeapNumberOrOddball(MaglevAssembler* masm, Register value,
     } else {
       __ Assert(kEqual, AbortReason::kUnexpectedValue);
     }
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&done);
+#else
     __ bind(&done);
+#endif
 #endif
   } else if (NodeTypeIs(assumed_input_type, NodeType::kNumberOrUndefined)) {
     // Check if HeapNumber or Undefined, jump to fail otherwise.
@@ -2233,6 +2260,9 @@ void JumpToFailIfNotHeapNumberOrOddball(MaglevAssembler* masm, Register value,
     Register map = temps.AcquireScratch();
 
     Label done;
+#if V8_TARGET_ARCH_WASM
+    __ BeginStructuredForwardLabelIfActive(&done);
+#endif
     __ LoadMap(map, value);
     __ CompareRoot(map, RootIndex::kHeapNumberMap);
     __ JumpIf(kEqual, &done);
@@ -2242,7 +2272,11 @@ void JumpToFailIfNotHeapNumberOrOddball(MaglevAssembler* masm, Register value,
     } else {
       __ Assert(kEqual, AbortReason::kUnexpectedValue);
     }
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&done);
+#else
     __ bind(&done);
+#endif
   } else {
     DCHECK(NodeTypeIs(assumed_input_type, NodeType::kNumberOrOddball));
     // Check if HeapNumber or Oddball, jump to fail otherwise.
@@ -2261,17 +2295,29 @@ void TryUnboxNumberOrOddball(MaglevAssembler* masm, DoubleRegister dst,
                              Register clobbered_src,
                              NodeType assumed_input_type, Label* fail) {
   Label is_not_smi, done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&is_not_smi);
+#endif
   // Check if Smi.
   __ JumpIfNotSmi(clobbered_src, &is_not_smi, Label::kNear);
   // If Smi, convert to Float64.
   __ SmiToInt32(clobbered_src);
   __ Int32ToDouble(dst, clobbered_src);
   __ Jump(&done);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&is_not_smi);
+#else
   __ bind(&is_not_smi);
+#endif
   JumpToFailIfNotHeapNumberOrOddball(masm, clobbered_src, assumed_input_type,
                                      fail);
   __ LoadHeapNumberOrOddballValue(dst, clobbered_src);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 }  // namespace
@@ -2311,19 +2357,31 @@ void CheckedNumberOrOddballToHoleyFloat64::GenerateCode(
   Label* fail = __ GetDeoptLabel(this, deoptimize_reason());
 
   Label is_not_smi, done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&is_not_smi);
+#endif
   // Check if Smi.
   __ JumpIfNotSmi(src, &is_not_smi, Label::kNear);
   // If Smi, convert to Float64.
   __ SmiToInt32(src);
   __ Int32ToDouble(dst, src);
   __ Jump(&done);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&is_not_smi);
+#else
   __ bind(&is_not_smi);
+#endif
   JumpToFailIfNotHeapNumberOrOddball(masm, src, assumed_input_type(), fail);
   __ LoadHeapNumberOrOddballValue(dst, src);
   __ JumpIfNotObjectType(src, InstanceType::HEAP_NUMBER_TYPE, &done,
                          Label::kNear);
   __ Float64SilenceNan(dst);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void UnsafeNumberOrOddballToFloat64::SetValueLocationConstraints() {
@@ -2358,19 +2416,31 @@ void UnsafeNumberOrOddballToHoleyFloat64::GenerateCode(
   DoubleRegister dst = ToDoubleRegister(result());
 
   Label is_not_smi, done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&is_not_smi);
+#endif
   // Check if Smi.
   __ JumpIfNotSmi(src, &is_not_smi, Label::kNear);
   // If Smi, convert to Float64.
   __ SmiToInt32(src);
   __ Int32ToDouble(dst, src);
   __ Jump(&done);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&is_not_smi);
+#else
   __ bind(&is_not_smi);
+#endif
   JumpToFailIfNotHeapNumberOrOddball(masm, src, assumed_input_type(), nullptr);
   __ LoadHeapNumberOrOddballValue(dst, src);
   __ JumpIfNotObjectType(src, InstanceType::HEAP_NUMBER_TYPE, &done,
                          Label::kNear);
   __ Float64SilenceNan(dst);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void CheckedNumberToInt32::SetValueLocationConstraints() {
@@ -2385,17 +2455,29 @@ void CheckedNumberToInt32::GenerateCode(MaglevAssembler* masm,
   Register value = ToRegister(ValueInput());
   Label is_not_smi, done;
   Label* deopt_label = __ GetDeoptLabel(this, DeoptimizeReason::kNotInt32);
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&is_not_smi);
+#endif
   // Check if Smi.
   __ JumpIfNotSmi(value, &is_not_smi, Label::kNear);
   __ SmiToInt32(ToRegister(result()), value);
   __ Jump(&done);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&is_not_smi);
+#else
   __ bind(&is_not_smi);
+#endif
   // Check if Number.
   JumpToFailIfNotHeapNumberOrOddball(masm, value, NodeType::kNumber,
                                      deopt_label);
   __ LoadHeapNumberValue(double_value, value);
   __ TryTruncateDoubleToInt32(ToRegister(result()), double_value, deopt_label);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 namespace {
@@ -2405,19 +2487,31 @@ void EmitTruncateNumberOrOddballToInt32(MaglevAssembler* masm, Register value,
                                         NodeType assumed_input_type,
                                         Label* not_a_number) {
   Label is_not_smi, done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&is_not_smi);
+#endif
   // Check if Smi.
   __ JumpIfNotSmi(value, &is_not_smi, Label::kNear);
   // If Smi, convert to Int32.
   __ SmiToInt32(value);
   __ Jump(&done, Label::kNear);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&is_not_smi);
+#else
   __ bind(&is_not_smi);
+#endif
   JumpToFailIfNotHeapNumberOrOddball(masm, value, assumed_input_type,
                                      not_a_number);
   MaglevAssembler::TemporaryRegisterScope temps(masm);
   DoubleRegister double_value = temps.AcquireScratchDouble();
   __ LoadHeapNumberOrOddballValue(double_value, value);
   __ TruncateDoubleToInt32(result_reg, double_value);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 }  // namespace
@@ -2586,6 +2680,9 @@ void CheckMaps::GenerateCode(MaglevAssembler* masm,
                                       : Label::Distance::kFar;
 
   Label done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+#endif
   if (check_type() == CheckType::kOmitHeapObjectCheck) {
     __ AssertNotSmi(object);
   } else {
@@ -2606,7 +2703,11 @@ void CheckMaps::GenerateCode(MaglevAssembler* masm,
   Handle<Map> last_map = maps().at(map_count - 1).object();
   Label* fail = __ GetDeoptLabel(this, DeoptimizeReason::kWrongMap);
   map_compare.Generate(last_map, kNotEqual, fail);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 int CheckHomomorphicMap::MaxCallStackArgs() const {
@@ -2860,6 +2961,38 @@ void CheckMapsWithMigration::GenerateCode(MaglevAssembler* masm,
 
   bool maps_include_heap_number = compiler::AnyMapIsHeapNumber(maps());
 
+#if V8_TARGET_ARCH_WASM
+  if (__ structured_maglev_active()) {
+    Label map_checks_label, done_label;
+    __ BeginStructuredForwardLabel(&done_label);
+    if (check_type() == CheckType::kOmitHeapObjectCheck) {
+      __ AssertNotSmi(object);
+    } else if (maps_include_heap_number) {
+      __ JumpIfSmi(object, &done_label);
+    } else {
+      __ EmitEagerDeoptIfSmi(this, object, DeoptimizeReason::kWrongMap);
+    }
+    __ BeginStructuredLoopLabel(&map_checks_label);
+    RegisterSnapshot save_registers = register_snapshot();
+    save_registers.live_registers.set(object);
+    save_registers.live_tagged_registers.set(object);
+    size_t map_count = maps().size();
+    MapCompare map_compare(masm, object, maps_.size());
+    for (size_t i = 0; i < map_count; ++i) {
+      map_compare.Generate(maps().at(i).object(), kEqual, &done_label);
+    }
+    Label* deopt = __ GetDeoptLabel(this, DeoptimizeReason::kWrongMap);
+    __ TestInt32AndJumpIfAllClear(
+        FieldMemOperand(map_compare.GetMap(), offsetof(Map, bit_field3_)),
+        Map::Bits3::IsDeprecatedBit::kMask, deopt);
+    __ TryMigrateInstance(map_compare.GetObject(), save_registers, deopt);
+    __ Jump(&map_checks_label);
+    __ EndStructuredLoopLabel(&map_checks_label);
+    __ EndStructuredForwardLabel(&done_label);
+    return;
+  }
+#endif
+
   ZoneLabelRef map_checks(masm), done(masm);
 
   if (check_type() == CheckType::kOmitHeapObjectCheck) {
@@ -2954,6 +3087,9 @@ void CheckMapsWithAlreadyLoadedMap::GenerateCode(MaglevAssembler* masm,
                                       : Label::Distance::kFar;
 
   Label done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+#endif
   size_t map_count = maps().size();
   for (size_t i = 0; i < map_count - 1; ++i) {
     Handle<Map> map_at_i = maps().at(i).object();
@@ -2962,7 +3098,11 @@ void CheckMapsWithAlreadyLoadedMap::GenerateCode(MaglevAssembler* masm,
   Handle<Map> last_map = maps().at(map_count - 1).object();
   Label* fail = __ GetDeoptLabel(this, DeoptimizeReason::kWrongMap);
   __ CompareTaggedAndJumpIf(map, last_map, kNotEqual, fail);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 int MigrateMapIfNeeded::MaxCallStackArgs() const {
@@ -3119,6 +3259,10 @@ void Int32Compare::GenerateCode(MaglevAssembler* masm,
                                 const ProcessingState& state) {
   Register result = ToRegister(this->result());
   Label is_true, end;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&end);
+  __ BeginStructuredForwardLabelIfActive(&is_true);
+#endif
   if (Int32Constant* constant = RightInput().node()->TryCast<Int32Constant>()) {
     int32_t right_value = constant->value();
     __ CompareInt32AndJumpIf(ToRegister(LeftInput()), right_value,
@@ -3134,10 +3278,18 @@ void Int32Compare::GenerateCode(MaglevAssembler* masm,
   __ LoadRoot(result, RootIndex::kFalseValue);
   __ jmp(&end);
   {
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&is_true);
+#else
     __ bind(&is_true);
+#endif
     __ LoadRoot(result, RootIndex::kTrueValue);
   }
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&end);
+#else
   __ bind(&end);
+#endif
 }
 
 void Int32ToBoolean::SetValueLocationConstraints() {
@@ -3149,6 +3301,10 @@ void Int32ToBoolean::GenerateCode(MaglevAssembler* masm,
                                   const ProcessingState& state) {
   Register result = ToRegister(this->result());
   Label is_true, end;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&end);
+  __ BeginStructuredForwardLabelIfActive(&is_true);
+#endif
   __ CompareInt32AndJumpIf(ToRegister(ValueInput()), 0, kNotEqual, &is_true,
                            Label::Distance::kNear);
   // TODO(leszeks): Investigate loading existing materialisations of roots here,
@@ -3156,11 +3312,19 @@ void Int32ToBoolean::GenerateCode(MaglevAssembler* masm,
   __ LoadRoot(result, flip() ? RootIndex::kTrueValue : RootIndex::kFalseValue);
   __ jmp(&end);
   {
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&is_true);
+#else
     __ bind(&is_true);
+#endif
     __ LoadRoot(result,
                 flip() ? RootIndex::kFalseValue : RootIndex::kTrueValue);
   }
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&end);
+#else
   __ bind(&end);
+#endif
 }
 
 void IntPtrToBoolean::SetValueLocationConstraints() {
@@ -3172,6 +3336,10 @@ void IntPtrToBoolean::GenerateCode(MaglevAssembler* masm,
                                    const ProcessingState& state) {
   Register result = ToRegister(this->result());
   Label is_true, end;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&end);
+  __ BeginStructuredForwardLabelIfActive(&is_true);
+#endif
   __ CompareIntPtrAndJumpIf(ToRegister(ValueInput()), 0, kNotEqual, &is_true,
                             Label::Distance::kNear);
   // TODO(leszeks): Investigate loading existing materialisations of roots here,
@@ -3179,11 +3347,19 @@ void IntPtrToBoolean::GenerateCode(MaglevAssembler* masm,
   __ LoadRoot(result, flip() ? RootIndex::kTrueValue : RootIndex::kFalseValue);
   __ jmp(&end);
   {
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&is_true);
+#else
     __ bind(&is_true);
+#endif
     __ LoadRoot(result,
                 flip() ? RootIndex::kFalseValue : RootIndex::kTrueValue);
   }
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&end);
+#else
   __ bind(&end);
+#endif
 }
 
 void Float64Compare::SetValueLocationConstraints() {
@@ -3198,6 +3374,10 @@ void Float64Compare::GenerateCode(MaglevAssembler* masm,
   DoubleRegister right = ToDoubleRegister(RightInput());
   Register result = ToRegister(this->result());
   Label is_false, end;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&end);
+  __ BeginStructuredForwardLabelIfActive(&is_false);
+#endif
   __ CompareFloat64AndJumpIf(left, right,
                              NegateCondition(ConditionForFloat64(operation())),
                              &is_false, &is_false, Label::Distance::kNear);
@@ -3206,10 +3386,18 @@ void Float64Compare::GenerateCode(MaglevAssembler* masm,
   __ LoadRoot(result, RootIndex::kTrueValue);
   __ Jump(&end);
   {
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&is_false);
+#else
     __ bind(&is_false);
+#endif
     __ LoadRoot(result, RootIndex::kFalseValue);
   }
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&end);
+#else
   __ bind(&end);
+#endif
 }
 
 void Float64SameValue::SetValueLocationConstraints() {
@@ -3263,6 +3451,10 @@ void Float64ToBoolean::GenerateCode(MaglevAssembler* masm,
   DoubleRegister double_scratch = temps.AcquireDouble();
   Register result = ToRegister(this->result());
   Label is_false, end;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&end);
+  __ BeginStructuredForwardLabelIfActive(&is_false);
+#endif
 
   __ Move(double_scratch, 0.0);
   __ CompareFloat64AndJumpIf(ToDoubleRegister(ValueInput()), double_scratch,
@@ -3272,11 +3464,19 @@ void Float64ToBoolean::GenerateCode(MaglevAssembler* masm,
   __ LoadRoot(result, flip() ? RootIndex::kFalseValue : RootIndex::kTrueValue);
   __ Jump(&end);
   {
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&is_false);
+#else
     __ bind(&is_false);
+#endif
     __ LoadRoot(result,
                 flip() ? RootIndex::kTrueValue : RootIndex::kFalseValue);
   }
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&end);
+#else
   __ bind(&end);
+#endif
 }
 
 void CheckedHoleyFloat64ToFloat64::SetValueLocationConstraints() {
@@ -3718,9 +3918,16 @@ void StoreFixedDoubleArrayElementT<Derived, value_input_rep>::GenerateCode(
     MaglevAssembler::TemporaryRegisterScope temps(masm);
     Register scratch = temps.Acquire();
     Label done;
+#if V8_TARGET_ARCH_WASM
+    __ BeginStructuredForwardLabelIfActive(&done);
+#endif
     __ JumpIfNotHoleNan(value, scratch, &done);
     __ Move(value, UndefinedNan());
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&done);
+#else
     __ bind(&done);
+#endif
   }
 #endif  // V8_ENABLE_UNDEFINED_DOUBLE
   __ StoreFixedDoubleArrayElement(elements, index, value);
@@ -4512,11 +4719,18 @@ void CheckStringOrOddball::GenerateCode(MaglevAssembler* masm,
   }
 
   Label done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+#endif
   __ JumpIfObjectType(object, InstanceType::ODDBALL_TYPE, &done);
   __ JumpIfNotString(
       object, __ GetDeoptLabel(this, DeoptimizeReason::kNotAStringOrOddball));
 
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void CheckDetectableCallable::SetValueLocationConstraints() {
@@ -4554,6 +4768,9 @@ void CheckJSReceiverOrNullOrUndefined::GenerateCode(
   }
 
   Label done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+#endif
   // Undetectable (document.all) is a JSReceiverOrNullOrUndefined. We already
   // checked for Smis above, so no check needed here.
   __ JumpIfUndetectable(object, scratch, CheckType::kOmitHeapObjectCheck,
@@ -4563,7 +4780,11 @@ void CheckJSReceiverOrNullOrUndefined::GenerateCode(
       __ GetDeoptLabel(
           this, DeoptimizeReason::kNotAJavaScriptObjectOrNullOrUndefined));
   __ Jump(&done);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void CheckNotHole::SetValueLocationConstraints() { UseRegister(ObjectInput()); }
@@ -4608,10 +4829,17 @@ void ConvertHoleToUndefined::SetValueLocationConstraints() {
 void ConvertHoleToUndefined::GenerateCode(MaglevAssembler* masm,
                                           const ProcessingState& state) {
   Label done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+#endif
   DCHECK_EQ(ToRegister(ObjectInput()), ToRegister(result()));
   __ JumpIfNotRoot(ToRegister(ObjectInput()), RootIndex::kTheHoleValue, &done);
   __ LoadRoot(ToRegister(result()), RootIndex::kUndefinedValue);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 int ConvertReceiver::MaxCallStackArgs() const {
@@ -4713,6 +4941,10 @@ void CheckConstructResult::GenerateCode(MaglevAssembler* masm,
   // of the receiver and use the result; see ECMA-262 section 13.2.2-7
   // on page 74.
   Label done, use_receiver;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&use_receiver);
+#endif
 
   // If the result is undefined, we'll use the implicit receiver.
   __ JumpIfRoot(construct_result, RootIndex::kUndefinedValue, &use_receiver,
@@ -4726,11 +4958,19 @@ void CheckConstructResult::GenerateCode(MaglevAssembler* masm,
 
   // Throw away the result of the constructor invocation and use the
   // implicit receiver as the result.
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&use_receiver);
+#else
   __ bind(&use_receiver);
+#endif
   Register implicit_receiver = ToRegister(ImplicitReceiverInput());
   __ Move(result_reg, implicit_receiver);
 
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 int CreateObjectLiteral::MaxCallStackArgs() const {
@@ -5087,22 +5327,41 @@ void LogicalNot::GenerateCode(MaglevAssembler* masm,
   if (v8_flags.debug_code) {
     // LogicalNot expects either TrueValue or FalseValue.
     Label next;
+#if V8_TARGET_ARCH_WASM
+    __ BeginStructuredForwardLabelIfActive(&next);
+#endif
     __ JumpIf(__ IsRootConstant(ValueInput(), RootIndex::kFalseValue), &next);
     __ JumpIf(__ IsRootConstant(ValueInput(), RootIndex::kTrueValue), &next);
     __ Abort(AbortReason::kUnexpectedValue);
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&next);
+#else
     __ bind(&next);
+#endif
   }
 
   Label return_false, done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&return_false);
+#endif
   __ JumpIf(__ IsRootConstant(ValueInput(), RootIndex::kTrueValue),
             &return_false);
   __ LoadRoot(ToRegister(result()), RootIndex::kTrueValue);
   __ Jump(&done);
 
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&return_false);
+#else
   __ bind(&return_false);
+#endif
   __ LoadRoot(ToRegister(result()), RootIndex::kFalseValue);
 
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 int LoadNamedGeneric::MaxCallStackArgs() const {
@@ -5256,6 +5515,10 @@ void UpdateJSArrayLength::GenerateCode(MaglevAssembler* masm,
   DCHECK_EQ(length, ToRegister(result()));
 
   Label done, tag_length;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&tag_length);
+#endif
   if (v8_flags.debug_code) {
     __ AssertObjectType(object, JS_ARRAY_TYPE, AbortReason::kUnexpectedValue);
     static_assert(Internals::IsValidSmi(FixedArray::kMaxLength),
@@ -5269,9 +5532,17 @@ void UpdateJSArrayLength::GenerateCode(MaglevAssembler* masm,
   __ SmiTag(length, index);
   __ StoreTaggedSignedField(object, offsetof(JSArray, length_), length);
   __ Jump(&done, Label::kNear);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&tag_length);
+#else
   __ bind(&tag_length);
+#endif
   __ SmiTag(length);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void EnsureWritableFastElements::SetValueLocationConstraints() {
@@ -5307,6 +5578,42 @@ void MaybeGrowFastElements::GenerateCode(MaglevAssembler* masm,
   Register index = ToRegister(IndexInput());
   Register elements_length = ToRegister(ElementsLengthInput());
   DCHECK_EQ(elements, ToRegister(result()));
+
+#if V8_TARGET_ARCH_WASM
+  if (__ structured_maglev_active()) {
+    __ PushRegisterLocal(index);
+    __ PushRegisterLocal(elements_length);
+    __ emit_op(WasmByte::kI32GeU);
+    __ RecordBranchHint(false);
+    __ If();
+    {
+      RegisterSnapshot snapshot = register_snapshot();
+      snapshot.live_registers.clear(elements);
+      snapshot.live_tagged_registers.clear(elements);
+      SaveRegisterStateForCall save_register_state(masm, snapshot);
+      using D = GrowArrayElementsDescriptor;
+      Register smi_index = index;
+      if (index == D::GetRegisterParameter(D::kObject)) {
+        __ SmiTag(elements, index);
+        smi_index = elements;
+      } else {
+        __ SmiTag(index);
+      }
+      if (IsDoubleElementsKind(elements_kind())) {
+        __ CallBuiltin<Builtin::kGrowFastDoubleElements>(object, smi_index);
+      } else {
+        __ CallBuiltin<Builtin::kGrowFastSmiOrObjectElements>(object,
+                                                              smi_index);
+      }
+      save_register_state.DefineSafepoint();
+      __ Move(elements, kReturnRegister0);
+    }
+    __ EmitEagerDeoptIfSmi(this, elements,
+                           DeoptimizeReason::kCouldNotGrowElements);
+    __ End();
+    return;
+  }
+#endif
 
   ZoneLabelRef done(masm);
 
@@ -5670,6 +5977,39 @@ void Int32ToNumber::GenerateCode(MaglevAssembler* masm,
                                  const ProcessingState& state) {
   Register object = ToRegister(result());
   Register value = ToRegister(ValueInput());
+#if V8_TARGET_ARCH_WASM
+  if (__ structured_maglev_active()) {
+    if (force_heap_number()) {
+      MaglevAssembler::TemporaryRegisterScope temps(masm);
+      DoubleRegister double_value = temps.AcquireScratchDouble();
+      __ Int32ToDouble(double_value, value);
+      __ AllocateHeapNumber(register_snapshot(), object, double_value);
+      return;
+    }
+    static_assert(!SmiValuesAre32Bits());
+    __ PushRegisterLocal(value);
+    __ I32Const(1);
+    __ emit_op(WasmByte::kI32Shl);
+    __ PopResultToRegister(w15);
+    __ PushRegisterLocal(w15);
+    __ I32Const(1);
+    __ emit_op(WasmByte::kI32ShrS);
+    __ PushRegisterLocal(value);
+    __ emit_op(WasmByte::kI32Ne);
+    __ RecordBranchHint(false);
+    __ If();
+    {
+      MaglevAssembler::TemporaryRegisterScope temps(masm);
+      DoubleRegister double_value = temps.AcquireScratchDouble();
+      __ Int32ToDouble(double_value, value);
+      __ AllocateHeapNumber(register_snapshot(), object, double_value);
+    }
+    __ Else();
+    __ Move(object, w15);
+    __ End();
+    return;
+  }
+#endif
   ZoneLabelRef done(masm);
   MaglevAssembler::TemporaryRegisterScope temps(masm);
   // Object is not allowed to alias value, because SmiTagInt32AndJumpIfFail will
@@ -5720,9 +6060,28 @@ void Uint32ToNumber::SetValueLocationConstraints() {
 }
 void Uint32ToNumber::GenerateCode(MaglevAssembler* masm,
                                   const ProcessingState& state) {
-  ZoneLabelRef done(masm);
   Register value = ToRegister(ValueInput());
   Register object = ToRegister(result());
+#if V8_TARGET_ARCH_WASM
+  if (__ structured_maglev_active()) {
+    __ PushRegisterLocal(value);
+    __ I32Const(Smi::kMaxValue);
+    __ emit_op(WasmByte::kI32GtU);
+    __ RecordBranchHint(false);
+    __ If();
+    {
+      MaglevAssembler::TemporaryRegisterScope temps(masm);
+      DoubleRegister double_value = temps.AcquireScratchDouble();
+      __ Uint32ToDouble(double_value, value);
+      __ AllocateHeapNumber(register_snapshot(), object, double_value);
+    }
+    __ Else();
+    __ SmiTag(object, value);
+    __ End();
+    return;
+  }
+#endif
+  ZoneLabelRef done(masm);
   // Unlike Int32ToNumber, object is allowed to alias value here (indeed, the
   // code is better if it does). The difference is that Uint32 smi tagging first
   // does a range check, and doesn't clobber `object` on failure.
@@ -5754,9 +6113,35 @@ void IntPtrToNumber::SetValueLocationConstraints() {
 
 void IntPtrToNumber::GenerateCode(MaglevAssembler* masm,
                                   const ProcessingState& state) {
-  ZoneLabelRef done(masm);
   Register value = ToRegister(ValueInput());
   Register object = ToRegister(result());
+#if V8_TARGET_ARCH_WASM
+  if (__ structured_maglev_active()) {
+    static_assert(!SmiValuesAre32Bits());
+    __ PushRegisterLocal(value);
+    __ I32Const(1);
+    __ emit_op(WasmByte::kI32Shl);
+    __ PopResultToRegister(w15);
+    __ PushRegisterLocal(w15);
+    __ I32Const(1);
+    __ emit_op(WasmByte::kI32ShrS);
+    __ PushRegisterLocal(value);
+    __ emit_op(WasmByte::kI32Ne);
+    __ RecordBranchHint(false);
+    __ If();
+    {
+      MaglevAssembler::TemporaryRegisterScope temps(masm);
+      DoubleRegister double_value = temps.AcquireScratchDouble();
+      __ IntPtrToDouble(double_value, value);
+      __ AllocateHeapNumber(register_snapshot(), object, double_value);
+    }
+    __ Else();
+    __ Move(object, w15);
+    __ End();
+    return;
+  }
+#endif
+  ZoneLabelRef done(masm);
   // Unlike Int32ToNumber, object is allowed to alias value here (indeed, the
   // code is better if it does). The difference is that IntPtr smi tagging first
   // does a range check, and doesn't clobber `object` on failure.
@@ -5786,14 +6171,26 @@ void Float64ToTagged::GenerateCode(MaglevAssembler* masm,
   Register object = ToRegister(result());
   Label box, done;
   if (canonicalize_smi()) {
+#if V8_TARGET_ARCH_WASM
+    __ BeginStructuredForwardLabelIfActive(&done);
+    __ BeginStructuredForwardLabelIfActive(&box);
+#endif
     __ TryTruncateDoubleToInt32(object, value, &box);
     __ SmiTagInt32AndJumpIfFail(object, &box);
     __ Jump(&done, Label::kNear);
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&box);
+#else
     __ bind(&box);
+#endif
   }
   __ AllocateHeapNumber(register_snapshot(), object, value);
   if (canonicalize_smi()) {
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&done);
+#else
     __ bind(&done);
+#endif
   }
 }
 
@@ -6303,6 +6700,11 @@ void StringEqual::GenerateCode(MaglevAssembler* masm,
                                const ProcessingState& state) {
   using D = StringEqualDescriptor;
   Label done, if_equal, if_not_equal;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&if_not_equal);
+  __ BeginStructuredForwardLabelIfActive(&if_equal);
+#endif
   Register left = ToRegister(LeftInput());
   Register right = ToRegister(RightInput());
   MaglevAssembler::TemporaryRegisterScope temps(masm);
@@ -6338,14 +6740,26 @@ void StringEqual::GenerateCode(MaglevAssembler* masm,
   masm->DefineLazyDeoptPoint(this->lazy_deopt_info());
   __ Jump(&done, Label::Distance::kNear);
 
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&if_equal);
+#else
   __ bind(&if_equal);
+#endif
   __ LoadRoot(ToRegister(result()), RootIndex::kTrueValue);
   __ Jump(&done, Label::Distance::kNear);
 
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&if_not_equal);
+#else
   __ bind(&if_not_equal);
+#endif
   __ LoadRoot(ToRegister(result()), RootIndex::kFalseValue);
 
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void TaggedEqual::SetValueLocationConstraints() {
@@ -6356,13 +6770,25 @@ void TaggedEqual::SetValueLocationConstraints() {
 void TaggedEqual::GenerateCode(MaglevAssembler* masm,
                                const ProcessingState& state) {
   Label done, if_equal;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&if_equal);
+#endif
   __ CmpTagged(ToRegister(LeftInput()), ToRegister(RightInput()));
   __ JumpIf(kEqual, &if_equal, Label::Distance::kNear);
   __ LoadRoot(ToRegister(result()), RootIndex::kFalseValue);
   __ Jump(&done);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&if_equal);
+#else
   __ bind(&if_equal);
+#endif
   __ LoadRoot(ToRegister(result()), RootIndex::kTrueValue);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void TaggedNotEqual::SetValueLocationConstraints() {
@@ -6373,13 +6799,25 @@ void TaggedNotEqual::SetValueLocationConstraints() {
 void TaggedNotEqual::GenerateCode(MaglevAssembler* masm,
                                   const ProcessingState& state) {
   Label done, if_equal;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&if_equal);
+#endif
   __ CmpTagged(ToRegister(LeftInput()), ToRegister(RightInput()));
   __ JumpIf(kEqual, &if_equal, Label::Distance::kNear);
   __ LoadRoot(ToRegister(result()), RootIndex::kTrueValue);
   __ Jump(&done);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&if_equal);
+#else
   __ bind(&if_equal);
+#endif
   __ LoadRoot(ToRegister(result()), RootIndex::kFalseValue);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 int TestInstanceOf::MaxCallStackArgs() const {
@@ -6422,15 +6860,32 @@ void TestTypeOf::GenerateCode(MaglevAssembler* masm,
 #endif
   Register object = ToRegister(ValueInput());
   Label is_true, is_false, done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&is_false);
+  __ BeginStructuredForwardLabelIfActive(&is_true);
+#endif
   __ TestTypeOf(object, literal_, &is_true, Label::Distance::kNear, true,
                 &is_false, Label::Distance::kNear, false);
   // Fallthrough into true.
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&is_true);
+#else
   __ bind(&is_true);
+#endif
   __ LoadRoot(ToRegister(result()), RootIndex::kTrueValue);
   __ Jump(&done, Label::Distance::kNear);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&is_false);
+#else
   __ bind(&is_false);
+#endif
   __ LoadRoot(ToRegister(result()), RootIndex::kFalseValue);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void ToBoolean::SetValueLocationConstraints() {
@@ -6443,15 +6898,32 @@ void ToBoolean::GenerateCode(MaglevAssembler* masm,
   Register return_value = ToRegister(result());
   Label done;
   ZoneLabelRef object_is_true(masm), object_is_false(masm);
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(*object_is_false);
+  __ BeginStructuredForwardLabelIfActive(*object_is_true);
+#endif
   // TODO(leszeks): We're likely to be calling this on an existing boolean --
   // maybe that's a case we should fast-path here and reuse that boolean value?
   __ ToBoolean(object, check_type(), object_is_true, object_is_false, true);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(*object_is_true);
+#else
   __ bind(*object_is_true);
+#endif
   __ LoadRoot(return_value, RootIndex::kTrueValue);
   __ Jump(&done);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(*object_is_false);
+#else
   __ bind(*object_is_false);
+#endif
   __ LoadRoot(return_value, RootIndex::kFalseValue);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void ToBooleanLogicalNot::SetValueLocationConstraints() {
@@ -6464,13 +6936,30 @@ void ToBooleanLogicalNot::GenerateCode(MaglevAssembler* masm,
   Register return_value = ToRegister(result());
   Label done;
   ZoneLabelRef object_is_true(masm), object_is_false(masm);
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(*object_is_false);
+  __ BeginStructuredForwardLabelIfActive(*object_is_true);
+#endif
   __ ToBoolean(object, check_type(), object_is_true, object_is_false, true);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(*object_is_true);
+#else
   __ bind(*object_is_true);
+#endif
   __ LoadRoot(return_value, RootIndex::kFalseValue);
   __ Jump(&done);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(*object_is_false);
+#else
   __ bind(*object_is_false);
+#endif
   __ LoadRoot(return_value, RootIndex::kTrueValue);
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 int ToName::MaxCallStackArgs() const {
@@ -6962,6 +7451,9 @@ void CheckNumber::SetValueLocationConstraints() { UseRegister(ValueInput()); }
 void CheckNumber::GenerateCode(MaglevAssembler* masm,
                                const ProcessingState& state) {
   Label done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+#endif
   MaglevAssembler::TemporaryRegisterScope temps(masm);
   Register scratch = temps.AcquireScratch();
   Register value = ToRegister(ValueInput());
@@ -6985,7 +7477,11 @@ void CheckNumber::GenerateCode(MaglevAssembler* masm,
         value, RootIndex::kHeapNumberMap, scratch, kNotEqual,
         DeoptimizeReason::kNotANumber, this);
   }
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void CheckedInternalizedString::SetValueLocationConstraints() {
@@ -8655,16 +9151,28 @@ void TestUndetectable::GenerateCode(MaglevAssembler* masm,
   Register scratch = temps.Acquire();
 
   Label return_false, done;
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&return_false);
+#endif
   __ JumpIfNotUndetectable(object, scratch, check_type(), &return_false,
                            Label::kNear);
 
   __ LoadRoot(return_value, RootIndex::kTrueValue);
   __ Jump(&done, Label::kNear);
 
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&return_false);
+#else
   __ bind(&return_false);
+#endif
   __ LoadRoot(return_value, RootIndex::kFalseValue);
 
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 void BranchIfJSReceiver::SetValueLocationConstraints() {
@@ -8709,6 +9217,31 @@ void Switch::GenerateCode(MaglevAssembler* masm, const ProcessingState& state) {
 
 void HandleNoHeapWritesInterrupt::GenerateCode(MaglevAssembler* masm,
                                                const ProcessingState& state) {
+#if V8_TARGET_ARCH_WASM
+  if (__ structured_maglev_active()) {
+    if (v8_flags.verify_write_barriers) {
+      __ ResetLastYoungAllocation();
+    }
+    MaglevAssembler::TemporaryRegisterScope temps(masm);
+    Register scratch = temps.AcquireScratch();
+    MemOperand check = __ ExternalReferenceAsOperand(
+        ExternalReference::address_of_no_heap_write_interrupt_request(
+            masm->isolate()),
+        scratch);
+    __ LoadByte(scratch, check);
+    __ PushRegisterLocal(scratch);
+    __ RecordBranchHint(false);
+    __ If();
+    {
+      SaveRegisterStateForCall save_register_state(masm, register_snapshot());
+      __ Move(kContextRegister, masm->native_context().object());
+      __ CallRuntime(Runtime::kHandleNoHeapWritesInterrupts, 0);
+      save_register_state.DefineSafepointWithLazyDeopt(lazy_deopt_info());
+    }
+    __ End();
+    return;
+  }
+#endif
   ZoneLabelRef done(masm);
   Label* deferred = __ MakeDeferredCode(
       [](MaglevAssembler* masm, ZoneLabelRef done, Node* node) {

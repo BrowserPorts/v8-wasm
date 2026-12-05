@@ -246,8 +246,10 @@ void BaselineAssembler::CallBuiltin(Builtin builtin) {
   __ PushUniformBuiltinArgs();
   __ CallBuiltin(builtin);
   __ PopResultToRegister(kReturnRegister0);
-  __ GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
-  __ PopResultToRegister(kReturnRegister1);
+  if (Builtins::CallInterfaceDescriptorFor(builtin).GetReturnCount() > 1) {
+    __ GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+    __ PopResultToRegister(kReturnRegister1);
+  }
 }
 
 void BaselineAssembler::TailCallBuiltin(Builtin builtin) {
@@ -310,18 +312,31 @@ struct PushAllHelper<Arg, Args...> {
 template <>
 struct PushAllHelper<interpreter::RegisterList> {
   static int Push(BaselineAssembler* basm, interpreter::RegisterList list) {
-    for (int reg_index = 0; reg_index < list.register_count(); ++reg_index) {
-      PushAllHelper<interpreter::Register>::Push(basm, list[reg_index]);
+    const int count = list.register_count();
+    if (count == 0) return 0;
+    MacroAssembler* masm = basm->masm();
+    masm->Move(w15, kStackPointerRegister);
+    masm->SubImm(w15, w15, count * kSystemPointerSize);
+    masm->Move(kStackPointerRegister, w15);
+    for (int reg_index = 0; reg_index < count; ++reg_index) {
+      masm->LoadWord(w14, basm->RegisterFrameOperand(list[reg_index]));
+      masm->StoreWord(w15, (count - 1 - reg_index) * kSystemPointerSize, w14);
     }
-    return list.register_count();
+    return count;
   }
   static int PushReverse(BaselineAssembler* basm,
                          interpreter::RegisterList list) {
-    for (int reg_index = list.register_count() - 1; reg_index >= 0;
-         --reg_index) {
-      PushAllHelper<interpreter::Register>::Push(basm, list[reg_index]);
+    const int count = list.register_count();
+    if (count == 0) return 0;
+    MacroAssembler* masm = basm->masm();
+    masm->Move(w15, kStackPointerRegister);
+    masm->SubImm(w15, w15, count * kSystemPointerSize);
+    masm->Move(kStackPointerRegister, w15);
+    for (int reg_index = 0; reg_index < count; ++reg_index) {
+      masm->LoadWord(w14, basm->RegisterFrameOperand(list[reg_index]));
+      masm->StoreWord(w15, reg_index * kSystemPointerSize, w14);
     }
-    return list.register_count();
+    return count;
   }
 };
 

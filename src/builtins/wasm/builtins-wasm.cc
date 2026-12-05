@@ -1036,8 +1036,8 @@ void GenerateInterpreterDispatch(MacroAssembler* masm) {
   __ LoadWord(kJavaScriptCallCodeStartRegister, w5, 0);
   __ TryTable(WasmValType::kVoid, Assembler::CatchKind::kCatch,
               wasm_builtin_abi::kExceptionTagIndex, 0);
-  __ PushUniformBuiltinArgs();
-  __ CallBuiltinEntry(kJavaScriptCallCodeStartRegister);
+  __ PushBytecodeHandlerArgs();
+  __ CallBytecodeHandlerEntry(kJavaScriptCallCodeStartRegister);
   __ PopResultToRegister(kReturnRegister0);
   __ End();
   LoadBytecodeArrayAndOffsetFromFrame(masm);
@@ -2892,22 +2892,25 @@ void CallCFunctionAt(MacroAssembler* masm, ExternalReference function,
 }
 
 void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
-  constexpr int kSavedGpSize = kNumRegs * kSystemPointerSize;
-  constexpr int kSavedSize = kSavedGpSize + kNumRegs * kDoubleSize;
+  constexpr int kSavedGpSize = wasm_builtin_abi::kDeoptSavedGpSize;
+  constexpr int kSavedSize = wasm_builtin_abi::kDeoptSavedSize;
   const Register deoptimizer = w10;
   const Register stop_fp = w9;
   const Register index = w8;
   const Register count = w7;
   const Register frame = w6;
 
+  // Caller already spilled non-param GP (w14..) and FP (d7..) registers into
+  // [SP - kSavedSize .. SP) via SpillNonParamRegistersForDeopt(). Only store
+  // the incoming uniform parameter registers here so we preserve those slots.
   __ SubImm(kStackPointerRegister, kStackPointerRegister, kSavedSize);
-  for (int code = 0; code < kNumRegs; ++code) {
+  for (int code = 0; code < V8_WASM_UNIFORM_GP_PARAMETER_COUNT; ++code) {
     const Register reg = Register::from_code(code);
     if (reg == kStackPointerRegister) continue;
     __ StoreSystemPointer(kStackPointerRegister, code * kSystemPointerSize,
                           reg);
   }
-  for (int code = 0; code < kNumRegs; ++code) {
+  for (int code = 0; code < V8_WASM_UNIFORM_FP_PARAMETER_COUNT; ++code) {
     __ StoreFp(kStackPointerRegister, kSavedGpSize + code * kDoubleSize,
                DoubleRegister::from_code(code), WasmByte::kF64Store, 3);
   }
@@ -2931,13 +2934,13 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
                                    ExternalReference::isolate_address());
 #if V8_ENABLE_WEBASSEMBLY
   __ SubImm(kStackPointerRegister, kStackPointerRegister,
-            kNumRegs * kSimd128Size);
+            kNumDoubleRegs * kSimd128Size);
 #endif
   CallCFunctionAt(masm, ExternalReference::new_deoptimizer_function(), 5,
                   MachineType::Pointer());
 #if V8_ENABLE_WEBASSEMBLY
   __ AddImm(kStackPointerRegister, kStackPointerRegister,
-            kNumRegs * kSimd128Size);
+            kNumDoubleRegs * kSimd128Size);
 #endif
   __ Move(deoptimizer, kReturnRegister0);
 
@@ -2949,7 +2952,7 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
         frame, FrameDescription::registers_offset() + code * kSystemPointerSize,
         w15);
   }
-  for (int code = 0; code < kNumRegs; ++code) {
+  for (int code = 0; code < kNumDoubleRegs; ++code) {
     __ LoadFp(kScratchDoubleReg, kStackPointerRegister,
               kSavedGpSize + code * kDoubleSize, WasmByte::kF64Load, 3);
     __ StoreFp(
@@ -2967,12 +2970,13 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
                        w14.code() * kSystemPointerSize);
   TestCondition(masm, w14, WasmByte::kI32Ne, 0);
   __ If(WasmValType::kVoid);
-  for (int code = 0; code < kNumRegs; ++code) {
+  for (int code = 0; code < kNumDoubleRegs; ++code) {
     __ PushRegisterLocal(w14);
     __ I32Const(1 << code);
     __ emit_op(WasmByte::kI32And);
     __ If(WasmValType::kVoid);
-    const int src_offset = -kNumRegs * kSimd128Size + code * kSimd128Size;
+    const int src_offset =
+        -kNumDoubleRegs * kSimd128Size + code * kSimd128Size;
     const int dst_offset =
         FrameDescription::simd128_registers_offset() + code * kSimd128Size;
     __ Load(w15, kStackPointerRegister, src_offset, WasmByte::kI64Load, 2,
@@ -3198,7 +3202,7 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   LoadDeoptLoopState(masm, w15, wasm_frame_slot);
   TestCondition(masm, w15, WasmByte::kI32Ne, 0);
   __ If(WasmValType::kVoid);
-  for (int code = 0; code < kNumRegs; ++code) {
+  for (int code = 0; code < kNumDoubleRegs; ++code) {
     __ LoadFp(
         DoubleRegister::from_code(code), w15,
         FrameDescription::simd128_registers_offset() + code * kSimd128Size,

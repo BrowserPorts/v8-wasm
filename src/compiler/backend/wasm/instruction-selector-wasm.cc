@@ -95,20 +95,46 @@ void VisitRRO(InstructionSelector* selector, ArchOpcode opcode, OpIndex node) {
                  g.UseRegisterOrImmediate(op.input(1)));
 }
 
+void EmitWasmWithContinuation(InstructionSelector* selector,
+                              InstructionCode opcode, size_t output_count,
+                              InstructionOperand* outputs, size_t input_count,
+                              InstructionOperand* inputs,
+                              FlagsContinuation* cont) {
+  if (!cont->IsSelect()) {
+    selector->EmitWithContinuation(opcode, output_count, outputs, input_count,
+                                   inputs, cont);
+    return;
+  }
+  WasmOperandGenerator g(selector);
+  InstructionOperand all_inputs[6];
+  DCHECK_LE(input_count + 2, arraysize(all_inputs));
+  for (size_t i = 0; i < input_count; ++i) {
+    all_inputs[i] = inputs[i];
+  }
+  all_inputs[input_count++] = g.UseRegisterAtEnd(cont->true_value());
+  all_inputs[input_count++] = g.UseRegisterAtEnd(cont->false_value());
+  selector->EmitWithContinuation(opcode, output_count, outputs, input_count,
+                                 all_inputs, cont);
+}
+
 void VisitWordCompare(InstructionSelector* selector, OpIndex node,
                       FlagsContinuation* cont) {
   WasmOperandGenerator g(selector);
   const ComparisonOp& cmp = selector->Get(node).Cast<ComparisonOp>();
-  selector->EmitWithContinuation(kWasmCmp, g.UseRegister(cmp.left()),
-                                 g.UseRegisterOrImmediate(cmp.right()), cont);
+  InstructionOperand inputs[] = {g.UseRegister(cmp.left()),
+                                 g.UseRegisterOrImmediate(cmp.right())};
+  EmitWasmWithContinuation(selector, kWasmCmp, 0, nullptr, arraysize(inputs),
+                           inputs, cont);
 }
 
 void VisitFloatCompare(InstructionSelector* selector, ArchOpcode opcode,
                        OpIndex node, FlagsContinuation* cont) {
   WasmOperandGenerator g(selector);
   const ComparisonOp& cmp = selector->Get(node).Cast<ComparisonOp>();
-  selector->EmitWithContinuation(opcode, g.UseRegister(cmp.left()),
-                                 g.UseRegister(cmp.right()), cont);
+  InstructionOperand inputs[] = {g.UseRegister(cmp.left()),
+                                 g.UseRegister(cmp.right())};
+  EmitWasmWithContinuation(selector, opcode, 0, nullptr, arraysize(inputs),
+                           inputs, cont);
 }
 
 void VisitBinopWithOverflow(InstructionSelector* selector, OpIndex node,
@@ -116,10 +142,10 @@ void VisitBinopWithOverflow(InstructionSelector* selector, OpIndex node,
   WasmOperandGenerator g(selector);
   const Operation& op = selector->Get(node);
   InstructionOperand inputs[] = {g.UseRegister(op.input(0)),
-                                 g.UseRegister(op.input(1))};
+                                 g.UseRegisterOrImmediate(op.input(1))};
   InstructionOperand outputs[] = {g.DefineAsRegister(node)};
-  selector->EmitWithContinuation(opcode, arraysize(outputs), outputs,
-                                 arraysize(inputs), inputs, cont);
+  EmitWasmWithContinuation(selector, opcode, arraysize(outputs), outputs,
+                           arraysize(inputs), inputs, cont);
 }
 
 void VisitBinopWithOverflow(InstructionSelector* selector, OpIndex node,
@@ -255,11 +281,7 @@ void VisitStoreWithWriteBarrier(InstructionSelector* selector, OpIndex node,
                      RecordWriteModeField::encode(record_write_mode);
   }
   code |= AddressingModeField::encode(mode);
-  InstructionOperand temps[] = {
-      g.TempRegister(WriteBarrierDescriptor::ObjectRegister()),
-      g.TempRegister(WriteBarrierDescriptor::SlotAddressRegister())};
-  selector->Emit(code, 0, nullptr, input_count, inputs, arraysize(temps),
-                 temps);
+  selector->Emit(code, 0, nullptr, input_count, inputs);
 }
 
 void VisitWord32AtomicPair(InstructionSelector* selector, OpIndex node,
@@ -658,7 +680,9 @@ void InstructionSelector::VisitStackPointerGreaterThan(
       kArchStackPointerGreaterThan |
       StackCheckField::encode(static_cast<StackCheckKind>(op.kind));
   WasmOperandGenerator g(this);
-  EmitWithContinuation(opcode, g.UseRegister(op.stack_limit()), cont);
+  InstructionOperand inputs[] = {g.UseRegister(op.stack_limit())};
+  EmitWasmWithContinuation(this, opcode, 0, nullptr, arraysize(inputs), inputs,
+                           cont);
 }
 
 void InstructionSelector::VisitWordCompareZero(OpIndex user, OpIndex value,
@@ -722,7 +746,9 @@ void InstructionSelector::VisitWordCompareZero(OpIndex user, OpIndex value,
   }
 
   WasmOperandGenerator g(this);
-  EmitWithContinuation(kWasmCmpZero, g.UseRegister(value), cont);
+  InstructionOperand inputs[] = {g.UseRegister(value)};
+  EmitWasmWithContinuation(this, kWasmCmpZero, 0, nullptr, arraysize(inputs),
+                           inputs, cont);
 }
 
 void InstructionSelector::VisitSwitch(OpIndex node, const SwitchInfo& sw) {
@@ -1473,7 +1499,7 @@ bool InstructionSelector::IsTailCallAddressImmediate() { return true; }
 void InstructionSelector::AddOutputToSelectContinuation(OperandGenerator* g,
                                                         int first_input_index,
                                                         OpIndex node) {
-  UNREACHABLE();
+  continuation_outputs_.push_back(g->DefineAsRegister(node));
 }
 
 MachineOperatorBuilder::Flags
@@ -1486,7 +1512,12 @@ InstructionSelector::SupportedMachineOperatorFlags() {
          MachineOperatorBuilder::kFloat64RoundTruncate |
          MachineOperatorBuilder::kFloat32RoundTiesEven |
          MachineOperatorBuilder::kFloat64RoundTiesEven |
+         MachineOperatorBuilder::kFloat64MinMax |
+         MachineOperatorBuilder::kWord32Select |
+         MachineOperatorBuilder::kFloat32Select |
+         MachineOperatorBuilder::kFloat64Select |
          MachineOperatorBuilder::kWord32ShiftIsSafe |
+         MachineOperatorBuilder::kSatConversionIsSafe |
          MachineOperatorBuilder::kWord32Ctz |
          MachineOperatorBuilder::kWord32Popcnt |
          MachineOperatorBuilder::kWord32Rol;

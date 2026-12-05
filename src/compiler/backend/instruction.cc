@@ -911,11 +911,25 @@ void InstructionSequence::ValidateSSA() const {
 
 void InstructionSequence::ComputeAssemblyOrder() {
   int ao = 0;
-  RpoNumber invalid = RpoNumber::Invalid();
 
   ao_blocks_ = zone()->AllocateArray<InstructionBlocks>(1);
   new (ao_blocks_) InstructionBlocks(zone());
   ao_blocks_->reserve(instruction_blocks_->size());
+
+#if V8_TARGET_ARCH_WASM
+  // On Wasm, moving deferred blocks to the end or rotating loops turns
+  // forward edges into backward Assembly Order edges, causing
+  // MacroAssembler::BeginBlockGraph to misclassify merge points as
+  // irreducible loops and fall back to EmitDispatchScaffold. Keep strict RPO
+  // order so backward edges are exclusively real loop back-edges; the host
+  // Wasm engine lays out cold paths using metadata.code.branch_hint.
+  for (InstructionBlock* const block : *instruction_blocks_) {
+    DCHECK_NOT_NULL(block);
+    block->set_ao_number(RpoNumber::FromInt(ao++));
+    ao_blocks_->push_back(block);
+  }
+#else
+  RpoNumber invalid = RpoNumber::Invalid();
 
   // Place non-deferred blocks.
   for (InstructionBlock* const block : *instruction_blocks_) {
@@ -971,6 +985,7 @@ void InstructionSequence::ComputeAssemblyOrder() {
       ao_blocks_->push_back(block);
     }
   }
+#endif
   DCHECK_EQ(instruction_blocks_->size(), ao);
 }
 
