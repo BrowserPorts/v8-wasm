@@ -1,0 +1,17 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "@browser-ports/v8-wasm",
+  "entryPoints": [
+    "src/index.ts",
+    "src/jsc/index.ts",
+    "src/shadowrealm-polyfill/index.ts",
+    "src/ses/index.ts",
+    "src/realm-sandbox/index.ts"
+  ],
+  "tsconfig": "tsconfig.json",
+  "excludePrivate": true,
+  "excludeProtected": true,
+  "excludeInternal": true,
+  "includeVersion": false,
+  "json": ".typedoc/api.json"
+}

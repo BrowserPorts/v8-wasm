@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "paths": {
+      "@ferrochrome/v8/shadowrealm-polyfill": ["../wasm-ts-api/src/shadowrealm-polyfill/index.ts"],
+      "@ferrochrome/v8/jsc": ["../wasm-ts-api/src/jsc/index.ts"],
+      "@ferrochrome/v8/ses": ["../wasm-ts-api/src/ses/index.ts"],
+      "@ferrochrome/v8/realm-sandbox": ["../wasm-ts-api/src/realm-sandbox/index.ts"],
+      "@ferrochrome/v8": ["../wasm-ts-api/src/index.ts"],
+      "@browser-ports/v8-wasm/shadowrealm-polyfill": ["../wasm-ts-api/src/shadowrealm-polyfill/index.ts"],
+      "@browser-ports/v8-wasm/jsc": ["../wasm-ts-api/src/jsc/index.ts"],
+      "@browser-ports/v8-wasm/ses": ["../wasm-ts-api/src/ses/index.ts"],
+      "@browser-ports/v8-wasm": ["../wasm-ts-api/src/index.ts"]
+    },
+    "lib": ["ESNext", "DOM", "DOM.Iterable", "WebWorker"],
+    "jsx": "preserve",
+    "jsxImportSource": "solid-js",
+    "strict": true,
+    "noUnusedLocals": false,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": false,
+    "types": ["vite/client", "unplugin-icons/types/solid"],
+    "allowJs": true,
+    "noEmit": true
+  },
+  "include": ["src", "vite-plugin-v8.ts", "vite.config.ts"],
+  "exclude": ["src/samples/hello_world.ts", "src/samples/process.ts", "src/samples/shell.ts"]
+}

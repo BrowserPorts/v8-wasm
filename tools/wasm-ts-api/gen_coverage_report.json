@@ -1,0 +1,124 @@
+{
+  "total_classes": 230,
+  "total_enums": 93,
+  "bound_methods": 1033,
+  "skipped_methods": 322,
+  "total_exports": 1142,
+  "coverage_pct": 76.2,
+  "upstream_docs": {
+    "classes_documented": 172,
+    "classes_total": 230,
+    "classes_pct": 74.8,
+    "enums_documented": 51,
+    "enums_total": 93,
+    "enums_pct": 54.8,
+    "enum_members_documented": 119,
+    "enum_members_total": 580,
+    "enum_members_pct": 20.5,
+    "methods_documented": 713,
+    "methods_total": 1033,
+    "methods_pct": 69.0
+  },
+  "top_skip_reasons": [
+    [
+      "param:std::unique_ptr<Task>",
+      10
+    ],
+    [
+      "param:ContextId",
+      8
+    ],
+    [
+      "param:FunctionCallback",
+      6
+    ],
+    [
+      "ret:SnapshotObjectId",
+      5
+    ],
+    [
+      "param:const PersistentBase<Object> &",
+      5
+    ],
+    [
+      "ret:CpuProfilingResult",
+      4
+    ],
+    [
+      "param:GCCallback",
+      4
+    ],
+    [
+      "param:GCCallbackWithData",
+      4
+    ],
+    [
+      "param:MicrotasksCompletedCallbackWithData",
+      4
+    ],
+    [
+      "param:AccessorNameGetterCallback",
+      4
+    ],
+    [
+      "ret:StringView",
+      4
+    ],
+    [
+      "param:std::unique_ptr<StringBuffer>",
+      4
+    ],
+    [
+      "param:bool *",
+      3
+    ],
+    [
+      "ret:const char **",
+      3
+    ],
+    [
+      "ret:Location",
+      3
+    ],
+    [
+      "param:MessageCallback",
+      3
+    ],
+    [
+      "ret:IsolateGroup",
+      3
+    ],
+    [
+      "param:cppgc::Visitor *",
+      3
+    ],
+    [
+      "param:const BasicTracedReference<Object> &",
+      3
+    ],
+    [
+      "param:size_t *",
+      3
+    ],
+    [
+      "param:std::span<const uint8_t>",
+      3
+    ],
+    [
+      "param:v8::BackingStore::DeleterCallback",
+      2
+    ],
+    [
+      "ret:PageAllocator *",
+      2
+    ],
+    [
+      "param:int *",
+      2
+    ],
+    [
+      "ret:std::vector<int>",
+      2
+    ]
+  ]
+}

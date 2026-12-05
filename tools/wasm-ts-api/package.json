@@ -1,0 +1,39 @@
+{
+  "name": "@ferrochrome/v8",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./jsc": {
+      "types": "./dist/jsc/index.d.ts",
+      "import": "./dist/jsc/index.js"
+    },
+    "./shadowrealm-polyfill": {
+      "types": "./dist/shadowrealm-polyfill/index.d.ts",
+      "import": "./dist/shadowrealm-polyfill/index.js"
+    },
+    "./ses": {
+      "types": "./dist/ses/index.d.ts",
+      "import": "./dist/ses/index.js"
+    },
+    "./realm-sandbox": {
+      "types": "./dist/realm-sandbox/index.d.ts",
+      "import": "./dist/realm-sandbox/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "docs:typedoc": "typedoc --options typedoc.json",
+    "docs:generate": "typedoc --options typedoc.json && bun scripts/typedoc-to-fumadocs.ts"
+  },
+  "devDependencies": {
+    "typedoc": "^0.28.20",
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en" class="root t-mocha a-mauve" data-flavor="mocha" data-accent="mauve">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+    <meta name="theme-color" content="#181825" />
+    <link rel="icon" href="data:," />
+    <title>V8 Playground</title>
+    <script>
+      (function () {
+        var FLAVORS = {
+          mocha: "#181825",
+          macchiato: "#1e2030",
+          frappe: "#292c3c",
+          latte: "#e6e9ef",
+        };
+        var ACCENTS = {
+          rosewater: 1,
+          flamingo: 1,
+          pink: 1,
+          mauve: 1,
+          red: 1,
+          maroon: 1,
+          peach: 1,
+          yellow: 1,
+          green: 1,
+          teal: 1,
+          sky: 1,
+          sapphire: 1,
+          blue: 1,
+          lavender: 1,
+        };
+        var params = new URLSearchParams(location.search);
+        var qFlavor = params.get("flavor");
+        var qAccent = params.get("accent");
+        var embed = params.get("embed");
+        var savedFlavor = null;
+        var savedAccent = null;
+        try {
+          savedFlavor = localStorage.getItem("v8pg.flavor");
+          savedAccent = localStorage.getItem("v8pg.accent");
+        } catch (e) {}
+        var flavor =
+          (qFlavor && FLAVORS[qFlavor] && qFlavor) ||
+          (savedFlavor && FLAVORS[savedFlavor] && savedFlavor) ||
+          "mocha";
+        var accent =
+          (qAccent && ACCENTS[qAccent] && qAccent) ||
+          (savedAccent && ACCENTS[savedAccent] && savedAccent) ||
+          "mauve";
+        var el = document.documentElement;
+        el.className = "root t-" + flavor + " a-" + accent;
+        el.dataset.flavor = flavor;
+        el.dataset.accent = accent;
+        if (embed === "1" || embed === "true") el.dataset.embed = "1";
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", FLAVORS[flavor]);
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/index.tsx"></script>
+  </body>
+</html>
