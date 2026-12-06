@@ -1054,6 +1054,13 @@ void CodeGenerator::AssembleBlockEntry(const InstructionBlock* block) {
     if (__ control_depth() == 0) {
       if (info()->code_kind() == CodeKind::BYTECODE_HANDLER) {
         __ EmitBytecodeHandlerPrologue();
+      } else if (info()->code_kind() == CodeKind::BUILTIN &&
+                 MacroAssembler::IsFp1Builtin(info()->builtin())) {
+        __ EmitFp1BuiltinPrologue(
+            MacroAssembler::Fp1BuiltinParamRegister(info()->builtin()));
+      } else if (info()->code_kind() == CodeKind::BUILTIN &&
+                 MacroAssembler::IsWriteBarrierBuiltin(info()->builtin())) {
+        __ EmitWriteBarrierPrologue();
       } else {
         __ EmitUniformPrologue();
       }
@@ -1234,13 +1241,26 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RpoNumber handler = begin_call();
       if (HasImmediateInput(instr, 0)) {
         Builtin builtin = builtin_target();
-        __ PushUniformBuiltinArgs();
+        __ PushBuiltinArgs(builtin);
         __ CallBuiltin(builtin);
       } else {
         LoadCodeEntrypoint(masm(), i.InputRegister(0), w15);
-        const int return_address = __ PublishReturnAddress();
-        __ CallEntryFast(w15);
-        __ BindReturnAddress(return_address);
+        const uint32_t fp_abi =
+            static_cast<uint32_t>(AddressingModeField::decode(instr->opcode()));
+        if (fp_abi != 0) {
+          __ PushUniformBuiltinArgs();
+          __ PushDoubleRegisterLocal(
+              DoubleRegister::from_code(static_cast<int>(fp_abi - 1)));
+          const int return_address = __ PublishReturnAddress();
+          __ PushRegisterLocal(w15);
+          __ Assembler::CallIndirect(wasm_builtin_abi::kFp1BuiltinTypeIndex,
+                                     wasm_builtin_abi::kFunctionTableIndex);
+          __ BindReturnAddress(return_address);
+        } else {
+          const int return_address = __ PublishReturnAddress();
+          __ CallEntryFast(w15);
+          __ BindReturnAddress(return_address);
+        }
       }
       RecordCallPosition(instr);
       AssembleCallResults(masm(), instr);
@@ -1253,8 +1273,21 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       DCHECK(!HasImmediateInput(instr, 0));
       RpoNumber handler = begin_call();
       LoadEntryFromBuiltinIndex(masm(), i.InputRegister(0), w15);
-      __ PushUniformBuiltinArgs();
-      __ CallBuiltinEntry(w15);
+      const uint32_t fp_abi =
+          static_cast<uint32_t>(AddressingModeField::decode(instr->opcode()));
+      if (fp_abi != 0) {
+        __ PushUniformBuiltinArgs();
+        __ PushDoubleRegisterLocal(
+            DoubleRegister::from_code(static_cast<int>(fp_abi - 1)));
+        const int return_address = __ PublishReturnAddress();
+        __ PushRegisterLocal(w15);
+        __ Assembler::CallIndirect(wasm_builtin_abi::kFp1BuiltinTypeIndex,
+                                   wasm_builtin_abi::kFunctionTableIndex);
+        __ BindReturnAddress(return_address);
+      } else {
+        __ PushUniformBuiltinArgs();
+        __ CallBuiltinEntry(w15);
+      }
       RecordCallPosition(instr);
       AssembleCallResults(masm(), instr);
       end_call(handler);
@@ -1265,11 +1298,23 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArchTailCallCodeObject: {
       if (HasImmediateInput(instr, 0)) {
         Builtin builtin = builtin_target();
-        __ PushUniformBuiltinArgs();
+        __ PushBuiltinArgs(builtin);
         __ TailCallBuiltin(builtin);
       } else {
         LoadCodeEntrypoint(masm(), i.InputRegister(0), w15);
-        __ TailCallEntryFast(w15);
+        const uint32_t fp_abi =
+            static_cast<uint32_t>(AddressingModeField::decode(instr->opcode()));
+        if (fp_abi != 0) {
+          __ PushUniformBuiltinArgs();
+          __ PushDoubleRegisterLocal(
+              DoubleRegister::from_code(static_cast<int>(fp_abi - 1)));
+          __ PushRegisterLocal(w15);
+          __ Assembler::ReturnCallIndirect(
+              wasm_builtin_abi::kFp1BuiltinTypeIndex,
+              wasm_builtin_abi::kFunctionTableIndex);
+        } else {
+          __ TailCallEntryFast(w15);
+        }
       }
       frame_access_state()->ClearSPDelta();
       frame_access_state()->SetFrameAccessToDefault();
@@ -1294,19 +1339,30 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RpoNumber handler = begin_call();
       Register target = w15;
       bool builtin_entry = false;
+      Builtin stub_builtin = Builtin::kNoBuiltinId;
       if (HasImmediateInput(instr, 0)) {
         DCHECK_EQ(arch_opcode, kArchCallWasmFunction);
         const Constant constant = i.ToConstant(instr->InputAt(0));
         LoadWasmCallTarget(masm(), constant, target);
         builtin_entry = IsWasmStubCall(constant);
+        if (builtin_entry) {
+          const Address address = static_cast<Address>(
+              constant.type() == Constant::kInt64 ? constant.ToInt64()
+                                                  : constant.ToInt32());
+          stub_builtin = Builtins::FromInt(static_cast<int>(address));
+        }
       } else if (arch_opcode == kArchCallWasmFunctionIndirect) {
         __ LoadWasmCodePointerEntrypoint(target, i.InputRegister(0));
       } else {
         target = i.InputRegister(0);
       }
       if (builtin_entry) {
-        __ PushUniformBuiltinArgs();
-        __ CallBuiltinEntry(target);
+        __ PushBuiltinArgs(stub_builtin);
+        const int return_address = __ PublishReturnAddress();
+        __ PushRegisterLocal(target);
+        __ Assembler::CallIndirect(MacroAssembler::BuiltinTypeIndex(stub_builtin),
+                        wasm_builtin_abi::kFunctionTableIndex);
+        __ BindReturnAddress(return_address);
       } else {
         const int return_address = __ PublishReturnAddress();
         __ CallEntryFast(target);
@@ -1323,19 +1379,28 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArchTailCallWasmIndirect: {
       Register target = w15;
       bool builtin_entry = false;
+      Builtin stub_builtin = Builtin::kNoBuiltinId;
       if (HasImmediateInput(instr, 0)) {
         DCHECK_EQ(arch_opcode, kArchTailCallWasm);
         const Constant constant = i.ToConstant(instr->InputAt(0));
         LoadWasmCallTarget(masm(), constant, target);
         builtin_entry = IsWasmStubCall(constant);
+        if (builtin_entry) {
+          const Address address = static_cast<Address>(
+              constant.type() == Constant::kInt64 ? constant.ToInt64()
+                                                  : constant.ToInt32());
+          stub_builtin = Builtins::FromInt(static_cast<int>(address));
+        }
       } else if (arch_opcode == kArchTailCallWasmIndirect) {
         __ LoadWasmCodePointerEntrypoint(target, i.InputRegister(0));
       } else {
         target = i.InputRegister(0);
       }
       if (builtin_entry) {
-        __ PushUniformBuiltinArgs();
-        __ TailCallBuiltinEntry(target);
+        __ PushBuiltinArgs(stub_builtin);
+        __ PushRegisterLocal(target);
+        __ Assembler::ReturnCallIndirect(MacroAssembler::BuiltinTypeIndex(stub_builtin),
+                              wasm_builtin_abi::kFunctionTableIndex);
       } else {
         __ TailCallEntryFast(target);
       }
@@ -1598,14 +1663,16 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
   case kIeee754Float64##Name:                                            \
     __ LoadAddress(w15, ExternalReference::ieee754_##name##_function()); \
     AssembleCallCFunction(masm(), w15, {}, argument_count,               \
-                          MachineRepresentation::kFloat64);              \
+                          MachineRepresentation::kFloat64,               \
+                          SetIsolateDataSlots::kNo);                     \
     break;
       IEEE754_LIST(IEEE754_CASE)
 #undef IEEE754_CASE
     case kWasmF64Mod:
       __ LoadAddress(w15, ExternalReference::mod_two_doubles_operation());
       AssembleCallCFunction(masm(), w15, {}, 2,
-                            MachineRepresentation::kFloat64);
+                            MachineRepresentation::kFloat64,
+                            SetIsolateDataSlots::kNo);
       break;
 #define I32_BINOP_CASE(arch_opcode, op)        \
   case arch_opcode:                            \
@@ -2327,6 +2394,11 @@ void CodeGenerator::AssembleReturn(InstructionOperand* additional_pop_count) {
       __ emit_op(WasmByte::kI32Add);
     }
     __ PopResultToRegister(kStackPointerRegister);
+  }
+  if (info()->code_kind() == CodeKind::BUILTIN &&
+      MacroAssembler::IsWriteBarrierBuiltin(info()->builtin())) {
+    __ Return();
+    return;
   }
   AssembleReturnValues(masm(), call_descriptor);
 }

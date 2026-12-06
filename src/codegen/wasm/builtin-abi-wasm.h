@@ -6,13 +6,17 @@
 #define V8_CODEGEN_WASM_BUILTIN_ABI_WASM_H_
 
 #define V8_WASM_UNIFORM_GP_PARAMETER_COUNT 14
-#define V8_WASM_UNIFORM_FP_PARAMETER_COUNT 7
-#define V8_WASM_UNIFORM_PARAMETER_COUNT 21
+#define V8_WASM_UNIFORM_FP_PARAMETER_COUNT 0
+#define V8_WASM_UNIFORM_PARAMETER_COUNT 14
 #define V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT 7
+#define V8_WASM_FP1_BUILTIN_FP_PARAMETER_COUNT 1
+#define V8_WASM_FP1_BUILTIN_PARAMETER_COUNT \
+  (V8_WASM_UNIFORM_GP_PARAMETER_COUNT + V8_WASM_FP1_BUILTIN_FP_PARAMETER_COUNT)
+#define V8_WASM_WRITE_BARRIER_PARAMETER_COUNT 4
 #define V8_WASM_STACK_POINTER_PARAMETER 12
-#define V8_WASM_CALL_ENTRY_TARGET_PARAMETER 21
-#define V8_WASM_CALL_ENTRY_ID_LOCAL 22
-#define V8_WASM_INSTALLER_ID_LOCAL 21
+#define V8_WASM_CALL_ENTRY_TARGET_PARAMETER 14
+#define V8_WASM_CALL_ENTRY_ID_LOCAL 15
+#define V8_WASM_INSTALLER_ID_LOCAL 14
 #define V8_WASM_REDISPATCH_CODE_ID 1
 
 #define V8_WASM_UNIFORM_PARAMETERS(FIRST_GP, GP, SP, FP) \
@@ -29,14 +33,7 @@
   GP(10)                                                 \
   GP(11)                                                 \
   SP(12)                                                 \
-  GP(13)                                                 \
-  FP(14)                                                 \
-  FP(15)                                                 \
-  FP(16)                                                 \
-  FP(17)                                                 \
-  FP(18)                                                 \
-  FP(19)                                                 \
-  FP(20)
+  GP(13)
 
 #if !defined(__ASSEMBLER__)
 
@@ -77,9 +74,10 @@ struct WasmRelocation {
     kBranchHintFalse,
     kBranchHintTrue,
     kSegmentStart,
+    kHeapBase,
   };
   static constexpr uint8_t kKindCount =
-      static_cast<uint8_t>(Kind::kSegmentStart) + 1;
+      static_cast<uint8_t>(Kind::kHeapBase) + 1;
 
   Kind kind;
   uint32_t offset;
@@ -131,7 +129,9 @@ inline constexpr uint32_t kRuntimePairCallTypeIndex =
 inline constexpr uint32_t kWideI32CallTypeIndex = kRuntimePairCallTypeIndex + 1;
 inline constexpr uint32_t kCallEntryTypeIndex = kWideI32CallTypeIndex + 1;
 inline constexpr uint32_t kBytecodeHandlerTypeIndex = kCallEntryTypeIndex + 1;
-inline constexpr uint32_t kTypeCount = kBytecodeHandlerTypeIndex + 1;
+inline constexpr uint32_t kFp1BuiltinTypeIndex = kBytecodeHandlerTypeIndex + 1;
+inline constexpr uint32_t kWriteBarrierTypeIndex = kFp1BuiltinTypeIndex + 1;
+inline constexpr uint32_t kTypeCount = kWriteBarrierTypeIndex + 1;
 
 inline constexpr uint32_t kCodeIdOffset = 0;
 inline constexpr uint32_t kCodeBodySizeOffset = kCodeIdOffset + kUInt32Size;
@@ -175,9 +175,24 @@ inline constexpr std::array<Register, V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT>
         kRootRegister,                       // w13 -> param 6
 };
 
+inline constexpr std::array<Register, V8_WASM_WRITE_BARRIER_PARAMETER_COUNT>
+    kWriteBarrierParamRegs = {
+        w3,                     // param 0: WriteBarrierDescriptor::ObjectRegister
+        w1,                     // param 1: WriteBarrierDescriptor::SlotAddressRegister
+        kFramePointerRegister,  // param 2: fp (w11)
+        kRootRegister,          // param 3: root (w13)
+};
+
 static_assert([]() {
   for (Register r : kBytecodeHandlerParamRegs) {
     if (r.code() >= V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return false;
+  }
+  for (size_t i = 0; i < kWriteBarrierParamRegs.size(); ++i) {
+    if (kWriteBarrierParamRegs[i].code() >= V8_WASM_UNIFORM_GP_PARAMETER_COUNT)
+      return false;
+    for (size_t j = i + 1; j < kWriteBarrierParamRegs.size(); ++j) {
+      if (kWriteBarrierParamRegs[i] == kWriteBarrierParamRegs[j]) return false;
+    }
   }
   for (Register r : kCArgRegs) {
     if (r.code() >= V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return false;
@@ -299,11 +314,29 @@ inline void ForEachType(EmitType emit_type) {
         params.fill(kGeneral);
         return params;
       }();
+  static constexpr std::array<uint8_t, V8_WASM_FP1_BUILTIN_PARAMETER_COUNT>
+      kFp1BuiltinParameters = [] {
+        std::array<uint8_t, V8_WASM_FP1_BUILTIN_PARAMETER_COUNT> params{};
+        for (size_t i = 0; i < V8_WASM_UNIFORM_GP_PARAMETER_COUNT; ++i) {
+          params[i] = kGeneral;
+        }
+        params[V8_WASM_UNIFORM_GP_PARAMETER_COUNT] = kF64;
+        return params;
+      }();
+  static constexpr std::array<uint8_t, V8_WASM_WRITE_BARRIER_PARAMETER_COUNT>
+      kWriteBarrierParameters = [] {
+        std::array<uint8_t, V8_WASM_WRITE_BARRIER_PARAMETER_COUNT> params{};
+        params.fill(kGeneral);
+        return params;
+      }();
 
   emit_type(base::VectorOf(kCallEntryParameters),
             base::VectorOf(kUniformResults));
   emit_type(base::VectorOf(kBytecodeHandlerParameters),
             base::VectorOf(kUniformResults));
+  emit_type(base::VectorOf(kFp1BuiltinParameters),
+            base::VectorOf(kUniformResults));
+  emit_type(base::VectorOf(kWriteBarrierParameters), {});
 }
 
 inline void EmitTypeSection(std::vector<uint8_t>* bytes) {

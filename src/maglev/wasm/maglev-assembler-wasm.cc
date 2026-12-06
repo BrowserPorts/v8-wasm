@@ -294,6 +294,30 @@ void MaglevAssembler::StringFromCharCode(RegisterSnapshot register_snapshot,
   if (mask_mode == CharCodeMaskMode::kMustApplyMask) {
     AndInt32(char_code, 0xFFFF);
   }
+  if (structured_maglev_active() && char_code_fits_one_byte == nullptr) {
+    PushRegisterLocal(char_code);
+    I32Const(String::kMaxOneByteCharCode);
+    emit_op(WasmByte::kI32GtU);
+    RecordBranchHint(false);
+    If();
+    {
+      Register src = char_code;
+      if (src == result) {
+        Move(scratch, src);
+        src = scratch;
+      }
+      DCHECK_NE(src, result);
+      DCHECK(!register_snapshot.live_tagged_registers.has(src));
+      register_snapshot.live_registers.set(src);
+      AllocateTwoByteString(register_snapshot, result, 1);
+      Store(FieldMemOperand(result, OFFSET_OF_DATA_START(SeqTwoByteString)),
+            src, WasmByte::kI32Store16, 1);
+    }
+    Else();
+    LoadSingleCharacterString(result, char_code, scratch);
+    End();
+    return;
+  }
   SetMaglevFlag(kUnsignedGreaterThan, char_code,
                 Operand(String::kMaxOneByteCharCode));
   JumpToDeferredIf(

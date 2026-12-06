@@ -612,51 +612,23 @@ void MaglevAssembler::CheckAndEmitDeferredWriteBarrier(
     RecordBranchHint(false);
     If();
     {
-      Register stub_object_reg = WriteBarrierDescriptor::ObjectRegister();
-      Register slot_reg = WriteBarrierDescriptor::SlotAddressRegister();
-
-      RegList saved;
       CHECK((register_snapshot.live_registers - kAllocatableGeneralRegisters)
                 .is_empty());
-      if (object != stub_object_reg &&
-          register_snapshot.live_registers.has(stub_object_reg)) {
-        saved.set(stub_object_reg);
-      }
-      if (register_snapshot.live_registers.has(slot_reg)) {
-        saved.set(slot_reg);
-      }
-
-      PushAll(saved);
-      {
-        MaglevAssembler::TemporaryRegisterScope temp(this);
-        Register call_object = object;
-        auto call_offset = offset;
-        if constexpr (store_mode == kFixedArrayElement) {
-          if (call_offset == stub_object_reg || call_offset == slot_reg) {
-            Register scratch = temp.AcquireScratch();
-            Move(scratch, call_offset);
-            call_offset = scratch;
-          }
-        }
-        if (call_object != stub_object_reg) {
-          Move(stub_object_reg, call_object);
-          call_object = stub_object_reg;
-        }
-        if constexpr (store_mode == kFixedArrayElement) {
-          CHECK(!AreAliased(slot_reg, call_object, call_offset));
-          SetSlotAddressForFixedArrayElement(slot_reg, call_object,
-                                             call_offset);
-        } else {
-          static_assert(store_mode == kField);
-          SetSlotAddressForTaggedField(slot_reg, call_object, call_offset);
-        }
+      MaglevAssembler::TemporaryRegisterScope temp(this);
+      Register slot_scratch = temp.AcquireScratch();
+      if constexpr (store_mode == kFixedArrayElement) {
+        CHECK(!AreAliased(slot_scratch, object, offset));
+        SetSlotAddressForFixedArrayElement(slot_scratch, object, offset);
+      } else {
+        static_assert(store_mode == kField);
+        CHECK(!AreAliased(slot_scratch, object));
+        SetSlotAddressForTaggedField(slot_scratch, object, offset);
       }
       SaveFPRegsMode const save_fp_mode =
           !register_snapshot.live_double_registers.is_empty()
               ? SaveFPRegsMode::kSave
               : SaveFPRegsMode::kIgnore;
-      CallRecordWriteStub(stub_object_reg, slot_reg, save_fp_mode);
-      PopAll(saved);
+      CallRecordWriteStub(object, slot_scratch, save_fp_mode);
     }
     End();
     End();

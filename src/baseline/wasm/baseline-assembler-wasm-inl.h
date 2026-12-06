@@ -243,7 +243,7 @@ void BaselineAssembler::MoveSmi(Register output, Register source) {
 }
 
 void BaselineAssembler::CallBuiltin(Builtin builtin) {
-  __ PushUniformBuiltinArgs();
+  __ PushBuiltinArgs(builtin);
   __ CallBuiltin(builtin);
   __ PopResultToRegister(kReturnRegister0);
   if (Builtins::CallInterfaceDescriptorFor(builtin).GetReturnCount() > 1) {
@@ -254,7 +254,7 @@ void BaselineAssembler::CallBuiltin(Builtin builtin) {
 
 void BaselineAssembler::TailCallBuiltin(Builtin builtin) {
   __ ReleaseHostFrame();
-  __ PushUniformBuiltinArgs();
+  __ PushBuiltinArgs(builtin);
   __ TailCallBuiltin(builtin);
 }
 

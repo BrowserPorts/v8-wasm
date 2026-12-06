@@ -47,6 +47,7 @@ bool IsRewrittenAtInstall(WasmRelocation::Kind kind) {
     case WasmRelocation::Kind::kBranchHintFalse:
     case WasmRelocation::Kind::kBranchHintTrue:
     case WasmRelocation::Kind::kSegmentStart:
+    case WasmRelocation::Kind::kHeapBase:
       return false;
   }
   UNREACHABLE();
@@ -383,12 +384,11 @@ void Assembler::DataAlign(int m) {
   while ((pc_offset() & (m - 1)) != 0) db(0);
 }
 
-void Assembler::BeginFunctionBody() {
+void Assembler::BeginFunctionBody(uint32_t type_index) {
   DCHECK_EQ(0, control_depth_);
   if (!options().generating_embedded_builtin) EmitCodeHeader();
   control_depth_ = 1;
-  operand_frames_.assign(
-      1, {0, AbiTypeArity(wasm_builtin_abi::kBuiltinTypeIndex).results, false});
+  operand_frames_.assign(1, {0, AbiTypeArity(type_index).results, false});
   operand_depth_ = 0;
   max_operand_depth_ = 0;
   uses_simd128_ = false;
@@ -1263,11 +1263,11 @@ void Assembler::Return() {
   MarkOperandsUnreachable();
 }
 
-void Assembler::Call(uint32_t function_index) {
+void Assembler::Call(uint32_t function_index, uint32_t type_index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kCall);
   emit_relocatable_u32v(WasmRelocation::Kind::kFunctionIndex, function_index);
-  const TypeArity& arity = AbiTypeArity(wasm_builtin_abi::kBuiltinTypeIndex);
+  const TypeArity& arity = AbiTypeArity(type_index);
   ApplyOperandEffect(arity.parameters, arity.results);
 }
 
@@ -1280,11 +1280,11 @@ void Assembler::CallIndirect(uint32_t type_index, uint32_t table_index) {
   ApplyOperandEffect(1 + arity.parameters, arity.results);
 }
 
-void Assembler::ReturnCall(uint32_t function_index) {
+void Assembler::ReturnCall(uint32_t function_index, uint32_t type_index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kReturnCall);
   emit_relocatable_u32v(WasmRelocation::Kind::kFunctionIndex, function_index);
-  PopOperands(AbiTypeArity(wasm_builtin_abi::kBuiltinTypeIndex).parameters);
+  PopOperands(AbiTypeArity(type_index).parameters);
   MarkOperandsUnreachable();
 }
 
@@ -1335,6 +1335,13 @@ void Assembler::ReturnCallCallEntry() {
   emit_relocatable_u32v(WasmRelocation::Kind::kCallEntryFunctionIndex, 0);
   PopOperands(AbiTypeArity(wasm_builtin_abi::kCallEntryTypeIndex).parameters);
   MarkOperandsUnreachable();
+}
+
+void Assembler::PushHeapBase() {
+  EnsureSpace ensure_space(this);
+  emit(WasmByte::kI32Const);
+  emit_relocatable_u32v(WasmRelocation::Kind::kHeapBase, 0);
+  PushOperands(1);
 }
 
 void Assembler::TableGet(uint32_t table_index) {

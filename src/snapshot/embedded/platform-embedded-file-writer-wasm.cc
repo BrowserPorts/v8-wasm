@@ -9,6 +9,8 @@
 #include <iterator>
 
 #include "src/base/bits.h"
+#include "src/builtins/builtins-inl.h"
+#include "src/codegen/interface-descriptors-inl.h"
 #include "src/codegen/macro-assembler.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
 #include "src/snapshot/embedded/embedded-data-inl.h"
@@ -117,15 +119,41 @@ constexpr uint32_t kFirstSegmentSymbol = kBuiltinCount;
 constexpr uint32_t kFirstGlobalSymbol = kFirstSegmentSymbol + kSegmentCount;
 constexpr uint32_t kExceptionTagSymbol = kFirstGlobalSymbol + kAbiGlobalCount;
 constexpr uint32_t kFunctionTableSymbol = kExceptionTagSymbol + 1;
-constexpr uint32_t kSymbolCount = kFunctionTableSymbol + 1;
-constexpr uint32_t kCallEntrySymbol = kSymbolCount;
+constexpr uint32_t kBaseSymbolCount = kFunctionTableSymbol + 1;
 constexpr char kCallEntryName[] = "v8_wasm_call_entry";
+constexpr char kGeneratedCodeTableName[] = "v8_wasm_generated_code_table";
+constexpr char kHeapBaseName[] = "__heap_base";
 
 bool UsesCallEntry(
     const std::vector<WasmRelocation> (&relocations)[Builtins::kBuiltinCount]) {
   for (const std::vector<WasmRelocation>& builtin_relocations : relocations) {
     for (const WasmRelocation& relocation : builtin_relocations) {
       if (relocation.kind == WasmRelocation::Kind::kCallEntryFunctionIndex) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool UsesGeneratedCodeTable(
+    const std::vector<WasmRelocation> (&relocations)[Builtins::kBuiltinCount]) {
+  for (const std::vector<WasmRelocation>& builtin_relocations : relocations) {
+    for (const WasmRelocation& relocation : builtin_relocations) {
+      if (relocation.kind == WasmRelocation::Kind::kTableNumber &&
+          relocation.value == wasm_builtin_abi::kGeneratedCodeTableIndex) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool UsesHeapBase(
+    const std::vector<WasmRelocation> (&relocations)[Builtins::kBuiltinCount]) {
+  for (const std::vector<WasmRelocation>& builtin_relocations : relocations) {
+    for (const WasmRelocation& relocation : builtin_relocations) {
+      if (relocation.kind == WasmRelocation::Kind::kHeapBase) {
         return true;
       }
     }
@@ -168,7 +196,14 @@ PlatformEmbeddedFileWriterWasm::PlatformEmbeddedFileWriterWasm(
     : embedded_variant_(embedded_variant),
       blob_(blob),
       relocations_(relocations),
-      function_import_count_(UsesCallEntry(relocations) ? 1 : 0) {
+      function_import_count_(UsesCallEntry(relocations) ? 1 : 0),
+      uses_generated_code_table_(UsesGeneratedCodeTable(relocations)),
+      uses_heap_base_(UsesHeapBase(relocations)) {
+  uint32_t next_symbol = kBaseSymbolCount;
+  if (function_import_count_ != 0) call_entry_symbol_ = next_symbol++;
+  if (uses_generated_code_table_) generated_code_table_symbol_ = next_symbol++;
+  if (uses_heap_base_) heap_base_symbol_ = next_symbol++;
+  total_symbol_count_ = next_symbol;
   uint32_t code_size = blob->code_size();
   uint32_t data_size = blob->data_size();
   AddSegment("embedded_blob_code_", kCodeAlignment,
@@ -257,7 +292,8 @@ void PlatformEmbeddedFileWriterWasm::EmitTypeSection() {
 
 void PlatformEmbeddedFileWriterWasm::EmitImportSection() {
   std::vector<uint8_t> payload;
-  EmitU32V(&payload, 2 + ImportedGlobalCount() + function_import_count_);
+  EmitU32V(&payload, 2 + (uses_generated_code_table_ ? 1 : 0) +
+                         ImportedGlobalCount() + function_import_count_);
   if (function_import_count_ != 0) {
     EmitName(&payload, "env");
     EmitName(&payload, kCallEntryName);
@@ -275,6 +311,14 @@ void PlatformEmbeddedFileWriterWasm::EmitImportSection() {
   payload.push_back(kFuncRefType);
   payload.push_back(kLimitsNoMaximum);
   EmitU32V(&payload, 0);
+  if (uses_generated_code_table_) {
+    EmitName(&payload, "env");
+    EmitName(&payload, kGeneratedCodeTableName);
+    payload.push_back(kTableImport);
+    payload.push_back(kFuncRefType);
+    payload.push_back(kLimitsNoMaximum);
+    EmitU32V(&payload, 0);
+  }
   for (uint32_t index = 0; index < kAbiGlobalCount; ++index) {
     if (!IsImportedGlobal(index)) continue;
     EmitName(&payload, "env");
@@ -289,9 +333,31 @@ void PlatformEmbeddedFileWriterWasm::EmitImportSection() {
 void PlatformEmbeddedFileWriterWasm::EmitFunctionSection() {
   std::vector<uint8_t> payload;
   EmitU32V(&payload, kBuiltinCount);
+  const WriteBarrierDescriptor wb_descriptor;
   for (uint32_t i = 0; i < kBuiltinCount; ++i) {
-    EmitU32V(&payload,
-             MacroAssembler::BuiltinTypeIndex(static_cast<Builtin>(i)));
+    const Builtin builtin = static_cast<Builtin>(i);
+    if (!MacroAssembler::IsBytecodeHandlerBuiltin(builtin) &&
+        !Builtins::HasJSLinkage(builtin) &&
+        Builtins::KindOf(builtin) != Builtins::CPP) {
+      const CallInterfaceDescriptor descriptor =
+          Builtins::CallInterfaceDescriptorFor(builtin);
+      int fp_params = 0;
+      for (int p = 0; p < descriptor.GetRegisterParameterCount(); ++p) {
+        if (IsFloatingPoint(descriptor.GetParameterType(p).representation())) {
+          ++fp_params;
+          CHECK_EQ(descriptor.GetDoubleRegisterParameter(p),
+                   MacroAssembler::Fp1BuiltinParamRegister(builtin));
+        }
+      }
+      CHECK_LE(fp_params, 1);
+      CHECK_EQ(MacroAssembler::IsFp1Builtin(builtin), fp_params == 1);
+      const bool is_wb_desc = (descriptor == wb_descriptor);
+      CHECK_EQ(MacroAssembler::IsWriteBarrierBuiltin(builtin), is_wb_desc);
+    } else {
+      CHECK(!MacroAssembler::IsFp1Builtin(builtin));
+      CHECK(!MacroAssembler::IsWriteBarrierBuiltin(builtin));
+    }
+    EmitU32V(&payload, MacroAssembler::BuiltinTypeIndex(builtin));
   }
   EmitSection(kFunctionSectionId, payload);
 }
@@ -372,7 +438,7 @@ void PlatformEmbeddedFileWriterWasm::EmitCodeSection() {
           CHECK_EQ(function_import_count_, 1u);
           PatchPaddedLeb(field, 0);
           code_relocations_.push_back(
-              {kFunctionIndexLeb, offset, kCallEntrySymbol, 0});
+              {kFunctionIndexLeb, offset, call_entry_symbol_, 0});
           break;
         case WasmRelocation::Kind::kSelfFunctionIndex:
           UNREACHABLE();
@@ -388,10 +454,24 @@ void PlatformEmbeddedFileWriterWasm::EmitCodeSection() {
               {kTypeIndexLeb, offset, relocation.value, 0});
           break;
         case WasmRelocation::Kind::kTableNumber:
-          CHECK_EQ(relocation.value, 0);
+          if (relocation.value == wasm_builtin_abi::kFunctionTableIndex) {
+            PatchPaddedLeb(field, 0);
+            code_relocations_.push_back(
+                {kTableNumberLeb, offset, kFunctionTableSymbol, 0});
+          } else {
+            CHECK_EQ(relocation.value,
+                     wasm_builtin_abi::kGeneratedCodeTableIndex);
+            CHECK(uses_generated_code_table_);
+            PatchPaddedLeb(field, 1);
+            code_relocations_.push_back(
+                {kTableNumberLeb, offset, generated_code_table_symbol_, 0});
+          }
+          break;
+        case WasmRelocation::Kind::kHeapBase:
+          CHECK(uses_heap_base_);
           PatchPaddedLeb(field, 0);
           code_relocations_.push_back(
-              {kTableNumberLeb, offset, kFunctionTableSymbol, 0});
+              {kMemoryAddrSleb, offset, heap_base_symbol_, 0});
           break;
         case WasmRelocation::Kind::kGlobalIndex:
           CHECK_LT(relocation.value, kAbiGlobalCount);
@@ -459,7 +539,7 @@ void PlatformEmbeddedFileWriterWasm::EmitLinkingSection() {
   }
 
   std::vector<uint8_t> symbols;
-  EmitU32V(&symbols, kSymbolCount + function_import_count_);
+  EmitU32V(&symbols, total_symbol_count_);
   for (Builtin builtin = Builtins::kFirst; builtin <= Builtins::kLast;
        ++builtin) {
     symbols.push_back(kFunctionSymbolKind);
@@ -498,6 +578,16 @@ void PlatformEmbeddedFileWriterWasm::EmitLinkingSection() {
     symbols.push_back(kFunctionSymbolKind);
     EmitU32V(&symbols, kUndefined);
     EmitU32V(&symbols, 0);
+  }
+  if (uses_generated_code_table_) {
+    symbols.push_back(kTableSymbolKind);
+    EmitU32V(&symbols, kUndefined);
+    EmitU32V(&symbols, 1);
+  }
+  if (uses_heap_base_) {
+    symbols.push_back(kDataSymbolKind);
+    EmitU32V(&symbols, kUndefined);
+    EmitName(&symbols, kHeapBaseName);
   }
 
   std::vector<uint8_t> payload;

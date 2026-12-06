@@ -484,11 +484,12 @@ BuiltModule BuildModuleForRecords(base::Vector<const ModuleInput> inputs) {
       if (relocation.kind == WasmRelocation::Kind::kFunctionIndex &&
           !function_imports.contains(relocation.value)) {
         CHECK_LT(relocation.value, Builtins::kBuiltinCount);
+        const Builtin target =
+            Builtins::FromInt(static_cast<int>(relocation.value));
         function_imports.emplace(
             relocation.value,
-            add_function_import(Builtins::CallEntrypointOf(Builtins::FromInt(
-                                    static_cast<int>(relocation.value))),
-                                wasm_builtin_abi::kBuiltinTypeIndex));
+            add_function_import(Builtins::CallEntrypointOf(target),
+                                MacroAssembler::BuiltinTypeIndex(target)));
       } else if (relocation.kind ==
                      WasmRelocation::Kind::kCallEntryFunctionIndex &&
                  !call_entry_import.has_value()) {
@@ -525,8 +526,11 @@ BuiltModule BuildModuleForRecords(base::Vector<const ModuleInput> inputs) {
           break;
         case WasmRelocation::Kind::kFunctionPointer: {
           CHECK_LT(relocation.value, Builtins::kBuiltinCount);
-          const Address entry = Builtins::CallEntrypointOf(
-              Builtins::FromInt(static_cast<int>(relocation.value)));
+          const Builtin target =
+              Builtins::FromInt(static_cast<int>(relocation.value));
+          CHECK_EQ(MacroAssembler::BuiltinTypeIndex(target),
+                   wasm_builtin_abi::kBuiltinTypeIndex);
+          const Address entry = Builtins::CallEntrypointOf(target);
           CHECK_LE(entry, static_cast<Address>(kMaxInt));
           Assembler::WritePaddedI32(field, static_cast<int32_t>(entry));
           break;
@@ -534,6 +538,8 @@ BuiltModule BuildModuleForRecords(base::Vector<const ModuleInput> inputs) {
         case WasmRelocation::Kind::kCodeOffset:
           ResolveCodeOffset(&code, relocation, start, record.mobility);
           break;
+        case WasmRelocation::Kind::kHeapBase:
+          UNREACHABLE();
         case WasmRelocation::Kind::kBranchHintFalse:
         case WasmRelocation::Kind::kBranchHintTrue:
         case WasmRelocation::Kind::kSegmentStart:

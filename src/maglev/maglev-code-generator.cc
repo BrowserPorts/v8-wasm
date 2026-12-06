@@ -152,7 +152,6 @@ bool IsStructuredMaglevOpcodeSupported(Opcode op) {
     case Opcode::kAllocateElementsArray:
     case Opcode::kBigIntBinaryOperation:
     case Opcode::kBuiltinStringPrototypeCharCodeOrCodePointAt:
-    case Opcode::kBuiltinStringFromCharCode:
     case Opcode::kCallKnownApiFunction:
     case Opcode::kCheckCacheIndicesNotCleared:
     case Opcode::kCheckDerivedConstructResult:
@@ -160,12 +159,8 @@ bool IsStructuredMaglevOpcodeSupported(Opcode op) {
     case Opcode::kCheckMapsWithMigrationAndDeopt:
     case Opcode::kCheckStringOrStringWrapper:
     case Opcode::kCheckValueEqualsString:
-    case Opcode::kCheckedInternalizedString:
     case Opcode::kCheckedNumberOrOddballToUint8Clamped:
-    case Opcode::kCheckedObjectToIndex:
     case Opcode::kConsStringMap:
-    case Opcode::kConvertReceiver:
-    case Opcode::kExtendPropertiesBackingStore:
     case Opcode::kFloat64SameValue:
     case Opcode::kFloat64ToUint8Clamped:
     case Opcode::kHasInPrototypeChain:
@@ -974,25 +969,36 @@ class MaglevCodeGeneratingNodeProcessor {
       --deferred_count;
     }
 
-    // Reorder the blocks so that deferred blocks are at the end.
-    int non_deferred_count = graph->num_blocks() - deferred_count;
+#if V8_TARGET_ARCH_WASM
+    static const bool wasm_keep_deferred_inline =
+        std::getenv("V8_WASM_NO_MAGLEV_STRUCTURED") == nullptr;
+    const bool reorder_deferred =
+        !wasm_keep_deferred_inline || v8_flags.debug_code ||
+        v8_flags.slow_debug_code;
+    if (reorder_deferred)
+#endif
+    {
+      // Reorder the blocks so that deferred blocks are at the end.
+      int non_deferred_count = graph->num_blocks() - deferred_count;
 
-    ZoneVector<BasicBlock*> new_blocks(graph->num_blocks(), zone);
+      ZoneVector<BasicBlock*> new_blocks(graph->num_blocks(), zone);
 
-    size_t ix_non_deferred = 0;
-    size_t ix_deferred = non_deferred_count;
-    for (auto block_it = graph->begin(); block_it != graph->end(); ++block_it) {
-      BasicBlock* block = *block_it;
-      DCHECK(!block->is_dead());
-      if (block->is_deferred()) {
-        new_blocks[ix_deferred++] = block;
-      } else {
-        new_blocks[ix_non_deferred++] = block;
+      size_t ix_non_deferred = 0;
+      size_t ix_deferred = non_deferred_count;
+      for (auto block_it = graph->begin(); block_it != graph->end();
+           ++block_it) {
+        BasicBlock* block = *block_it;
+        DCHECK(!block->is_dead());
+        if (block->is_deferred()) {
+          new_blocks[ix_deferred++] = block;
+        } else {
+          new_blocks[ix_non_deferred++] = block;
+        }
       }
+      CHECK_EQ(ix_deferred, graph->num_blocks());
+      CHECK_EQ(ix_non_deferred, non_deferred_count);
+      graph->set_blocks(new_blocks);
     }
-    CHECK_EQ(ix_deferred, graph->num_blocks());
-    CHECK_EQ(ix_non_deferred, non_deferred_count);
-    graph->set_blocks(new_blocks);
 
     // Remove empty blocks.
     ZoneVector<BasicBlock*>& blocks = graph->blocks();

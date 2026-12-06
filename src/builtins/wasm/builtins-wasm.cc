@@ -2287,6 +2287,8 @@ void Builtins::Generate_WasmLiftoffFrameSetup(MacroAssembler* masm) {
 }
 
 void Builtins::Generate_WasmCompileLazy(MacroAssembler* masm) {
+  static_assert(WasmLiftoffSetupFrameConstants::kNumberOfSavedFpParamRegs ==
+                wasm::kFpParamRegisters.size());
   static_assert(kWasmImplicitArgRegister == kContextRegister);
   static_assert(wasm::kGpParamRegisters[0] == kWasmImplicitArgRegister);
   static_assert(wasm::kGpParamRegisters[1] == kRuntimeCallArgCountRegister);
@@ -2395,16 +2397,18 @@ void Builtins::Generate_WasmToJsWrapperAsm(MacroAssembler* masm) {
   constexpr int kNumGpParams =
       static_cast<int>(arraysize(wasm::kGpParamRegisters)) - 1;
   constexpr int kNumFpParams =
-      static_cast<int>(arraysize(wasm::kFpParamRegisters));
+      static_cast<int>(std::size(wasm::kFpParamRegisters));
   constexpr int kGpParamsSize = kNumGpParams * kSystemPointerSize;
   constexpr int kGpParamsPadding =
       RoundUp<kDoubleSize>(kGpParamsSize) - kGpParamsSize;
   static_assert(wasm::kGpParamRegisters[0] == kWasmImplicitArgRegister);
-  __ AddPointerImm(kStackPointerRegister, kStackPointerRegister,
-                   -kNumFpParams * kDoubleSize);
-  for (int i = 0; i < kNumFpParams; ++i) {
-    __ StoreFp(kStackPointerRegister, i * kDoubleSize,
-               wasm::kFpParamRegisters[i], WasmByte::kF64Store, 3);
+  if constexpr (kNumFpParams > 0) {
+    __ AddPointerImm(kStackPointerRegister, kStackPointerRegister,
+                     -kNumFpParams * kDoubleSize);
+    for (int i = 0; i < kNumFpParams; ++i) {
+      __ StoreFp(kStackPointerRegister, i * kDoubleSize,
+                 wasm::kFpParamRegisters[i], WasmByte::kF64Store, 3);
+    }
   }
   __ AddPointerImm(kStackPointerRegister, kStackPointerRegister,
                    -(kGpParamsSize + kGpParamsPadding));
@@ -2508,7 +2512,7 @@ void Builtins::Generate_JSToWasmWrapperAsm(MacroAssembler* masm) {
       RoundUp<kDoubleSize>(kGpParamsSize) - kGpParamsSize;
   constexpr int kStackParamsOffset =
       kGpParamsSize + kParamPadding +
-      arraysize(wasm::kFpParamRegisters) * kDoubleSize;
+      static_cast<int>(std::size(wasm::kFpParamRegisters)) * kDoubleSize;
   __ AddPointerImm(last_stack_param, params_start, kStackParamsOffset);
 
   __ Block(WasmValType::kVoid);
@@ -2528,10 +2532,12 @@ void Builtins::Generate_JSToWasmWrapperAsm(MacroAssembler* masm) {
     next_offset += kSystemPointerSize;
   }
   next_offset += kParamPadding;
-  for (size_t i = 0; i < arraysize(wasm::kFpParamRegisters); ++i) {
-    __ LoadFp(wasm::kFpParamRegisters[i], params_start, next_offset,
-              WasmByte::kF64Load, 3);
-    next_offset += kDoubleSize;
+  if constexpr (std::size(wasm::kFpParamRegisters) > 0) {
+    for (size_t i = 0; i < std::size(wasm::kFpParamRegisters); ++i) {
+      __ LoadFp(wasm::kFpParamRegisters[i], params_start, next_offset,
+                WasmByte::kF64Load, 3);
+      next_offset += kDoubleSize;
+    }
   }
   DCHECK_EQ(next_offset, kStackParamsOffset);
 
@@ -2900,7 +2906,7 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm, DeoptimizeKind kind) {
   const Register count = w7;
   const Register frame = w6;
 
-  // Caller already spilled non-param GP (w14..) and FP (d7..) registers into
+  // Caller already spilled non-param GP (w14..) and FP (d0..d15) registers into
   // [SP - kSavedSize .. SP) via SpillNonParamRegistersForDeopt(). Only store
   // the incoming uniform parameter registers here so we preserve those slots.
   __ SubImm(kStackPointerRegister, kStackPointerRegister, kSavedSize);

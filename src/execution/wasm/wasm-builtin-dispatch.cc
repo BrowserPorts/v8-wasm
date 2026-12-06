@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "src/builtins/builtins-inl.h"
+#include "src/codegen/macro-assembler.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
 #include "src/codegen/wasm/code-dispatch-wasm.h"
 #include "src/execution/isolate.h"
@@ -43,9 +44,8 @@ Address WasmBuiltinDispatch::CallImpl(Isolate* isolate, Address entry,
   if (!Builtins::IsBuiltinId(builtin)) {
     return CodeDispatch::Call(entry, argc, argv);
   }
-  CHECK(Builtins::KindOf(builtin) != Builtins::BCH &&
-        Builtins::KindOf(builtin) != Builtins::BCH_TSA &&
-        builtin != Builtin::kIllegalHandler);
+  CHECK_EQ(MacroAssembler::BuiltinTypeIndex(builtin),
+           wasm_builtin_abi::kBuiltinTypeIndex);
 #ifndef V8_JITLESS
   CodeDispatch::EnterThread();
 #endif

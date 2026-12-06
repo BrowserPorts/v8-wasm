@@ -77,16 +77,30 @@ void MacroAssembler::EmitRegisterLocalDeclarations(uint32_t group_count) {
   static_assert(kExtendedGpLocalBase == kMaglevFlagsLocal + 1);
   static_assert(kI64LocalBase == kExtendedGpLocalBase + kExtendedGpLocalCount);
   static_assert(kSimd128LocalBase == kI64LocalBase + kNumRegs);
-  // Both Uniform (21 params) and BytecodeHandler (7 params) ABIs lay out the
-  // base 16 GP + 16 FP + 4 scalar i32 locals identically so kStateLocal (32)
-  // through kSimd128LocalBase share fixed indices. Extended GP (w16..w27) and
-  // i64 banks are declared lazily (patched from 0 only if touched).
-  const uint32_t base_extra_gp_count =
-      is_bytecode_handler_abi_
-          ? (kBaseGpRegCount - V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT)
-          : kBaseExtraGpLocalCount;
-  const uint32_t extra_fp_count =
-      is_bytecode_handler_abi_ ? kNumDoubleRegs : kExtraFpLocalCount;
+  // All four ABIs (Uniform 14p, Fp1Builtin 15p, BytecodeHandler 7p,
+  // WriteBarrier 4p) lay out the base 16 GP + 16 FP + 4 scalar i32 locals
+  // identically so kStateLocal (32) through kSimd128LocalBase share fixed
+  // indices. Extended GP (w16..w27) and i64 banks are declared lazily.
+  uint32_t base_extra_gp_count = kBaseExtraGpLocalCount;
+  uint32_t extra_fp_count = kExtraFpLocalCount;
+  switch (function_abi_kind_) {
+    case FunctionAbiKind::kUniform:
+      break;
+    case FunctionAbiKind::kFp1Builtin:
+      base_extra_gp_count = kBaseGpRegCount - V8_WASM_UNIFORM_GP_PARAMETER_COUNT;
+      extra_fp_count = kNumDoubleRegs - V8_WASM_FP1_BUILTIN_FP_PARAMETER_COUNT;
+      break;
+    case FunctionAbiKind::kBytecodeHandler:
+      base_extra_gp_count =
+          kBaseGpRegCount - V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT;
+      extra_fp_count = kNumDoubleRegs;
+      break;
+    case FunctionAbiKind::kWriteBarrier:
+      base_extra_gp_count =
+          kBaseGpRegCount - V8_WASM_WRITE_BARRIER_PARAMETER_COUNT;
+      extra_fp_count = kNumDoubleRegs;
+      break;
+  }
   emit_u32v(group_count);
   emit_u32v(base_extra_gp_count);
   emit_valtype(wasm_builtin_abi::kGeneralRegisterType);
@@ -118,10 +132,11 @@ void MacroAssembler::EnsureI64LocalsDeclared() {
   write_u32v_padded(buffer_start_ + i64_local_count_position_, kNumRegs);
 }
 
-void MacroAssembler::EmitUniformPrologue() {
-  is_bytecode_handler_abi_ = false;
+void MacroAssembler::EmitPrologueWithAbi(FunctionAbiKind abi_kind,
+                                         uint32_t type_index) {
+  function_abi_kind_ = abi_kind;
   const bool declares_simd128_locals = !options().generating_embedded_builtin;
-  BeginFunctionBody();
+  BeginFunctionBody(type_index);
   {
     EnsureSpace ensure_space(this);
     EmitRegisterLocalDeclarations(declares_simd128_locals ? 6 : 5);
@@ -137,23 +152,32 @@ void MacroAssembler::EmitUniformPrologue() {
   uses_simd128_registers_ = false;
 }
 
+void MacroAssembler::EmitUniformPrologue() {
+  EmitPrologueWithAbi(FunctionAbiKind::kUniform,
+                      wasm_builtin_abi::kBuiltinTypeIndex);
+}
+
 void MacroAssembler::EmitBytecodeHandlerPrologue() {
-  is_bytecode_handler_abi_ = true;
-  const bool declares_simd128_locals = !options().generating_embedded_builtin;
-  BeginFunctionBody();
-  {
-    EnsureSpace ensure_space(this);
-    EmitRegisterLocalDeclarations(declares_simd128_locals ? 6 : 5);
-    simd128_local_count_position_ = -1;
-    if (declares_simd128_locals) {
-      simd128_local_count_position_ = pc_offset();
-      emit_u32v_padded(0);
-      emit_valtype(WasmValType::kV128);
-    }
+  EmitPrologueWithAbi(FunctionAbiKind::kBytecodeHandler,
+                      wasm_builtin_abi::kBytecodeHandlerTypeIndex);
+}
+
+void MacroAssembler::EmitFp1BuiltinPrologue(DoubleRegister fp_param) {
+  EmitPrologueWithAbi(FunctionAbiKind::kFp1Builtin,
+                      wasm_builtin_abi::kFp1BuiltinTypeIndex);
+  if (fp_param != d0) {
+    PushDoubleRegisterLocal(d0);
+    PopResultToDoubleRegister(fp_param);
   }
-  uses_extended_gp_registers_ = false;
-  uses_i64_registers_ = false;
-  uses_simd128_registers_ = false;
+}
+
+void MacroAssembler::EmitWriteBarrierPrologue() {
+  static_assert(wasm_builtin_abi::kWriteBarrierParamRegs[0] ==
+                WriteBarrierDescriptor::ObjectRegister());
+  static_assert(wasm_builtin_abi::kWriteBarrierParamRegs[1] ==
+                WriteBarrierDescriptor::SlotAddressRegister());
+  EmitPrologueWithAbi(FunctionAbiKind::kWriteBarrier,
+                      wasm_builtin_abi::kWriteBarrierTypeIndex);
 }
 
 void MacroAssembler::FinishUniformBody() {
@@ -184,7 +208,7 @@ void MacroAssembler::LoadCodeEntry(Register base, int32_t offset) {
 }
 
 void MacroAssembler::EmitWasmCodePrologue() {
-  is_bytecode_handler_abi_ = false;
+  function_abi_kind_ = FunctionAbiKind::kUniform;
   BeginFunctionBody();
   {
     EnsureSpace ensure_space(this);
@@ -365,7 +389,7 @@ void MacroAssembler::PublishDeoptExitAddress(Label* exit, int exit_size) {
 
 void MacroAssembler::SpillNonParamRegistersForDeopt() {
   // Spill registers that are NOT forwarded as uniform Wasm parameters (w14..,
-  // d7..) into the stack red-zone immediately below SP.
+  // d0..d15) into the stack red-zone immediately below SP.
   // INVARIANT: No C call or CallEntryFast (which could touch __stack_pointer)
   // may execute between this spill and Generate_DeoptimizationEntry's initial
   // SubImm(SP, SP, kDeoptSavedSize).
@@ -936,10 +960,31 @@ void MacroAssembler::PushUniformJSArgsWithEntry(Register entry) {
   }
 }
 
+void MacroAssembler::PushBuiltinArgs(Builtin builtin) {
+  PushUniformBuiltinArgs();
+  if (IsFp1Builtin(builtin)) {
+    PushDoubleRegisterLocal(Fp1BuiltinParamRegister(builtin));
+  }
+}
+
 void MacroAssembler::PushBytecodeHandlerArgs() {
   for (Register reg : wasm_builtin_abi::kBytecodeHandlerParamRegs) {
     PushRegisterLocal(reg);
   }
+}
+
+void MacroAssembler::PushWriteBarrierArgs(Register object, Register slot) {
+  static_assert(wasm_builtin_abi::kWriteBarrierParamRegs[0] ==
+                WriteBarrierDescriptor::ObjectRegister());
+  static_assert(wasm_builtin_abi::kWriteBarrierParamRegs[1] ==
+                WriteBarrierDescriptor::SlotAddressRegister());
+  static_assert(wasm_builtin_abi::kWriteBarrierParamRegs[2] ==
+                kFramePointerRegister);
+  static_assert(wasm_builtin_abi::kWriteBarrierParamRegs[3] == kRootRegister);
+  PushRegisterLocal(object);
+  PushRegisterLocal(slot);
+  PushRegisterLocal(kFramePointerRegister);
+  PushRegisterLocal(kRootRegister);
 }
 
 void MacroAssembler::CallEntryFast(Register target, bool js_call) {
@@ -964,9 +1009,37 @@ void MacroAssembler::CallEntryFast(Register target, bool js_call) {
   CallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
                wasm_builtin_abi::kFunctionTableIndex);
 #else
+  if (options().generating_embedded_builtin) {
+    PushRegisterLocal(w15);
+    PushHeapBase();
+    emit_op(WasmByte::kI32GeU);
+    RecordBranchHint(true);
+    If(wasm_builtin_abi::kGeneralRegisterType);
+    LoadWord(w14, w15, wasm_builtin_abi::kCodeIdOffset);
+    PushRegisterLocal(w14);
+    TableSize(wasm_builtin_abi::kGeneratedCodeTableIndex);
+    emit_op(WasmByte::kI32LtU);
+    RecordBranchHint(true);
+    If(wasm_builtin_abi::kGeneralRegisterType);
+    push_args_with_entry();
+    PushRegisterLocal(w14);
+    CallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
+                 wasm_builtin_abi::kGeneratedCodeTableIndex);
+    Else();
+    push_args();
+    PushRegisterLocal(w15);
+    CallCallEntry();
+    End();
+    Else();
+    push_args();
+    PushRegisterLocal(w15);
+    CallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
+                 wasm_builtin_abi::kFunctionTableIndex);
+    End();
+    return;
+  }
   const Address heap_base = CodeDispatch::HeapBase();
-  if (options().generating_embedded_builtin ||
-      options().isolate_independent_code || heap_base == kNullAddress) {
+  if (options().isolate_independent_code || heap_base == kNullAddress) {
     push_args();
     PushRegisterLocal(w15);
     CallCallEntry();
@@ -1021,9 +1094,37 @@ void MacroAssembler::TailCallEntryFast(Register target, bool js_call) {
   push_args();
   TailCallBuiltinEntry(w15);
 #else
+  if (options().generating_embedded_builtin) {
+    PushRegisterLocal(w15);
+    PushHeapBase();
+    emit_op(WasmByte::kI32GeU);
+    RecordBranchHint(true);
+    If();
+    LoadWord(w14, w15, wasm_builtin_abi::kCodeIdOffset);
+    PushRegisterLocal(w14);
+    TableSize(wasm_builtin_abi::kGeneratedCodeTableIndex);
+    emit_op(WasmByte::kI32LtU);
+    RecordBranchHint(true);
+    If();
+    push_args_with_entry();
+    PushRegisterLocal(w14);
+    ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
+                       wasm_builtin_abi::kGeneratedCodeTableIndex);
+    Else();
+    push_args();
+    PushRegisterLocal(w15);
+    ReturnCallCallEntry();
+    End();
+    Else();
+    push_args();
+    PushRegisterLocal(w15);
+    ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
+                       wasm_builtin_abi::kFunctionTableIndex);
+    End();
+    return;
+  }
   const Address heap_base = CodeDispatch::HeapBase();
-  if (options().generating_embedded_builtin ||
-      options().isolate_independent_code || heap_base == kNullAddress) {
+  if (options().isolate_independent_code || heap_base == kNullAddress) {
     push_args();
     PushRegisterLocal(w15);
     ReturnCallCallEntry();
@@ -1586,15 +1687,17 @@ void MacroAssembler::CallBytecodeHandlerEntry(Register entry) {
 }
 
 void MacroAssembler::CallBuiltin(Builtin builtin) {
-  CHECK_EQ(BuiltinTypeIndex(builtin), wasm_builtin_abi::kBuiltinTypeIndex);
+  const uint32_t type_index = BuiltinTypeIndex(builtin);
+  CHECK_NE(type_index, wasm_builtin_abi::kBytecodeHandlerTypeIndex);
   const int return_address = PublishReturnAddress();
-  Call(static_cast<uint32_t>(Builtins::ToInt(builtin)));
+  Call(static_cast<uint32_t>(Builtins::ToInt(builtin)), type_index);
   BindReturnAddress(return_address);
 }
 
 void MacroAssembler::CallBuiltinWithPublishedCallerPc(Builtin builtin) {
-  CHECK_EQ(BuiltinTypeIndex(builtin), wasm_builtin_abi::kBuiltinTypeIndex);
-  Call(static_cast<uint32_t>(Builtins::ToInt(builtin)));
+  const uint32_t type_index = BuiltinTypeIndex(builtin);
+  CHECK_NE(type_index, wasm_builtin_abi::kBytecodeHandlerTypeIndex);
+  Call(static_cast<uint32_t>(Builtins::ToInt(builtin)), type_index);
 }
 
 void MacroAssembler::CallRuntime(Runtime::FunctionId fid) {
@@ -1715,8 +1818,10 @@ void MacroAssembler::TailCallBytecodeHandlerEntry(Register entry) {
 }
 
 void MacroAssembler::TailCallBuiltin(Builtin builtin) {
-  CHECK_EQ(BuiltinTypeIndex(builtin), wasm_builtin_abi::kBuiltinTypeIndex);
-  ReturnCall(static_cast<uint32_t>(Builtins::ToInt(builtin)));
+  const uint32_t type_index = BuiltinTypeIndex(builtin);
+  CHECK(type_index == wasm_builtin_abi::kBuiltinTypeIndex ||
+        type_index == wasm_builtin_abi::kFp1BuiltinTypeIndex);
+  ReturnCall(static_cast<uint32_t>(Builtins::ToInt(builtin)), type_index);
 }
 
 void MacroAssembler::CallUniformIndirect(int return_address) {
@@ -1911,8 +2016,33 @@ void MacroAssembler::CheckPageFlag(Register object, int mask, Condition cc,
 void MacroAssembler::EmitRecordWriteField(Register object, int offset,
                                           Register value) {
   StoreWord(object, offset - kHeapObjectTag, value);
-  AddImm(w15, object, offset - kHeapObjectTag);
-  EmitRecordWriteSlot(object, w15, value, Builtin::kRecordWriteIgnoreFP);
+  if (v8_flags.disable_write_barriers) return;
+
+  PushRegisterLocal(value);
+  I32Const(kSmiTagMask);
+  emit_op(WasmByte::kI32And);
+  If();
+  PushPageFlags(
+      value, static_cast<int>(MemoryChunk::kPointersToHereAreInterestingMask));
+  If();
+  PushPageFlags(object, static_cast<int>(
+                            MemoryChunk::kPointersFromHereAreInterestingMask));
+  RecordBranchHint(false);
+  If();
+  GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  const int return_address = PublishReturnAddress();
+  PushRegisterLocal(object);
+  PushRegisterLocal(object);
+  I32Const(offset - kHeapObjectTag);
+  emit_op(WasmByte::kI32Add);
+  PushRegisterLocal(kFramePointerRegister);
+  PushRegisterLocal(kRootRegister);
+  CallBuiltinWithPublishedCallerPc(Builtin::kRecordWriteIgnoreFP);
+  BindReturnAddress(return_address);
+  GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  End();
+  End();
+  End();
 }
 
 void MacroAssembler::EmitRecordWriteSlot(Register object, Register slot,
@@ -1934,24 +2064,9 @@ void MacroAssembler::EmitRecordWriteSlot(Register object, Register slot,
   If();
   GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   const int return_address = PublishReturnAddress();
-  for (int code = 0; code < V8_WASM_UNIFORM_GP_PARAMETER_COUNT; ++code) {
-    const Register reg = Register::from_code(code);
-    if (reg == WriteBarrierDescriptor::ObjectRegister()) {
-      PushRegisterLocal(object);
-    } else if (reg == WriteBarrierDescriptor::SlotAddressRegister()) {
-      PushRegisterLocal(slot);
-    } else if (code == V8_WASM_STACK_POINTER_PARAMETER) {
-      PointerConst(kNullAddress);
-    } else {
-      PushRegisterLocal(reg);
-    }
-  }
-  for (int code = 0; code < V8_WASM_UNIFORM_FP_PARAMETER_COUNT; ++code) {
-    F64Const(0.0);
-  }
+  PushWriteBarrierArgs(object, slot);
   CallBuiltinWithPublishedCallerPc(barrier);
   BindReturnAddress(return_address);
-  emit_op(WasmByte::kDrop);
   GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   End();
   End();
@@ -2984,23 +3099,8 @@ int MacroAssembler::PopAll(DoubleRegList registers, int stack_slot_size) {
 void MacroAssembler::CallRecordWriteStub(Register object, Register slot_address,
                                          SaveFPRegsMode fp_mode) {
   const int return_address = PublishReturnAddress();
-  for (int code = 0; code < V8_WASM_UNIFORM_GP_PARAMETER_COUNT; ++code) {
-    const Register reg = Register::from_code(code);
-    if (reg == WriteBarrierDescriptor::ObjectRegister()) {
-      PushRegisterLocal(object);
-    } else if (reg == WriteBarrierDescriptor::SlotAddressRegister()) {
-      PushRegisterLocal(slot_address);
-    } else if (code == V8_WASM_STACK_POINTER_PARAMETER) {
-      PointerConst(kNullAddress);
-    } else {
-      PushRegisterLocal(reg);
-    }
-  }
-  for (int code = 0; code < V8_WASM_UNIFORM_FP_PARAMETER_COUNT; ++code) {
-    F64Const(0.0);
-  }
+  PushWriteBarrierArgs(object, slot_address);
   CallBuiltinWithPublishedCallerPc(Builtins::RecordWrite(fp_mode));
-  emit_op(WasmByte::kDrop);
   BindReturnAddress(return_address);
 }
 

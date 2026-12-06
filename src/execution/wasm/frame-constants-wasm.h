@@ -27,7 +27,7 @@ class EntryFrameConstants : public AllStatic {
 class WasmLiftoffSetupFrameConstants : public TypedFrameConstants {
  public:
   static constexpr int kNumberOfSavedGpParamRegs = 5;
-  static constexpr int kNumberOfSavedFpParamRegs = 6;
+  static constexpr int kNumberOfSavedFpParamRegs = 0;
 
   static constexpr int kCallingPCOffset = TYPED_FRAME_PUSHED_VALUE_OFFSET(0);
   static constexpr int kInstanceSpillOffset =

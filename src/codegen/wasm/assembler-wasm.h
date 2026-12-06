@@ -488,15 +488,18 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   void BrTable(base::Vector<const uint32_t> depths, uint32_t default_depth);
   void Return();
 
-  void Call(uint32_t function_index);
+  void Call(uint32_t function_index,
+            uint32_t type_index = wasm_builtin_abi::kBuiltinTypeIndex);
   void CallIndirect(uint32_t type_index, uint32_t table_index);
-  void ReturnCall(uint32_t function_index);
+  void ReturnCall(uint32_t function_index,
+                  uint32_t type_index = wasm_builtin_abi::kBuiltinTypeIndex);
   void ReturnCallIndirect(uint32_t type_index, uint32_t table_index);
   void CallRef(uint32_t type_index);
   void ReturnCallRef(uint32_t type_index);
   void CallSelf();
   void CallCallEntry();
   void ReturnCallCallEntry();
+  void PushHeapBase();
   void TableGet(uint32_t table_index);
   void TableSize(uint32_t table_index);
 
@@ -504,7 +507,8 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   bool has_code_header() const { return has_code_header_; }
 
  protected:
-  void BeginFunctionBody();
+  void BeginFunctionBody(
+      uint32_t type_index = wasm_builtin_abi::kBuiltinTypeIndex);
   void RecordHostFrameCharge(int position) {
     host_frame_charge_positions_.push_back(position);
   }

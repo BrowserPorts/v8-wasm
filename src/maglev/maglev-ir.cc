@@ -2525,6 +2525,62 @@ void CheckedObjectToIndex::GenerateCode(MaglevAssembler* masm,
                                         const ProcessingState& state) {
   Register object = ToRegister(ValueInput());
   Register result_reg = ToRegister(result());
+#if V8_TARGET_ARCH_WASM
+  if (__ structured_maglev_active()) {
+    __ PushRegisterLocal(object);
+    __ I32Const(kSmiTagMask);
+    __ emit_op(WasmByte::kI32And);
+    __ RecordBranchHint(false);
+    __ If();
+    {
+      Label done;
+      __ BeginStructuredForwardLabel(&done);
+      {
+        MaglevAssembler::TemporaryRegisterScope temps(masm);
+        Register map = temps.AcquireScratch();
+        Label check_string;
+        __ BeginStructuredForwardLabel(&check_string);
+        __ LoadMapForCompare(map, object);
+        __ JumpIfNotRoot(map, RootIndex::kHeapNumberMap, &check_string,
+                         v8_flags.deopt_every_n_times > 0 ? Label::kFar
+                                                          : Label::kNear);
+        {
+          DoubleRegister number_value = temps.AcquireDouble();
+          __ LoadHeapNumberValue(number_value, object);
+          __ TryChangeFloat64ToIndex(
+              result_reg, number_value, &done,
+              __ GetDeoptLabel(this, DeoptimizeReason::kNotInt32));
+        }
+        __ EndStructuredForwardLabel(&check_string);
+        __ JumpIfStringMap(
+            map, __ GetDeoptLabel(this, DeoptimizeReason::kNotInt32),
+            Label::kFar, false);
+      }
+      {
+        RegisterSnapshot snapshot = register_snapshot();
+        snapshot.live_registers.clear(result_reg);
+        DCHECK(!snapshot.live_tagged_registers.has(result_reg));
+        {
+          SaveRegisterStateForCall save_register_state(masm, snapshot);
+          AllowExternalCallThatCantCauseGC scope(masm);
+          __ PrepareCallCFunction(1);
+          __ Move(kCArgRegs[0], object);
+          __ CallCFunction(
+              ExternalReference::string_to_array_index_function(), 1);
+          __ Move(result_reg, kReturnRegister0);
+        }
+        __ CompareInt32AndJumpIf(
+            result_reg, 0, kLessThan,
+            __ GetDeoptLabel(this, DeoptimizeReason::kNotInt32));
+      }
+      __ EndStructuredForwardLabel(&done);
+    }
+    __ Else();
+    __ SmiToInt32(result_reg, object);
+    __ End();
+    return;
+  }
+#endif
   ZoneLabelRef done(masm);
   __ JumpIfNotSmi(
       object,
@@ -4856,6 +4912,10 @@ void ConvertReceiver::GenerateCode(MaglevAssembler* masm,
                                    const ProcessingState& state) {
   Label convert_to_object, done;
   Register receiver = ToRegister(ReceiverInput());
+#if V8_TARGET_ARCH_WASM
+  __ BeginStructuredForwardLabelIfActive(&done);
+  __ BeginStructuredForwardLabelIfActive(&convert_to_object);
+#endif
   __ JumpIfSmi(
       receiver, &convert_to_object,
       v8_flags.debug_code ? Label::Distance::kFar : Label::Distance::kNear);
@@ -4868,21 +4928,36 @@ void ConvertReceiver::GenerateCode(MaglevAssembler* masm,
   compiler::JSHeapBroker* broker = masm->compilation_info()->broker();
   if (mode_ != ConvertReceiverMode::kNotNullOrUndefined) {
     Label convert_global_proxy;
+#if V8_TARGET_ARCH_WASM
+    __ BeginStructuredForwardLabelIfActive(&convert_global_proxy);
+#endif
     __ JumpIfRoot(receiver, RootIndex::kUndefinedValue, &convert_global_proxy,
                   Label::Distance::kNear);
     __ JumpIfNotRoot(
         receiver, RootIndex::kNullValue, &convert_to_object,
         v8_flags.debug_code ? Label::Distance::kFar : Label::Distance::kNear);
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&convert_global_proxy);
+#else
     __ bind(&convert_global_proxy);
+#endif
     // Patch receiver to global proxy.
     __ Move(ToRegister(result()),
             native_context_.global_proxy_object(broker).object());
     __ Jump(&done);
   }
 
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&convert_to_object);
+#else
   __ bind(&convert_to_object);
+#endif
   __ CallBuiltin<Builtin::kToObject>(native_context_.object(), ReceiverInput());
+#if V8_TARGET_ARCH_WASM
+  __ EndStructuredForwardLabelOrBind(&done);
+#else
   __ bind(&done);
+#endif
 }
 
 int CheckDerivedConstructResult::MaxCallStackArgs() const { return 0; }
@@ -5731,11 +5806,18 @@ void ExtendPropertiesBackingStore::GenerateCode(MaglevAssembler* masm,
                        offsetof(JSObject, properties_or_hash_));
 
     Label done;
+#if V8_TARGET_ARCH_WASM
+    __ BeginStructuredForwardLabelIfActive(&done);
+#endif
     __ JumpIfSmi(scratch, &done);
 
     __ Move(scratch, PropertyArray::kNoHashSentinel);
 
+#if V8_TARGET_ARCH_WASM
+    __ EndStructuredForwardLabelOrBind(&done);
+#else
     __ bind(&done);
+#endif
     __ SmiUntag(scratch);
     __ ShiftLeft(scratch, PropertyArray::HashField::kShift);
   } else {
@@ -7502,6 +7584,25 @@ void CheckedInternalizedString::GenerateCode(MaglevAssembler* masm,
   __ RecordComment("Test IsInternalizedString");
   // Go to the slow path if this is a non-string, or a non-internalised string.
   static_assert((kStringTag | kInternalizedTag) == 0);
+#if V8_TARGET_ARCH_WASM
+  if (__ structured_maglev_active()) {
+    __ PushRegisterLocal(instance_type);
+    __ I32Const(kIsNotStringMask | kIsNotInternalizedMask);
+    __ emit_op(WasmByte::kI32And);
+    __ RecordBranchHint(false);
+    __ If();
+    __ TestInt32AndJumpIfAnySet(
+        instance_type, kIsNotStringMask,
+        __ GetDeoptLabel(this, DeoptimizeReason::kWrongMap));
+    static_assert(base::bits::CountPopulation(kThinStringTagBit) == 1);
+    __ TestInt32AndJumpIfAllClear(
+        instance_type, kThinStringTagBit,
+        __ GetDeoptLabel(this, DeoptimizeReason::kWrongMap));
+    __ LoadTaggedField(object, object, offsetof(ThinString, actual_));
+    __ End();
+    return;
+  }
+#endif
   ZoneLabelRef done(masm);
   __ TestInt32AndJumpIfAnySet(
       instance_type, kIsNotStringMask | kIsNotInternalizedMask,

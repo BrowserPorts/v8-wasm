@@ -2370,6 +2370,26 @@ void InstructionSelector::VisitCall(
     }
     case CallDescriptor::kCallCodeObject:
       opcode = EncodeCallDescriptorFlags(kArchCallCodeObject, flags);
+#if V8_TARGET_ARCH_WASM
+      {
+        int fp_count = 0;
+        int fp_reg_code = 0;
+        for (size_t idx = 1; idx < call_descriptor->InputCount(); ++idx) {
+          LinkageLocation loc = call_descriptor->GetInputLocation(idx);
+          if (loc.IsRegister() &&
+              IsFloatingPoint(loc.GetType().representation())) {
+            ++fp_count;
+            fp_reg_code = loc.AsRegister();
+          }
+        }
+        CHECK_LE(fp_count, 1);
+        if (fp_count == 1) {
+          CHECK(fp_reg_code == 0 || fp_reg_code == 1);
+          opcode |= AddressingModeField::encode(
+              static_cast<AddressingMode>(1 + fp_reg_code));
+        }
+      }
+#endif
       break;
     case CallDescriptor::kCallJSFunction:
       opcode = EncodeCallDescriptorFlags(kArchCallJSFunction, flags);
@@ -2391,6 +2411,26 @@ void InstructionSelector::VisitCall(
 #endif  // V8_ENABLE_WEBASSEMBLY
     case CallDescriptor::kCallBuiltinPointer:
       opcode = EncodeCallDescriptorFlags(kArchCallBuiltinPointer, flags);
+#if V8_TARGET_ARCH_WASM
+      {
+        int fp_count = 0;
+        int fp_reg_code = 0;
+        for (size_t idx = 1; idx < call_descriptor->InputCount(); ++idx) {
+          LinkageLocation loc = call_descriptor->GetInputLocation(idx);
+          if (loc.IsRegister() &&
+              IsFloatingPoint(loc.GetType().representation())) {
+            ++fp_count;
+            fp_reg_code = loc.AsRegister();
+          }
+        }
+        CHECK_LE(fp_count, 1);
+        if (fp_count == 1) {
+          CHECK(fp_reg_code == 0 || fp_reg_code == 1);
+          opcode |= AddressingModeField::encode(
+              static_cast<AddressingMode>(1 + fp_reg_code));
+        }
+      }
+#endif
       break;
   }
 
@@ -2465,6 +2505,25 @@ void InstructionSelector::VisitTailCall(OpIndex node) {
       UNREACHABLE();
   }
   opcode = EncodeCallDescriptorFlags(opcode, callee->flags());
+#if V8_TARGET_ARCH_WASM
+  if (callee->kind() == CallDescriptor::kCallCodeObject) {
+    int fp_count = 0;
+    int fp_reg_code = 0;
+    for (size_t idx = 1; idx < callee->InputCount(); ++idx) {
+      LinkageLocation loc = callee->GetInputLocation(idx);
+      if (loc.IsRegister() && IsFloatingPoint(loc.GetType().representation())) {
+        ++fp_count;
+        fp_reg_code = loc.AsRegister();
+      }
+    }
+    CHECK_LE(fp_count, 1);
+    if (fp_count == 1) {
+      CHECK(fp_reg_code == 0 || fp_reg_code == 1);
+      opcode |= AddressingModeField::encode(
+          static_cast<AddressingMode>(1 + fp_reg_code));
+    }
+  }
+#endif
 
   Emit(kArchPrepareTailCall, g.NoOutput());
 

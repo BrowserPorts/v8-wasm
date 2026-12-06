@@ -855,6 +855,10 @@ int StructFieldOffset(const StructType* struct_type, int field_index) {
 
 InstructionHandler s_unwind_code = InstructionHandler::k_s2s_Unwind;
 
+#if defined(__wasm__) && defined(__clang__)
+#pragma clang attribute push(__attribute__((no_stack_protector)), apply_to = function)
+#endif
+
 class HandlersBase {
  public:
   INSTRUCTION_HANDLER_FUNC s2s_Unreachable(const uint8_t* code, uint32_t* sp,
@@ -7106,6 +7110,10 @@ class Handlers : public HandlersBase {
 
 #endif  // V8_ENABLE_DRUMBRAKE_TRACING
 };  // class Handlers<Compressed>
+
+#if defined(__wasm__) && defined(__clang__)
+#pragma clang attribute pop
+#endif
 
 #ifdef V8_ENABLE_DRUMBRAKE_TRACING
 

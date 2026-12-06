@@ -825,9 +825,11 @@ inline void MaglevAssembler::CallBuiltinImpl(Builtin builtin) {
 
   // Make sure that none of the register parameters alias the default
   // temporaries.
-#ifdef DEBUG
+#if defined(DEBUG) || V8_TARGET_ARCH_WASM
   CallInterfaceDescriptor descriptor =
       Builtins::CallInterfaceDescriptorFor(builtin);
+#endif
+#ifdef DEBUG
   for (int i = 0; i < descriptor.GetRegisterParameterCount(); ++i) {
     DCHECK(!reset_temps.Available().has(descriptor.GetRegisterParameter(i)));
   }
@@ -835,11 +837,16 @@ inline void MaglevAssembler::CallBuiltinImpl(Builtin builtin) {
 
 #if V8_TARGET_ARCH_WASM
   const int return_address = PublishReturnAddress();
-  PushUniformBuiltinArgs();
+  PushBuiltinArgs(builtin);
   CallBuiltinWithPublishedCallerPc(builtin);
   PopResultToRegister(kReturnRegister0);
-  GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
-  PopResultToRegister(kReturnRegister1);
+  if (descriptor.GetReturnCount() > 1 ||
+      builtin == Builtin::kForInPrepare ||
+      builtin == Builtin::kCEntry_Return2_ArgvInRegister_NoBuiltinExit ||
+      builtin == Builtin::kCEntry_Return2_ArgvOnStack_NoBuiltinExit) {
+    GlobalGet(wasm_builtin_abi::kPairReturnGlobalIndex);
+    PopResultToRegister(kReturnRegister1);
+  }
   BindReturnAddress(return_address);
 #else
   MacroAssembler::CallBuiltin(builtin);

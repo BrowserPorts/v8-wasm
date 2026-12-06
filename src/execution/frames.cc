@@ -2020,7 +2020,7 @@ void TypedFrame::IterateParamsOfGenericWasmToJSWrapper(RootVisitor* v) const {
       size_t slots_per_float64 = kDoubleSize / kSystemPointerSize;
       size_t param_start_offset =
           arraysize(wasm::kGpParamRegisters) - 1 +
-          (arraysize(wasm::kFpParamRegisters) * slots_per_float64) + 2 +
+          (std::size(wasm::kFpParamRegisters) * slots_per_float64) + 2 +
           size_of_sig;
 
       // The wasm-to-js wrapper pushes all but the first gp parameter register

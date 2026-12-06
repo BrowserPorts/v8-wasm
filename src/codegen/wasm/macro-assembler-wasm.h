@@ -45,15 +45,60 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
     return kind == Builtins::BCH || kind == Builtins::BCH_TSA ||
            builtin == Builtin::kIllegalHandler;
   }
+  static constexpr bool IsFp1Builtin(Builtin builtin) {
+    switch (builtin) {
+      case Builtin::kNewHeapNumber:
+      case Builtin::kFloat64ToString:
+#if V8_ENABLE_WEBASSEMBLY
+      case Builtin::kWasmFloat32ToNumber:
+      case Builtin::kWasmFloat64ToNumber:
+      case Builtin::kWasmFloat64ToString:
+#endif
+      case Builtin::kCheckTurboshaftFloat32Type:
+      case Builtin::kCheckTurboshaftFloat64Type:
+      case Builtin::kDebugPrintFloat32:
+      case Builtin::kDebugPrintFloat64:
+        return true;
+      default:
+        return false;
+    }
+  }
+  static constexpr DoubleRegister Fp1BuiltinParamRegister(Builtin builtin) {
+    return (builtin == Builtin::kDebugPrintFloat32 ||
+            builtin == Builtin::kDebugPrintFloat64)
+               ? d1
+               : d0;
+  }
+  static constexpr bool IsWriteBarrierBuiltin(Builtin builtin) {
+    static_assert(!V8_ENABLE_SANDBOX_BOOL);
+    switch (builtin) {
+      case Builtin::kRecordWriteIgnoreFP:
+      case Builtin::kRecordWriteSaveFP:
+      case Builtin::kEphemeronKeyBarrierIgnoreFP:
+      case Builtin::kEphemeronKeyBarrierSaveFP:
+        return true;
+      default:
+        return false;
+    }
+  }
   static uint32_t BuiltinTypeIndex(Builtin builtin) {
-    return IsBytecodeHandlerBuiltin(builtin)
-               ? wasm_builtin_abi::kBytecodeHandlerTypeIndex
-               : wasm_builtin_abi::kBuiltinTypeIndex;
+    if (IsBytecodeHandlerBuiltin(builtin)) {
+      return wasm_builtin_abi::kBytecodeHandlerTypeIndex;
+    }
+    if (IsFp1Builtin(builtin)) {
+      return wasm_builtin_abi::kFp1BuiltinTypeIndex;
+    }
+    if (IsWriteBarrierBuiltin(builtin)) {
+      return wasm_builtin_abi::kWriteBarrierTypeIndex;
+    }
+    return wasm_builtin_abi::kBuiltinTypeIndex;
   }
 
   void CodeEntry();
   void EmitUniformPrologue();
   void EmitBytecodeHandlerPrologue();
+  void EmitFp1BuiltinPrologue(DoubleRegister fp_param = d0);
+  void EmitWriteBarrierPrologue();
   void FinishUniformBody();
   void BeginUniformBodyDispatch();
   void StoreCodeEntry(Register base, int32_t offset);
@@ -206,10 +251,12 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PopResultToRegister(Register reg, uint32_t bank = kI32Bank);
   void PopResultToDoubleRegister(DoubleRegister reg);
   void PushUniformBuiltinArgs();
+  void PushBuiltinArgs(Builtin builtin);
   void PushUniformBuiltinArgsWithEntry(Register entry);
   void PushUniformJSArgs();
   void PushUniformJSArgsWithEntry(Register entry);
   void PushBytecodeHandlerArgs();
+  void PushWriteBarrierArgs(Register object, Register slot);
   void CallEntryFast(Register target, bool js_call = false);
   void TailCallEntryFast(Register target, bool js_call = false);
   void CallSelfEntry(Register entry);
@@ -494,19 +541,62 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
           15,  // w15
       };
 
+  static constexpr std::array<uint8_t, kBaseGpRegCount> kWriteBarrierGpLocal = {
+      4,   // w0
+      1,   // w1  (param 1: slot)
+      5,   // w2
+      0,   // w3  (param 0: object)
+      6,   // w4
+      7,   // w5
+      8,   // w6
+      9,   // w7
+      10,  // w8
+      11,  // w9
+      12,  // w10
+      2,   // w11 (param 2: fp)
+      13,  // w12 (sp is global)
+      3,   // w13 (param 3: root)
+      14,  // w14
+      15,  // w15
+  };
+
+  enum class FunctionAbiKind : uint8_t {
+    kUniform,
+    kBytecodeHandler,
+    kFp1Builtin,
+    kWriteBarrier,
+  };
+
   uint32_t LocalFor(Register reg, uint32_t bank) const {
     const uint32_t code = static_cast<uint32_t>(reg.code());
     if (bank == kI64Bank) return kI64LocalBase + code;
     if (code >= kBaseGpRegCount) {
       return kExtendedGpLocalBase + (code - kBaseGpRegCount);
     }
-    if (is_bytecode_handler_abi_) return kBytecodeHandlerGpLocal[code];
-    if (code < V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return code;
-    return kBaseExtraGpLocalBase + (code - V8_WASM_UNIFORM_GP_PARAMETER_COUNT);
+    switch (function_abi_kind_) {
+      case FunctionAbiKind::kBytecodeHandler:
+        return kBytecodeHandlerGpLocal[code];
+      case FunctionAbiKind::kWriteBarrier:
+        return kWriteBarrierGpLocal[code];
+      case FunctionAbiKind::kFp1Builtin:
+        if (code < V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return code;
+        return V8_WASM_FP1_BUILTIN_PARAMETER_COUNT +
+               (code - V8_WASM_UNIFORM_GP_PARAMETER_COUNT);
+      case FunctionAbiKind::kUniform:
+        if (code < V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return code;
+        return kBaseExtraGpLocalBase +
+               (code - V8_WASM_UNIFORM_GP_PARAMETER_COUNT);
+    }
   }
   uint32_t LocalFor(DoubleRegister reg) const {
     const uint32_t code = static_cast<uint32_t>(reg.code());
-    if (is_bytecode_handler_abi_) return kBaseGpRegCount + code;
+    if (function_abi_kind_ == FunctionAbiKind::kFp1Builtin) {
+      if (code == 0) return V8_WASM_UNIFORM_GP_PARAMETER_COUNT;
+      return kBaseGpRegCount + 1 + (code - 1);
+    }
+    if (function_abi_kind_ != FunctionAbiKind::kUniform) {
+      return kBaseGpRegCount + code;
+    }
     if (code < V8_WASM_UNIFORM_FP_PARAMETER_COUNT) {
       return V8_WASM_UNIFORM_GP_PARAMETER_COUNT + code;
     }
@@ -519,11 +609,19 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PatchInHeapNumberRequest(Address pc, Handle<HeapNumber> object) final;
   uint32_t BuiltinHostFrameCharge(uint32_t cost) final;
   uint32_t FunctionParameterCount() const final {
-    return is_bytecode_handler_abi_
-               ? V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT
-               : V8_WASM_UNIFORM_PARAMETER_COUNT;
+    switch (function_abi_kind_) {
+      case FunctionAbiKind::kBytecodeHandler:
+        return V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT;
+      case FunctionAbiKind::kFp1Builtin:
+        return V8_WASM_FP1_BUILTIN_PARAMETER_COUNT;
+      case FunctionAbiKind::kWriteBarrier:
+        return V8_WASM_WRITE_BARRIER_PARAMETER_COUNT;
+      case FunctionAbiKind::kUniform:
+        return V8_WASM_UNIFORM_PARAMETER_COUNT;
+    }
   }
 
+  void EmitPrologueWithAbi(FunctionAbiKind abi_kind, uint32_t type_index);
   void EmitRegisterLocalDeclarations(uint32_t group_count);
   void EnsureExtendedGpLocalsDeclared();
   void EnsureI64LocalsDeclared();
@@ -537,7 +635,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   int stack_frame_size_position_ = -1;
   int call_site_handler_position_ = -1;
   bool has_call_site_handlers_ = false;
-  bool is_bytecode_handler_abi_ = false;
+  FunctionAbiKind function_abi_kind_ = FunctionAbiKind::kUniform;
   int extended_gp_local_count_position_ = -1;
   bool uses_extended_gp_registers_ = false;
   int i64_local_count_position_ = -1;

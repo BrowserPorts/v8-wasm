@@ -131,7 +131,7 @@ constexpr std::array kSimd128ReturnRegisters = {v8};
 #elif V8_TARGET_ARCH_WASM
 constexpr Register kGpParamRegisters[] = {w4, w0, w1, w2, w3, w5};
 constexpr Register kGpReturnRegisters[] = {w0, w1};
-constexpr DoubleRegister kFpParamRegisters[] = {d0, d1, d2, d3, d4, d5};
+constexpr std::array<DoubleRegister, 0> kFpParamRegisters{};
 constexpr DoubleRegister kFpReturnRegisters[] = {d0, d1};
 constexpr std::array<Simd128Register, 0> kSimd128ParamRegisters{};
 constexpr std::array<Simd128Register, 0> kSimd128ReturnRegisters{};
@@ -313,6 +313,16 @@ class LinkageLocationAllocator {
       const std::array<Simd128Register, kNumSimd128Regs>& simd128,
       int slot_offset)
       : allocator_(LinkageAllocator(gp, kNumGpRegs, fp, kNumFpRegs,
+                                    simd128.data(), kNumSimd128Regs)),
+        slot_offset_(slot_offset) {}
+
+  template <size_t kNumGpRegs, size_t kNumFpRegs, size_t kNumSimd128Regs>
+  constexpr LinkageLocationAllocator(
+      const Register (&gp)[kNumGpRegs],
+      const std::array<DoubleRegister, kNumFpRegs>& fp,
+      const std::array<Simd128Register, kNumSimd128Regs>& simd128,
+      int slot_offset)
+      : allocator_(LinkageAllocator(gp, kNumGpRegs, fp.data(), kNumFpRegs,
                                     simd128.data(), kNumSimd128Regs)),
         slot_offset_(slot_offset) {}
 

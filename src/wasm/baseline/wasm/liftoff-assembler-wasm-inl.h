@@ -579,31 +579,41 @@ inline void MaterializeCallResults(
   }
 }
 
+inline void CallWriteBarrierStub(LiftoffAssembler* assm, Builtin builtin,
+                                 Register object, Register slot) {
+  DCHECK(MacroAssembler::IsWriteBarrierBuiltin(builtin));
+  assm->GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  const int return_address = assm->PublishReturnAddress();
+  assm->PushWriteBarrierArgs(object, slot);
+  EmitStubCall(assm, builtin);
+  assm->Assembler::CallIndirect(wasm_builtin_abi::kWriteBarrierTypeIndex,
+                     wasm_builtin_abi::kFunctionTableIndex);
+  assm->BindReturnAddress(return_address);
+  assm->GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+}
+
 inline void CallCodeOnStack(
     LiftoffAssembler* assm, int return_address,
     const compiler::CallDescriptor* descriptor = nullptr) {
   assm->PopResultToRegister(kScratchGp);
-  assm->PushUniformBuiltinArgs();
-  assm->PushRegisterLocal(kScratchGp);
-  assm->CallCallEntry();
+  assm->CallEntryFast(kScratchGp);
   MaterializeCallResults(assm, descriptor);
   assm->BindReturnAddress(return_address);
 }
 
 inline void TailCallCodeOnStack(LiftoffAssembler* assm) {
   assm->PopResultToRegister(kScratchGp);
-  assm->PushUniformBuiltinArgs();
-  assm->PushRegisterLocal(kScratchGp);
-  assm->ReturnCallCallEntry();
+  assm->TailCallEntryFast(kScratchGp);
 }
 
 inline void CallBuiltinOnStack(LiftoffAssembler* assm, Builtin builtin,
                                int return_address) {
   EmitStubCall(assm, builtin);
   assm->PopResultToRegister(kScratchGp);
-  assm->PushUniformBuiltinArgs();
+  assm->PushBuiltinArgs(builtin);
   assm->PushRegisterLocal(kScratchGp);
-  assm->CallUniformIndirect(return_address);
+  assm->Assembler::CallIndirect(MacroAssembler::BuiltinTypeIndex(builtin),
+                     wasm_builtin_abi::kFunctionTableIndex);
   MaterializeCallResults(assm);
   assm->BindReturnAddress(return_address);
 }
@@ -1117,10 +1127,8 @@ void LiftoffAssembler::EmitWriteBarrier(Register target_object,
                 liftoff::kScratchGp);
   static_assert(WriteBarrierDescriptor::SlotAddressRegister() !=
                 liftoff::kScratchGp);
-  liftoff::CallStubPreservingRegisters(
-      this, Builtin::kRecordWriteIgnoreFP,
-      {{WriteBarrierDescriptor::ObjectRegister(), target_object},
-       {WriteBarrierDescriptor::SlotAddressRegister(), liftoff::kScratchGp}});
+  liftoff::CallWriteBarrierStub(this, Builtin::kRecordWriteIgnoreFP,
+                                target_object, liftoff::kScratchGp);
   End();
   End();
   End();

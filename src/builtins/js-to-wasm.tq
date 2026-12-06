@@ -44,7 +44,7 @@ const kNumGPRegisterParameters:
 // This constant should only be loaded as a `UniqueIntPtrConstant` to avoid
 // problems with PGO.
 const kNumFPRegisterParameters:
-    constexpr intptr generates 'arraysize(wasm::kFpParamRegisters)';
+    constexpr intptr generates 'std::size(wasm::kFpParamRegisters)';
 
 const kNumGPRegisterReturns:
     constexpr intptr generates 'arraysize(wasm::kGpReturnRegisters)';
@@ -654,7 +654,8 @@ macro JSToWasmWrapperHelper(
     const kSlotSize: intptr = torque_internal::SizeOf<float64>();
     // Two padding words between the different segments.
     const kPadding = 2;
-    paramBufferSize = (UniqueIntPtrConstant(kNumFPRegisterParameters) +
+    paramBufferSize = (UniqueIntPtrConstant(kNumGPRegisterParameters) +
+                       UniqueIntPtrConstant(kNumFPRegisterParameters) +
                        paramCount + kPadding) *
         kSlotSize;
     const bufferOnCHeap = AllocateBuffer(paramBufferSize);

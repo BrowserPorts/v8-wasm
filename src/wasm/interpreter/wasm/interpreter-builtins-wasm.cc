@@ -98,7 +98,7 @@ void TestSmiValueOverflow(MacroAssembler* masm, Register value) {
 }
 
 void CallBuiltin(MacroAssembler* masm, Builtin builtin) {
-  __ PushUniformBuiltinArgs();
+  __ PushBuiltinArgs(builtin);
   __ CallBuiltin(builtin);
   __ PopResultToRegister(kReturnRegister0);
 }
