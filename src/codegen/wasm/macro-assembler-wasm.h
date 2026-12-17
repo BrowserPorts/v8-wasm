@@ -247,7 +247,12 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void DropArguments(Register count);
 
   void PushRegisterLocal(Register reg, uint32_t bank = kI32Bank);
+  void TeeRegisterLocal(Register reg, uint32_t bank = kI32Bank);
   void PushDoubleRegisterLocal(DoubleRegister reg);
+  uint32_t PushAddress(Register base, int32_t offset);
+  uint32_t PushPointerAddress(Register base, int32_t offset);
+  uint32_t PushScaledAddress(Register base, Register index, int shift,
+                             int32_t offset = 0);
   void PopResultToRegister(Register reg, uint32_t bank = kI32Bank);
   void PopResultToDoubleRegister(DoubleRegister reg);
   void PushUniformBuiltinArgs();
@@ -377,6 +382,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void ComputeCodeStartAddress(Register destination);
   void LoadCodeObjectFromCodeStart(Register destination);
   void TestCodeIsMarkedForDeoptimization(Register code, Register scratch);
+  void PushCodeIsMarkedForDeoptimization();
   void AssertNotDeoptimized();
 
   void EmitWasmCodePrologue();
@@ -625,10 +631,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void EmitRegisterLocalDeclarations(uint32_t group_count);
   void EnsureExtendedGpLocalsDeclared();
   void EnsureI64LocalsDeclared();
-  uint32_t PushAddress(Register base, int32_t offset);
   void PushPointerRegister(Register reg);
   void PopPointerToRegister(Register reg);
-  uint32_t PushPointerAddress(Register base, int32_t offset);
 
   Label stack_frame_check_;
   Label stack_frame_done_;
@@ -643,6 +647,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   int simd128_local_count_position_ = -1;
   bool uses_simd128_registers_ = false;
   bool records_call_return_address_ = false;
+  bool host_stack_local_valid_ = false;
   struct ActiveCfgScope {
     bool is_loop;
     uint32_t target;
@@ -662,11 +667,11 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   std::vector<uint32_t> cfg_block_depth_;
 
   struct PendingDeoptExitAddress {
-    Label* exit;
     int position;
     int exit_size;
   };
-  std::vector<PendingDeoptExitAddress> pending_deopt_exit_addresses_;
+  std::unordered_map<const Label*, std::vector<PendingDeoptExitAddress>>
+      pending_deopt_exit_addresses_;
   bool deopt_stubs_active_ = false;
   std::array<uint32_t, kDeoptimizeKindCount> deopt_stub_depths_{};
   std::array<bool, kDeoptimizeKindCount> deopt_stub_used_{};

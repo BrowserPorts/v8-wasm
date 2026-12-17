@@ -151,31 +151,22 @@ bool IsStructuredMaglevOpcodeSupported(Opcode op) {
     // intra-node local Labels in maglev-ir.cc / maglev-assembler-wasm.cc.
     case Opcode::kAllocateElementsArray:
     case Opcode::kBigIntBinaryOperation:
-    case Opcode::kBuiltinStringPrototypeCharCodeOrCodePointAt:
     case Opcode::kCallKnownApiFunction:
     case Opcode::kCheckCacheIndicesNotCleared:
     case Opcode::kCheckDerivedConstructResult:
     case Opcode::kCheckHomomorphicMap:
-    case Opcode::kCheckMapsWithMigrationAndDeopt:
     case Opcode::kCheckStringOrStringWrapper:
     case Opcode::kCheckValueEqualsString:
     case Opcode::kCheckedNumberOrOddballToUint8Clamped:
-    case Opcode::kConsStringMap:
     case Opcode::kFloat64SameValue:
     case Opcode::kFloat64ToUint8Clamped:
-    case Opcode::kHasInPrototypeChain:
-    case Opcode::kHoleyFloat64ToTagged:
     case Opcode::kInt32ToUint8Clamped:
     case Opcode::kUint32ToUint8Clamped:
-    case Opcode::kLoadContextSlot:
     case Opcode::kLoadDoubleDataViewElement:
     case Opcode::kLoadSignedIntDataViewElement:
     case Opcode::kLoadTaggedFieldByFieldIndex:
-    case Opcode::kMigrateMapIfNeeded:
-    case Opcode::kStoreContextSlotWithWriteBarrier:
     case Opcode::kStoreDoubleDataViewElement:
     case Opcode::kStoreSignedIntDataViewElement:
-    case Opcode::kStringAt:
     case Opcode::kStringSlice:
     case Opcode::kTaggedCountLeadingZeros:
     case Opcode::kThrowIfNotCallable:
@@ -184,13 +175,8 @@ bool IsStructuredMaglevOpcodeSupported(Opcode op) {
     case Opcode::kThrowSuperAlreadyCalledIfNotHole:
     case Opcode::kThrowSuperNotCalledIfHole:
     case Opcode::kToNumberOrNumeric:
-    case Opcode::kToObject:
-    case Opcode::kToString:
-    case Opcode::kTransitionElementsKind:
-    case Opcode::kTransitionElementsKindOrCheckMap:
     case Opcode::kUnsafeFloat64ToInt32:
     case Opcode::kUnsafeHoleyFloat64ToInt32:
-    case Opcode::kUnwrapStringWrapper:
       return false;
     default:
       return true;

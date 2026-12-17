@@ -111,8 +111,15 @@ void EmitWasmWithContinuation(InstructionSelector* selector,
   for (size_t i = 0; i < input_count; ++i) {
     all_inputs[i] = inputs[i];
   }
-  all_inputs[input_count++] = g.UseRegisterAtEnd(cont->true_value());
-  all_inputs[input_count++] = g.UseRegisterAtEnd(cont->false_value());
+  auto use_select_value = [&](OpIndex value) {
+    int32_t constant;
+    if (selector->MatchIntegralWord32Constant(value, &constant)) {
+      return g.UseImmediate(value);
+    }
+    return g.UseRegisterAtEnd(value);
+  };
+  all_inputs[input_count++] = use_select_value(cont->true_value());
+  all_inputs[input_count++] = use_select_value(cont->false_value());
   selector->EmitWithContinuation(opcode, output_count, outputs, input_count,
                                  all_inputs, cont);
 }
@@ -155,8 +162,15 @@ void VisitBinopWithOverflow(InstructionSelector* selector, OpIndex node,
     FlagsContinuation cont = FlagsContinuation::ForSet(kOverflow, ovf.value());
     return VisitBinopWithOverflow(selector, node, opcode, &cont);
   }
-  FlagsContinuation cont;
-  VisitBinopWithOverflow(selector, node, opcode, &cont);
+  ArchOpcode plain_op = opcode;
+  if (opcode == kWasmI32AddOvf) {
+    plain_op = kWasmI32Add;
+  } else if (opcode == kWasmI32SubOvf) {
+    plain_op = kWasmI32Sub;
+  } else if (opcode == kWasmI32MulOvf) {
+    plain_op = kWasmI32Mul;
+  }
+  VisitRRO(selector, plain_op, node);
 }
 
 void VisitWord32PairBinop(InstructionSelector* selector, OpIndex node,

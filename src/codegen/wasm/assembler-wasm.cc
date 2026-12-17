@@ -847,6 +847,18 @@ void Assembler::emit_u32v_padded(uint32_t value) {
 
 void Assembler::emit_relocatable_u32v(WasmRelocation::Kind kind,
                                       uint32_t value) {
+  if (!options().generating_embedded_builtin) {
+    switch (kind) {
+      case WasmRelocation::Kind::kTypeIndex:
+      case WasmRelocation::Kind::kTableNumber:
+      case WasmRelocation::Kind::kGlobalIndex:
+      case WasmRelocation::Kind::kTagIndex:
+        emit_u32v(value);
+        return;
+      default:
+        break;
+    }
+  }
   if (options().generating_embedded_builtin || IsRewrittenAtInstall(kind)) {
     RecordRelocInfo(RelocInfo::WASM_ABI_REFERENCE, static_cast<intptr_t>(kind));
   }

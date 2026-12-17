@@ -47,8 +47,22 @@ EM_JS(void, V8WasmInstallGeneratedCodeBatch,
         const start =
             Number(BigInt.asUintN(pointer_bits, BigInt(module_start)));
         const size = Number(BigInt.asUintN(pointer_bits, BigInt(module_size)));
-        const bytes = new Uint8Array(wasmMemory.buffer, start, size).slice();
-        const module = new WebAssembly.Module(bytes);
+        const view = new Uint8Array(wasmMemory.buffer, start, size);
+        let module;
+        if (globalThis.__v8WasmNeedsSlice) {
+          module = new WebAssembly.Module(view.slice());
+        } else {
+          try {
+            module = new WebAssembly.Module(view);
+          } catch (e) {
+            if (e instanceof TypeError) {
+              globalThis.__v8WasmNeedsSlice = true;
+              module = new WebAssembly.Module(view.slice());
+            } else {
+              throw e;
+            }
+          }
+        }
         let typedMap = globalThis.__v8WasmTypedTableCache;
         if (typedMap == null) {
           typedMap = new WeakMap();

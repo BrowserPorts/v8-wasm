@@ -351,6 +351,163 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
     RegisterSnapshot& register_snapshot, Register result, Register string,
     Register index, Register instance_type, Register scratch2,
     Label* result_fits_one_byte) {
+  if (structured_maglev_active()) {
+    Label inner_done;
+    Label runtime_call;
+    BeginStructuredForwardLabel(&inner_done);
+    BeginStructuredForwardLabel(&runtime_call);
+    Label loop;
+    BeginStructuredLoopLabel(&loop);
+
+    LoadInstanceType(instance_type, string);
+
+    {
+      Label not_seq;
+      BeginStructuredForwardLabel(&not_seq);
+      {
+        TemporaryRegisterScope temps(this);
+        Register representation = temps.AcquireScratch();
+        AndInt32(representation, instance_type, kStringRepresentationMask);
+        CompareInt32AndJumpIf(representation, kSeqStringTag, kNotEqual,
+                              &not_seq);
+      }
+      {
+        Label two_byte_string;
+        BeginStructuredForwardLabel(&two_byte_string);
+        TestInt32AndJumpIfAllClear(instance_type, kOneByteStringTag,
+                                   &two_byte_string);
+        SeqOneByteStringCharCodeAt(result, string, index);
+        Jump(result_fits_one_byte);
+        EndStructuredForwardLabel(&two_byte_string);
+
+        Register scratch = instance_type;
+        if (mode == BuiltinStringPrototypeCharCodeOrCodePointAt::kCharCodeAt) {
+          MemOp(WasmByte::kI32Load16U, 1,
+                PushScaledAddress(
+                    string, index, 1,
+                    OFFSET_OF_DATA_START(SeqTwoByteString) - kHeapObjectTag));
+          PopResultToRegister(result);
+        } else {
+          DCHECK_EQ(mode,
+                    BuiltinStringPrototypeCharCodeOrCodePointAt::kCodePointAt);
+          Register string_backup = string;
+          if (result == string) {
+            string_backup = scratch2;
+            Move(string_backup, string);
+          }
+          MemOp(WasmByte::kI32Load16U, 1,
+                PushScaledAddress(
+                    string, index, 1,
+                    OFFSET_OF_DATA_START(SeqTwoByteString) - kHeapObjectTag));
+          PopResultToRegister(result);
+
+          Register first_code_point = scratch;
+          AndInt32(first_code_point, result, 0xfc00);
+          CompareInt32AndJumpIf(first_code_point, 0xd800, kNotEqual,
+                                &inner_done);
+
+          Register length = scratch;
+          LoadWord(length,
+                   FieldMemOperand(string_backup, offsetof(String, length_)));
+          AddImm(index, index, 1);
+          CompareInt32AndJumpIf(index, length, kGreaterThanEqual, &inner_done);
+
+          Register second_code_point = scratch;
+          MemOp(WasmByte::kI32Load16U, 1,
+                PushScaledAddress(
+                    string_backup, index, 1,
+                    OFFSET_OF_DATA_START(SeqTwoByteString) - kHeapObjectTag));
+          PopResultToRegister(second_code_point);
+
+          Register tag_scratch = index;
+          AndInt32(tag_scratch, second_code_point, 0xfc00);
+          CompareInt32AndJumpIf(tag_scratch, 0xdc00, kNotEqual, &inner_done);
+
+          int surrogate_offset = 0x10000 - (0xd800 << 10) - 0xdc00;
+          AddImm(second_code_point, second_code_point, surrogate_offset);
+          ShiftLeft(result, 10);
+          Add(result, result, second_code_point);
+        }
+        Jump(&inner_done);
+      }
+      EndStructuredForwardLabel(&not_seq);
+    }
+
+    {
+      Label not_cons;
+      BeginStructuredForwardLabel(&not_cons);
+      {
+        TemporaryRegisterScope temps(this);
+        Register representation = temps.AcquireScratch();
+        AndInt32(representation, instance_type, kStringRepresentationMask);
+        CompareInt32AndJumpIf(representation, kConsStringTag, kNotEqual,
+                              &not_cons);
+      }
+      Register second_string = instance_type;
+      LoadTaggedField(second_string, string, offsetof(ConsString, second_));
+      JumpIfNotRoot(second_string, RootIndex::kempty_string, &runtime_call);
+      LoadTaggedField(string, string, offsetof(ConsString, first_));
+      Jump(&loop);
+      EndStructuredForwardLabel(&not_cons);
+    }
+
+    {
+      Label not_sliced;
+      BeginStructuredForwardLabel(&not_sliced);
+      {
+        TemporaryRegisterScope temps(this);
+        Register representation = temps.AcquireScratch();
+        AndInt32(representation, instance_type, kStringRepresentationMask);
+        CompareInt32AndJumpIf(representation, kSlicedStringTag, kNotEqual,
+                              &not_sliced);
+      }
+      {
+        TemporaryRegisterScope temps(this);
+        Register offset = temps.AcquireScratch();
+        LoadAndUntagTaggedSignedField(offset, string,
+                                      offsetof(SlicedString, offset_));
+        LoadTaggedField(string, string, offsetof(SlicedString, parent_));
+        Add(index, index, offset);
+      }
+      Jump(&loop);
+      EndStructuredForwardLabel(&not_sliced);
+    }
+
+    {
+      TemporaryRegisterScope temps(this);
+      Register representation = temps.AcquireScratch();
+      AndInt32(representation, instance_type, kStringRepresentationMask);
+      CompareInt32AndJumpIf(representation, kThinStringTag, kNotEqual,
+                            &runtime_call);
+    }
+    LoadTaggedField(string, string, offsetof(ThinString, actual_));
+    Jump(&loop);
+
+    EndStructuredLoopLabel(&loop);
+    EndStructuredForwardLabel(&runtime_call);
+    {
+      DCHECK(!register_snapshot.live_registers.has(result));
+      DCHECK(!register_snapshot.live_registers.has(string));
+      DCHECK(!register_snapshot.live_registers.has(index));
+      SaveRegisterStateForCall save_register_state(this, register_snapshot);
+      SmiTag(index);
+      Push(string, index);
+      Move(kContextRegister, native_context().object());
+      if (mode == BuiltinStringPrototypeCharCodeOrCodePointAt::kCodePointAt) {
+        CallRuntime(Runtime::kStringCodePointAt);
+      } else {
+        DCHECK_EQ(mode,
+                  BuiltinStringPrototypeCharCodeOrCodePointAt::kCharCodeAt);
+        CallRuntime(Runtime::kStringCharCodeAt);
+      }
+      save_register_state.DefineSafepoint();
+      SmiUntag(kReturnRegister0);
+      Move(result, kReturnRegister0);
+    }
+    EndStructuredForwardLabel(&inner_done);
+    return;
+  }
+
   ZoneLabelRef done(this);
   Label seq_string;
   Label cons_string;

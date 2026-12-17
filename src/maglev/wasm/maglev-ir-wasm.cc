@@ -245,44 +245,71 @@ void CheckFloat64SameValue::GenerateCode(MaglevAssembler* masm,
 
 void Int32Add::SetValueLocationConstraints() {
   UseRegister(LeftInput());
-  UseRegister(RightInput());
+  if (RightInput().node()->Is<Int32Constant>()) {
+    UseAny(RightInput());
+  } else {
+    UseRegister(RightInput());
+  }
   DefineAsRegister(this);
 }
 
 void Int32Add::GenerateCode(MaglevAssembler* masm,
                             const ProcessingState& state) {
   Register left = ToRegister(LeftInput());
-  Register right = ToRegister(RightInput());
   Register out = ToRegister(result());
-  __ Add(out, left, right);
+  if (Int32Constant* constant = RightInput().node()->TryCast<Int32Constant>()) {
+    __ AddImm(out, left, constant->value());
+  } else {
+    Register right = ToRegister(RightInput());
+    __ Add(out, left, right);
+  }
 }
 
 void Int32Subtract::SetValueLocationConstraints() {
   UseRegister(LeftInput());
-  UseRegister(RightInput());
+  if (RightInput().node()->Is<Int32Constant>()) {
+    UseAny(RightInput());
+  } else {
+    UseRegister(RightInput());
+  }
   DefineAsRegister(this);
 }
 
 void Int32Subtract::GenerateCode(MaglevAssembler* masm,
                                  const ProcessingState& state) {
   Register left = ToRegister(LeftInput());
-  Register right = ToRegister(RightInput());
   Register out = ToRegister(result());
-  __ Sub(out, left, right);
+  if (Int32Constant* constant = RightInput().node()->TryCast<Int32Constant>()) {
+    __ SubImm(out, left, constant->value());
+  } else {
+    Register right = ToRegister(RightInput());
+    __ Sub(out, left, right);
+  }
 }
 
 void Int32Multiply::SetValueLocationConstraints() {
   UseRegister(LeftInput());
-  UseRegister(RightInput());
+  if (RightInput().node()->Is<Int32Constant>()) {
+    UseAny(RightInput());
+  } else {
+    UseRegister(RightInput());
+  }
   DefineAsRegister(this);
 }
 
 void Int32Multiply::GenerateCode(MaglevAssembler* masm,
                                  const ProcessingState& state) {
   Register left = ToRegister(LeftInput());
-  Register right = ToRegister(RightInput());
   Register out = ToRegister(result());
-  __ Binop(out, left, right, WasmByte::kI32Mul);
+  if (Int32Constant* constant = RightInput().node()->TryCast<Int32Constant>()) {
+    __ PushRegisterLocal(left);
+    __ I32Const(constant->value());
+    __ emit_op(WasmByte::kI32Mul);
+    __ PopResultToRegister(out);
+  } else {
+    Register right = ToRegister(RightInput());
+    __ Binop(out, left, right, WasmByte::kI32Mul);
+  }
 }
 
 void Int32MultiplyOverflownBits::SetValueLocationConstraints() {
@@ -342,18 +369,38 @@ void Int32Divide::GenerateCode(MaglevAssembler* masm,
 
 void Int32AddWithOverflow::SetValueLocationConstraints() {
   UseRegister(LeftInput());
-  UseRegister(RightInput());
+  if (RightInput().node()->Is<Int32Constant>()) {
+    UseAny(RightInput());
+  } else {
+    UseRegister(RightInput());
+  }
   DefineAsRegister(this);
 }
 
 void Int32AddWithOverflow::GenerateCode(MaglevAssembler* masm,
                                         const ProcessingState& state) {
   Register left = ToRegister(LeftInput());
-  Register right = ToRegister(RightInput());
   Register out = ToRegister(result());
   DCHECK_REGLIST_EMPTY(RegList{out} &
                        GetGeneralRegistersUsedAsInputs(eager_deopt_info()));
   Label* deopt = __ GetDeoptLabel(this, DeoptimizeReason::kOverflow);
+  if (Int32Constant* constant = RightInput().node()->TryCast<Int32Constant>()) {
+    const int32_t c = constant->value();
+    if (c == 0) {
+      __ Move(out, left);
+      return;
+    }
+    __ PushRegisterLocal(left);
+    __ I32Const(c);
+    __ emit_op(WasmByte::kI32Add);
+    __ TeeRegisterLocal(w15);
+    __ PushRegisterLocal(left);
+    __ emit_op(c > 0 ? WasmByte::kI32LtS : WasmByte::kI32GtS);
+    __ BranchIfUnlikely(deopt);
+    __ Move(out, w15);
+    return;
+  }
+  Register right = ToRegister(RightInput());
   __ PushRegisterLocal(left);
   __ PushRegisterLocal(right);
   __ emit_op(WasmByte::kI32Add);
@@ -372,18 +419,38 @@ void Int32AddWithOverflow::GenerateCode(MaglevAssembler* masm,
 
 void Int32SubtractWithOverflow::SetValueLocationConstraints() {
   UseRegister(LeftInput());
-  UseRegister(RightInput());
+  if (RightInput().node()->Is<Int32Constant>()) {
+    UseAny(RightInput());
+  } else {
+    UseRegister(RightInput());
+  }
   DefineAsRegister(this);
 }
 
 void Int32SubtractWithOverflow::GenerateCode(MaglevAssembler* masm,
                                              const ProcessingState& state) {
   Register left = ToRegister(LeftInput());
-  Register right = ToRegister(RightInput());
   Register out = ToRegister(result());
   DCHECK_REGLIST_EMPTY(RegList{out} &
                        GetGeneralRegistersUsedAsInputs(eager_deopt_info()));
   Label* deopt = __ GetDeoptLabel(this, DeoptimizeReason::kOverflow);
+  if (Int32Constant* constant = RightInput().node()->TryCast<Int32Constant>()) {
+    const int32_t c = constant->value();
+    if (c == 0) {
+      __ Move(out, left);
+      return;
+    }
+    __ PushRegisterLocal(left);
+    __ I32Const(c);
+    __ emit_op(WasmByte::kI32Sub);
+    __ TeeRegisterLocal(w15);
+    __ PushRegisterLocal(left);
+    __ emit_op(c > 0 ? WasmByte::kI32GtS : WasmByte::kI32LtS);
+    __ BranchIfUnlikely(deopt);
+    __ Move(out, w15);
+    return;
+  }
+  Register right = ToRegister(RightInput());
   __ PushRegisterLocal(left);
   __ PushRegisterLocal(right);
   __ emit_op(WasmByte::kI32Sub);
@@ -543,16 +610,28 @@ void Int32ModulusWithOverflow::GenerateCode(MaglevAssembler* masm,
 #define DEF_BITWISE_BINOP(Instruction, opcode)                   \
   void Instruction::SetValueLocationConstraints() {              \
     UseRegister(LeftInput());                                    \
-    UseRegister(RightInput());                                   \
+    if (RightInput().node()->Is<Int32Constant>()) {              \
+      UseAny(RightInput());                                      \
+    } else {                                                     \
+      UseRegister(RightInput());                                 \
+    }                                                            \
     DefineAsRegister(this);                                      \
   }                                                              \
                                                                  \
   void Instruction::GenerateCode(MaglevAssembler* masm,          \
                                  const ProcessingState& state) { \
     Register left = ToRegister(LeftInput());                     \
-    Register right = ToRegister(RightInput());                   \
     Register out = ToRegister(result());                         \
-    __ Binop(out, left, right, WasmByte::opcode);                \
+    if (Int32Constant* constant =                                \
+            RightInput().node()->TryCast<Int32Constant>()) {     \
+      __ PushRegisterLocal(left);                                \
+      __ I32Const(constant->value());                            \
+      __ emit_op(WasmByte::opcode);                              \
+      __ PopResultToRegister(out);                               \
+    } else {                                                     \
+      Register right = ToRegister(RightInput());                 \
+      __ Binop(out, left, right, WasmByte::opcode);              \
+    }                                                            \
   }
 DEF_BITWISE_BINOP(Int32BitwiseAnd, kI32And)
 DEF_BITWISE_BINOP(Int32BitwiseOr, kI32Or)
@@ -890,8 +969,10 @@ void CheckJSDataViewBounds::GenerateCode(MaglevAssembler* masm,
   int element_size = compiler::ExternalArrayElementSize(element_type_);
   if (element_size > 1) {
     limit = w15;
-    __ SubImm(limit, byte_length, element_size - 1);
-    __ PushRegisterLocal(limit);
+    __ PushRegisterLocal(byte_length);
+    __ I32Const(element_size - 1);
+    __ emit_op(WasmByte::kI32Sub);
+    __ TeeRegisterLocal(limit);
     __ I32Const(0);
     __ emit_op(WasmByte::kI32LtS);
     __ BranchIfUnlikely(deopt);

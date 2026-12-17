@@ -655,8 +655,7 @@ inline void PrepareCCall(LiftoffAssembler* assm, SetIsolateDataSlots set_slots,
                     kFramePointerRegister);
   }
   assm->PushRegisterLocal(kStackPointerRegister);
-  assm->PopResultToRegister(kScratchI64);
-  assm->PushRegisterLocal(kStackPointerRegister);
+  assm->TeeRegisterLocal(kScratchI64);
   PushPointerOffset(assm, -base::OS::ActivationFrameAlignment());
   assm->emit_op(kWasmPointerOps.bit_and);
   assm->PopResultToRegister(kStackPointerRegister);

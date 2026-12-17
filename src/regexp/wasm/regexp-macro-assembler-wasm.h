@@ -162,10 +162,6 @@ class V8_EXPORT_PRIVATE RegExpMacroAssemblerWasm
 
   void BranchOrBacktrack(Label* to);
 
-  void SafeCall(Label* to);
-  void SafeReturn();
-  void SafeCallTarget(Label* name);
-
   void Push(Register source);
   void Pop(Register target);
 
@@ -186,8 +182,8 @@ class V8_EXPORT_PRIVATE RegExpMacroAssemblerWasm
   Label success_label_;
   Label backtrack_label_;
   Label exit_label_;
-  Label check_preempt_label_;
-  Label stack_overflow_label_;
+  Label return_w0_label_;
+  Label exit_with_exception_label_;
   Label fallback_label_;
 };
 

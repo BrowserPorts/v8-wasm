@@ -150,6 +150,7 @@ void MacroAssembler::EmitPrologueWithAbi(FunctionAbiKind abi_kind,
   uses_extended_gp_registers_ = false;
   uses_i64_registers_ = false;
   uses_simd128_registers_ = false;
+  host_stack_local_valid_ = false;
 }
 
 void MacroAssembler::EmitUniformPrologue() {
@@ -220,13 +221,16 @@ void MacroAssembler::EmitWasmCodePrologue() {
   uses_extended_gp_registers_ = false;
   uses_i64_registers_ = false;
   uses_simd128_registers_ = false;
+  host_stack_local_valid_ = false;
 }
 
 void MacroAssembler::PushCommonFrame() {
   static_assert(kPCOnStackSize == kSystemPointerSize);
-  Move(w15, kStackPointerRegister);
-  SubImm(w15, w15, kSystemPointerSize + kPCOnStackSize);
-  Move(kStackPointerRegister, w15);
+  PushRegisterLocal(kStackPointerRegister);
+  I32Const(kSystemPointerSize + kPCOnStackSize);
+  emit_op(WasmByte::kI32Sub);
+  TeeRegisterLocal(w15);
+  PopResultToRegister(kStackPointerRegister);
   PushRegisterLocal(w15);
   GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   MemOp(WasmByte::kI32Store, 2, kSystemPointerSize);
@@ -237,9 +241,11 @@ void MacroAssembler::PushCommonFrame() {
 
 void MacroAssembler::Prologue() {
   static_assert(kPCOnStackSize == kSystemPointerSize);
-  Move(w15, kStackPointerRegister);
-  SubImm(w15, w15, 4 * kSystemPointerSize + kPCOnStackSize);
-  Move(kStackPointerRegister, w15);
+  PushRegisterLocal(kStackPointerRegister);
+  I32Const(4 * kSystemPointerSize + kPCOnStackSize);
+  emit_op(WasmByte::kI32Sub);
+  TeeRegisterLocal(w15);
+  PopResultToRegister(kStackPointerRegister);
   PushRegisterLocal(w15);
   GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   MemOp(WasmByte::kI32Store, 2, 4 * kSystemPointerSize);
@@ -284,6 +290,16 @@ void MacroAssembler::ChargeHostFrame() {
 }
 
 void MacroAssembler::ReleaseHostFrame() {
+#ifndef V8_JITLESS
+  if (host_stack_local_valid_) {
+    AssertHostStackUsedRestored();
+    LocalGet(kHostStackLocal);
+    RecordHostFrameCharge(I32ConstPadded(0));
+    emit_op(WasmByte::kI32Sub);
+    GlobalSet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
+    return;
+  }
+#endif
   GlobalGet(wasm_builtin_abi::kHostStackUsedGlobalIndex);
   RecordHostFrameCharge(I32ConstPadded(0));
   emit_op(WasmByte::kI32Sub);
@@ -334,7 +350,7 @@ uint32_t MacroAssembler::LargestBuiltinHostFrameCost(Builtin* builtin) {
 
 void MacroAssembler::PushHostStackAvailable() {
 #ifndef V8_JITLESS
-  if (deopt_stubs_active_ || records_call_return_address_) {
+  if (host_stack_local_valid_) {
     // BeginRestartFrameCatch (TurboFan optimizing / Maglev) and
     // BeginBaselineDispatch (Sparkplug) already cached host_used + charge in
     // kHostStackLocal at function entry.
@@ -384,7 +400,7 @@ void MacroAssembler::Trap() { emit_op(WasmByte::kUnreachable); }
 void MacroAssembler::PublishDeoptExitAddress(Label* exit, int exit_size) {
   const int position = PushCodeAddress(0);
   GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
-  pending_deopt_exit_addresses_.push_back({exit, position, exit_size});
+  pending_deopt_exit_addresses_[exit].push_back({position, exit_size});
 }
 
 void MacroAssembler::SpillNonParamRegistersForDeopt() {
@@ -393,19 +409,26 @@ void MacroAssembler::SpillNonParamRegistersForDeopt() {
   // INVARIANT: No C call or CallEntryFast (which could touch __stack_pointer)
   // may execute between this spill and Generate_DeoptimizationEntry's initial
   // SubImm(SP, SP, kDeoptSavedSize).
+  // w14 may carry a live input (e.g. TurboFan SIMD save mask), so spill w14
+  // and w15 first, then cache SP - kDeoptSavedSize in w15 for positive-offset
+  // stores of the remaining GP and FP registers.
   constexpr int kBaseOffset = -wasm_builtin_abi::kDeoptSavedSize;
+  static_assert(V8_WASM_UNIFORM_GP_PARAMETER_COUNT == 14);
+  static_assert(w14.code() == 14 && w15.code() == 15);
+  StoreSystemPointer(kStackPointerRegister,
+                     kBaseOffset + 14 * kSystemPointerSize, w14);
+  StoreSystemPointer(kStackPointerRegister,
+                     kBaseOffset + 15 * kSystemPointerSize, w15);
+  AddPointerImm(w15, kStackPointerRegister, kBaseOffset);
   const int max_gp =
       uses_extended_gp_registers_ ? kNumRegs : kBaseGpRegCount;
-  for (int code = V8_WASM_UNIFORM_GP_PARAMETER_COUNT; code < max_gp; ++code) {
-    StoreSystemPointer(kStackPointerRegister,
-                       kBaseOffset + code * kSystemPointerSize,
+  for (int code = 16; code < max_gp; ++code) {
+    StoreSystemPointer(w15, code * kSystemPointerSize,
                        Register::from_code(code));
   }
   for (int code = V8_WASM_UNIFORM_FP_PARAMETER_COUNT; code < kNumDoubleRegs;
        ++code) {
-    StoreFp(kStackPointerRegister,
-            kBaseOffset + wasm_builtin_abi::kDeoptSavedGpSize +
-                code * kDoubleSize,
+    StoreFp(w15, wasm_builtin_abi::kDeoptSavedGpSize + code * kDoubleSize,
             DoubleRegister::from_code(code), WasmByte::kF64Store, 3);
   }
 }
@@ -477,6 +500,7 @@ void MacroAssembler::BeginRestartFrameCatch() {
   RecordHostFrameCharge(I32ConstPadded(0));
   emit_op(WasmByte::kI32Add);
   LocalSet(kHostStackLocal);
+  host_stack_local_valid_ = true;
   Block(WasmValType::kExnRef);
   Block(WasmValType::kExnRef);
   TryTable(WasmValType::kExnRef, CatchKind::kCatchRef,
@@ -527,10 +551,13 @@ void MacroAssembler::CallForDeoptimization(Builtin, int, Label* exit,
                             ? Deoptimizer::kEagerDeoptExitSize
                             : Deoptimizer::kLazyDeoptExitSize;
   for (int i = 0; i < exit_size; ++i) nop();
-  for (const PendingDeoptExitAddress& pending : pending_deopt_exit_addresses_) {
-    if (pending.exit != exit) continue;
-    CHECK_EQ(pending.exit_size, exit_size);
-    PatchCodeAddress(pending.position, pc_offset());
+  auto it = pending_deopt_exit_addresses_.find(exit);
+  if (it != pending_deopt_exit_addresses_.end()) {
+    for (const PendingDeoptExitAddress& pending : it->second) {
+      CHECK_EQ(pending.exit_size, exit_size);
+      PatchCodeAddress(pending.position, pc_offset());
+    }
+    pending_deopt_exit_addresses_.erase(it);
   }
 }
 
@@ -857,6 +884,17 @@ void MacroAssembler::PushRegisterLocal(Register reg, uint32_t bank) {
   LocalGet(LocalFor(reg, bank));
 }
 
+void MacroAssembler::TeeRegisterLocal(Register reg, uint32_t bank) {
+  DCHECK(bank == kI32Bank || bank == kI64Bank);
+  DCHECK_NE(reg, kStackPointerRegister);
+  if (bank == kI64Bank) {
+    EnsureI64LocalsDeclared();
+  } else if (reg.code() >= kBaseGpRegCount) {
+    EnsureExtendedGpLocalsDeclared();
+  }
+  LocalTee(LocalFor(reg, bank));
+}
+
 void MacroAssembler::PushDoubleRegisterLocal(DoubleRegister reg) {
   LocalGet(LocalFor(reg));
 }
@@ -1015,8 +1053,9 @@ void MacroAssembler::CallEntryFast(Register target, bool js_call) {
     emit_op(WasmByte::kI32GeU);
     RecordBranchHint(true);
     If(wasm_builtin_abi::kGeneralRegisterType);
-    LoadWord(w14, w15, wasm_builtin_abi::kCodeIdOffset);
-    PushRegisterLocal(w14);
+    MemOp(WasmByte::kI32Load, 2,
+          PushAddress(w15, wasm_builtin_abi::kCodeIdOffset));
+    TeeRegisterLocal(w14);
     TableSize(wasm_builtin_abi::kGeneratedCodeTableIndex);
     emit_op(WasmByte::kI32LtU);
     RecordBranchHint(true);
@@ -1049,8 +1088,9 @@ void MacroAssembler::CallEntryFast(Register target, bool js_call) {
     emit_op(WasmByte::kI32GeU);
     RecordBranchHint(true);
     If(wasm_builtin_abi::kGeneralRegisterType);
-    LoadWord(w14, w15, wasm_builtin_abi::kCodeIdOffset);
-    PushRegisterLocal(w14);
+    MemOp(WasmByte::kI32Load, 2,
+          PushAddress(w15, wasm_builtin_abi::kCodeIdOffset));
+    TeeRegisterLocal(w14);
     TableSize(wasm_builtin_abi::kGeneratedCodeTableIndex);
     emit_op(WasmByte::kI32LtU);
     RecordBranchHint(true);
@@ -1100,8 +1140,9 @@ void MacroAssembler::TailCallEntryFast(Register target, bool js_call) {
     emit_op(WasmByte::kI32GeU);
     RecordBranchHint(true);
     If();
-    LoadWord(w14, w15, wasm_builtin_abi::kCodeIdOffset);
-    PushRegisterLocal(w14);
+    MemOp(WasmByte::kI32Load, 2,
+          PushAddress(w15, wasm_builtin_abi::kCodeIdOffset));
+    TeeRegisterLocal(w14);
     TableSize(wasm_builtin_abi::kGeneratedCodeTableIndex);
     emit_op(WasmByte::kI32LtU);
     RecordBranchHint(true);
@@ -1135,8 +1176,9 @@ void MacroAssembler::TailCallEntryFast(Register target, bool js_call) {
   emit_op(WasmByte::kI32GeU);
   RecordBranchHint(true);
   If();
-  LoadWord(w14, w15, wasm_builtin_abi::kCodeIdOffset);
-  PushRegisterLocal(w14);
+  MemOp(WasmByte::kI32Load, 2,
+        PushAddress(w15, wasm_builtin_abi::kCodeIdOffset));
+  TeeRegisterLocal(w14);
   TableSize(wasm_builtin_abi::kGeneratedCodeTableIndex);
   emit_op(WasmByte::kI32LtU);
   RecordBranchHint(true);
@@ -1448,6 +1490,21 @@ uint32_t MacroAssembler::PushAddress(Register base, int32_t offset) {
   return 0;
 }
 
+uint32_t MacroAssembler::PushScaledAddress(Register base, Register index,
+                                           int shift, int32_t offset) {
+  PushPointerRegister(base);
+  PushPointerRegister(index);
+  if (shift != 0) {
+    PointerConst(static_cast<Address>(shift));
+    emit_op(kWasmPointerOps.shl);
+  }
+  emit_op(kWasmPointerOps.add);
+  if (offset >= 0) return static_cast<uint32_t>(offset);
+  PointerConst(static_cast<Address>(static_cast<intptr_t>(offset)));
+  emit_op(kWasmPointerOps.add);
+  return 0;
+}
+
 void MacroAssembler::LoadWord(Register dst, Register base, int32_t offset) {
   Load(dst, base, offset, WasmByte::kI32Load, 2);
 }
@@ -1457,8 +1514,9 @@ void MacroAssembler::LoadWord(Register dst, MemOperand src) {
     LoadWord(dst, src.base(), src.offset());
     return;
   }
-  CalcScaledAddress(w15, src.base(), src.index(), src.shift());
-  LoadWord(dst, w15, src.offset());
+  MemOp(WasmByte::kI32Load, 2,
+        PushScaledAddress(src.base(), src.index(), src.shift(), src.offset()));
+  PopResultToRegister(dst);
 }
 
 void MacroAssembler::StoreWord(Register base, int32_t offset, Register value) {
@@ -1470,8 +1528,10 @@ void MacroAssembler::StoreWord(MemOperand dst, Register value) {
     StoreWord(dst.base(), dst.offset(), value);
     return;
   }
-  CalcScaledAddress(w15, dst.base(), dst.index(), dst.shift());
-  StoreWord(w15, dst.offset(), value);
+  const uint32_t memarg_offset =
+      PushScaledAddress(dst.base(), dst.index(), dst.shift(), dst.offset());
+  PushRegisterLocal(value);
+  MemOp(WasmByte::kI32Store, 2, memarg_offset);
 }
 
 void MacroAssembler::Load(Register dst, Register base, int32_t offset,
@@ -1486,8 +1546,9 @@ void MacroAssembler::Load(Register dst, MemOperand src, WasmByte op,
     Load(dst, src.base(), src.offset(), op, align_log2);
     return;
   }
-  CalcScaledAddress(w15, src.base(), src.index(), src.shift());
-  Load(dst, w15, src.offset(), op, align_log2);
+  MemOp(op, align_log2,
+        PushScaledAddress(src.base(), src.index(), src.shift(), src.offset()));
+  PopResultToRegister(dst);
 }
 
 void MacroAssembler::LoadFp(DoubleRegister dst, Register base, int32_t offset,
@@ -1509,8 +1570,16 @@ void MacroAssembler::LoadFp(DoubleRegister dst, MemOperand src, WasmByte op,
     LoadFp(dst, src.base(), src.offset(), op, align_log2, is_f32);
     return;
   }
-  CalcScaledAddress(w15, src.base(), src.index(), src.shift());
-  LoadFp(dst, w15, src.offset(), op, align_log2, is_f32);
+  const uint32_t memarg_offset =
+      PushScaledAddress(src.base(), src.index(), src.shift(), src.offset());
+  if (is_f32 && op == WasmByte::kF32Load) {
+    MemOp(WasmByte::kI64Load32U, align_log2, memarg_offset);
+    emit_op(WasmByte::kF64ReinterpretI64);
+  } else {
+    MemOp(op, align_log2, memarg_offset);
+    if (is_f32) EmitFloat32ToLocal(this);
+  }
+  PopResultToDoubleRegister(dst);
 }
 
 void MacroAssembler::LoadSimd128(DoubleRegister dst, Register base,
@@ -1540,8 +1609,10 @@ void MacroAssembler::Store(MemOperand dst, Register value, WasmByte op,
     Store(dst.base(), dst.offset(), value, op, align_log2);
     return;
   }
-  CalcScaledAddress(w15, dst.base(), dst.index(), dst.shift());
-  Store(w15, dst.offset(), value, op, align_log2);
+  const uint32_t memarg_offset =
+      PushScaledAddress(dst.base(), dst.index(), dst.shift(), dst.offset());
+  PushRegisterLocal(value);
+  MemOp(op, align_log2, memarg_offset);
 }
 
 void MacroAssembler::StoreFp(Register base, int32_t offset,
@@ -1564,8 +1635,16 @@ void MacroAssembler::StoreFp(MemOperand dst, DoubleRegister value, WasmByte op,
     StoreFp(dst.base(), dst.offset(), value, op, align_log2, is_f32);
     return;
   }
-  CalcScaledAddress(w15, dst.base(), dst.index(), dst.shift());
-  StoreFp(w15, dst.offset(), value, op, align_log2, is_f32);
+  const uint32_t memarg_offset =
+      PushScaledAddress(dst.base(), dst.index(), dst.shift(), dst.offset());
+  PushDoubleRegisterLocal(value);
+  if (is_f32 && op == WasmByte::kF32Store) {
+    emit_op(WasmByte::kI64ReinterpretF64);
+    MemOp(WasmByte::kI64Store32, align_log2, memarg_offset);
+  } else {
+    if (is_f32) EmitFloat32FromLocal(this);
+    MemOp(op, align_log2, memarg_offset);
+  }
 }
 
 void MacroAssembler::PushPointerRegister(Register reg) {
@@ -1903,9 +1982,25 @@ void MacroAssembler::TestCodeIsMarkedForDeoptimization(Register code,
   emit_op(WasmByte::kI32And);
 }
 
+void MacroAssembler::PushCodeIsMarkedForDeoptimization() {
+  DCHECK(has_code_header());
+  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  constexpr int32_t kCodeOffset =
+      InstructionStream::kCodeOffset - InstructionStream::kHeaderSize;
+  static_assert(kCodeOffset < 0);
+  PointerConst(static_cast<Address>(static_cast<intptr_t>(kCodeOffset)));
+  emit_op(kWasmPointerOps.add);
+  PointerLoad(0);
+  PointerToI32();
+  static_assert(Code::kFlagsOffset >= kHeapObjectTag);
+  MemOp(WasmByte::kI32Load, 2,
+        static_cast<uint32_t>(Code::kFlagsOffset - kHeapObjectTag));
+  I32Const(1 << Code::kMarkedForDeoptimizationBit);
+  emit_op(WasmByte::kI32And);
+}
+
 void MacroAssembler::AssertNotDeoptimized() {
-  LoadCodeObjectFromCodeStart(w15);
-  TestCodeIsMarkedForDeoptimization(w15, w15);
+  PushCodeIsMarkedForDeoptimization();
   If();
   Abort(AbortReason::kInvalidDeoptimizedCode);
   End();
@@ -2201,6 +2296,7 @@ void MacroAssembler::BeginBaselineDispatch() {
   set_records_call_return_address(true);
   ChargeHostFrame();
   SaveHostStackUsed();
+  host_stack_local_valid_ = true;
   ReadResumeSegmentToState();
   Loop();
   Block();
@@ -3040,6 +3136,19 @@ int MacroAssembler::PushAll(RegList registers) {
   const int count = registers.Count();
   if (count == 0) return 0;
   const int bytes = count * kSystemPointerSize;
+  if (count >= 2 && !registers.has(w15)) {
+    PushRegisterLocal(kStackPointerRegister);
+    I32Const(bytes);
+    emit_op(WasmByte::kI32Sub);
+    TeeRegisterLocal(w15);
+    PopResultToRegister(kStackPointerRegister);
+    int slot = count - 1;
+    for (Register reg : registers) {
+      StoreWord(w15, slot * kSystemPointerSize, reg);
+      --slot;
+    }
+    return bytes;
+  }
   SubImm(kStackPointerRegister, kStackPointerRegister, bytes);
   int slot = count - 1;
   for (Register reg : registers) {
@@ -3053,6 +3162,16 @@ int MacroAssembler::PopAll(RegList registers) {
   const int count = registers.Count();
   if (count == 0) return 0;
   const int bytes = count * kSystemPointerSize;
+  if (count >= 2 && !registers.has(w15)) {
+    Move(w15, kStackPointerRegister);
+    int slot = count - 1;
+    for (Register reg : registers) {
+      LoadWord(reg, w15, slot * kSystemPointerSize);
+      --slot;
+    }
+    AddImm(kStackPointerRegister, w15, bytes);
+    return bytes;
+  }
   int slot = count - 1;
   for (Register reg : registers) {
     LoadWord(reg, kStackPointerRegister, slot * kSystemPointerSize);
@@ -3063,8 +3182,27 @@ int MacroAssembler::PopAll(RegList registers) {
 }
 
 int MacroAssembler::PushAll(DoubleRegList registers, int stack_slot_size) {
-  if (registers.is_empty()) return 0;
-  const int bytes = registers.Count() * stack_slot_size;
+  const int count = registers.Count();
+  if (count == 0) return 0;
+  const int bytes = count * stack_slot_size;
+  if (count >= 2) {
+    PushRegisterLocal(kStackPointerRegister);
+    I32Const(bytes);
+    emit_op(WasmByte::kI32Sub);
+    TeeRegisterLocal(w15);
+    PopResultToRegister(kStackPointerRegister);
+    int offset = 0;
+    for (DoubleRegister reg : registers) {
+      if (stack_slot_size == kDoubleSize) {
+        StoreFp(w15, offset, reg, WasmByte::kF64Store, 3);
+      } else {
+        DCHECK_EQ(stack_slot_size, 2 * kDoubleSize);
+        StoreSimd128(w15, offset, reg);
+      }
+      offset += stack_slot_size;
+    }
+    return bytes;
+  }
   SubImm(kStackPointerRegister, kStackPointerRegister, bytes);
   int offset = 0;
   for (DoubleRegister reg : registers) {
@@ -3080,8 +3218,24 @@ int MacroAssembler::PushAll(DoubleRegList registers, int stack_slot_size) {
 }
 
 int MacroAssembler::PopAll(DoubleRegList registers, int stack_slot_size) {
-  if (registers.is_empty()) return 0;
-  const int bytes = registers.Count() * stack_slot_size;
+  const int count = registers.Count();
+  if (count == 0) return 0;
+  const int bytes = count * stack_slot_size;
+  if (count >= 2) {
+    Move(w15, kStackPointerRegister);
+    int offset = 0;
+    for (DoubleRegister reg : registers) {
+      if (stack_slot_size == kDoubleSize) {
+        LoadFp(reg, w15, offset, WasmByte::kF64Load, 3);
+      } else {
+        DCHECK_EQ(stack_slot_size, 2 * kDoubleSize);
+        LoadSimd128(reg, w15, offset);
+      }
+      offset += stack_slot_size;
+    }
+    AddImm(kStackPointerRegister, w15, bytes);
+    return bytes;
+  }
   int offset = 0;
   for (DoubleRegister reg : registers) {
     if (stack_slot_size == kDoubleSize) {

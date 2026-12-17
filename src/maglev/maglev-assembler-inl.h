@@ -1120,8 +1120,7 @@ inline void MaglevAssembler::DefineLazyDeoptPoint(LazyDeoptInfo* info) {
     RegisterStructuredMaglevDeopt(info->deopt_entry_label(),
                                   DeoptimizeKind::kLazy);
   }
-  LoadCodeObjectFromCodeStart(w15);
-  TestCodeIsMarkedForDeoptimization(w15, w15);
+  PushCodeIsMarkedForDeoptimization();
   RecordBranchHint(false);
   If();
   jmp(info->deopt_entry_label());
@@ -1153,8 +1152,7 @@ inline void SaveRegisterStateForCall::DefineSafepointWithLazyDeopt(
     masm->RegisterStructuredMaglevDeopt(lazy_deopt_info->deopt_entry_label(),
                                         DeoptimizeKind::kLazy);
   }
-  masm->LoadCodeObjectFromCodeStart(w15);
-  masm->TestCodeIsMarkedForDeoptimization(w15, w15);
+  masm->PushCodeIsMarkedForDeoptimization();
   masm->RecordBranchHint(false);
   masm->If();
   masm->jmp(lazy_deopt_info->deopt_entry_label());

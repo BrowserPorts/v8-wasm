@@ -204,15 +204,186 @@ struct PushAllHelper<Arg, Args...> {
   }
 };
 
+template <typename T>
+constexpr bool kIsWordSizedPushArg =
+    std::is_same_v<std::decay_t<T>, Register> ||
+    std::is_same_v<std::decay_t<T>, Tagged<Smi>> ||
+    std::is_same_v<std::decay_t<T>, Tagged<TaggedIndex>> ||
+    std::is_same_v<std::decay_t<T>, Input> ||
+    std::is_same_v<std::decay_t<T>, ConstInput> ||
+    std::is_convertible_v<std::decay_t<T>, Handle<HeapObject>>;
+
+inline bool CanBatchPushArg(Register r) { return r != kStackPointerRegister; }
+inline bool CanBatchPushArg(Tagged<Smi>) { return true; }
+inline bool CanBatchPushArg(Tagged<TaggedIndex>) { return true; }
+inline bool CanBatchPushArg(ConstInput input) {
+  if (input.operand().IsConstant()) return true;
+  const compiler::AllocatedOperand& operand =
+      compiler::AllocatedOperand::cast(input.operand());
+  return !operand.IsRegister() || operand.GetRegister() != kStackPointerRegister;
 }
+template <typename U>
+inline bool CanBatchPushArg(Handle<U>) {
+  return true;
+}
+
+inline bool IsDirectW15PushArg(Register r) {
+  return r != kStackPointerRegister && r != w15;
+}
+inline bool IsDirectW15PushArg(Tagged<Smi>) { return true; }
+inline bool IsDirectW15PushArg(Tagged<TaggedIndex>) { return true; }
+inline bool IsDirectW15PushArg(ConstInput input) {
+  if (input.operand().IsConstant()) return false;
+  const compiler::AllocatedOperand& operand =
+      compiler::AllocatedOperand::cast(input.operand());
+  if (operand.IsRegister()) {
+    Register r = operand.GetRegister();
+    return r != kStackPointerRegister && r != w15;
+  }
+  DCHECK(operand.IsStackSlot());
+  return true;
+}
+template <typename U>
+inline bool IsDirectW15PushArg(Handle<U>) {
+  return false;
+}
+
+inline void EmitDirectPushValue(MaglevAssembler* masm, Register r) {
+  masm->PushRegisterLocal(r);
+}
+inline void EmitDirectPushValue(MaglevAssembler* masm, Tagged<Smi> smi) {
+  masm->I32Const(static_cast<int32_t>(smi.ptr()));
+}
+inline void EmitDirectPushValue(MaglevAssembler* masm,
+                                Tagged<TaggedIndex> value) {
+  masm->I32Const(static_cast<int32_t>(value.ptr()));
+}
+inline void EmitDirectPushValue(MaglevAssembler* masm, ConstInput input) {
+  const compiler::AllocatedOperand& operand =
+      compiler::AllocatedOperand::cast(input.operand());
+  if (operand.IsRegister()) {
+    masm->PushRegisterLocal(operand.GetRegister());
+  } else {
+    DCHECK(operand.IsStackSlot());
+    MemOperand slot = masm->GetStackSlot(operand);
+    DCHECK(!slot.has_index());
+    masm->MemOp(WasmByte::kI32Load, 2,
+                masm->PushAddress(slot.base(), slot.offset()));
+  }
+}
+template <typename U>
+inline void EmitDirectPushValue(MaglevAssembler*, Handle<U>) {
+  UNREACHABLE();
+}
+
+inline void StoreBatchedPushArg(MaglevAssembler* masm, uint32_t offset,
+                                Register r) {
+  masm->PushRegisterLocal(kStackPointerRegister);
+  masm->PushRegisterLocal(r);
+  masm->MemOp(WasmByte::kI32Store, 2, offset);
+}
+inline void StoreBatchedPushArg(MaglevAssembler* masm, uint32_t offset,
+                                Tagged<Smi> smi) {
+  masm->PushRegisterLocal(kStackPointerRegister);
+  masm->I32Const(static_cast<int32_t>(smi.ptr()));
+  masm->MemOp(WasmByte::kI32Store, 2, offset);
+}
+inline void StoreBatchedPushArg(MaglevAssembler* masm, uint32_t offset,
+                                Tagged<TaggedIndex> value) {
+  masm->PushRegisterLocal(kStackPointerRegister);
+  masm->I32Const(static_cast<int32_t>(value.ptr()));
+  masm->MemOp(WasmByte::kI32Store, 2, offset);
+}
+template <typename U>
+inline void StoreBatchedPushArg(MaglevAssembler* masm, uint32_t offset,
+                                Handle<U> object) {
+  masm->Move(w15, Handle<HeapObject>(object));
+  masm->PushRegisterLocal(kStackPointerRegister);
+  masm->PushRegisterLocal(w15);
+  masm->MemOp(WasmByte::kI32Store, 2, offset);
+}
+inline void StoreBatchedPushArg(MaglevAssembler* masm, uint32_t offset,
+                                ConstInput input) {
+  if (input.operand().IsConstant()) {
+    MaglevAssembler::TemporaryRegisterScope temps(masm);
+    Register scratch = temps.AcquireScratch();
+    input.node()->LoadToRegister(masm, scratch);
+    masm->PushRegisterLocal(kStackPointerRegister);
+    masm->PushRegisterLocal(scratch);
+    masm->MemOp(WasmByte::kI32Store, 2, offset);
+  } else {
+    const compiler::AllocatedOperand& operand =
+        compiler::AllocatedOperand::cast(input.operand());
+    if (operand.IsRegister()) {
+      masm->PushRegisterLocal(kStackPointerRegister);
+      masm->PushRegisterLocal(operand.GetRegister());
+      masm->MemOp(WasmByte::kI32Store, 2, offset);
+    } else {
+      DCHECK(operand.IsStackSlot());
+      MemOperand slot = masm->GetStackSlot(operand);
+      DCHECK(!slot.has_index());
+      masm->PushRegisterLocal(kStackPointerRegister);
+      masm->MemOp(WasmByte::kI32Load, 2,
+                  masm->PushAddress(slot.base(), slot.offset()));
+      masm->MemOp(WasmByte::kI32Store, 2, offset);
+    }
+  }
+}
+
+template <bool kReverse, typename... Args, size_t... Indices>
+inline void EmitBatchedPushImpl(MaglevAssembler* masm,
+                                std::index_sequence<Indices...>,
+                                Args... args) {
+  constexpr uint32_t kCount = sizeof...(Args);
+  constexpr uint32_t kBytes = kCount * kSystemPointerSize;
+  const bool all_direct = (IsDirectW15PushArg(args) && ...);
+  if (all_direct) {
+    masm->PushRegisterLocal(kStackPointerRegister);
+    masm->I32Const(static_cast<int32_t>(kBytes));
+    masm->emit_op(WasmByte::kI32Sub);
+    masm->TeeRegisterLocal(w15);
+    masm->PopResultToRegister(kStackPointerRegister);
+    ((masm->PushRegisterLocal(w15), EmitDirectPushValue(masm, args),
+      masm->MemOp(
+          WasmByte::kI32Store, 2,
+          static_cast<uint32_t>((kReverse ? Indices : (kCount - 1 - Indices)) *
+                                kSystemPointerSize))),
+     ...);
+    return;
+  }
+  masm->SubImm(kStackPointerRegister, kStackPointerRegister,
+               static_cast<int32_t>(kBytes));
+  (StoreBatchedPushArg(
+       masm,
+       static_cast<uint32_t>((kReverse ? Indices : (kCount - 1 - Indices)) *
+                             kSystemPointerSize),
+       args),
+   ...);
+}
+
+}  // namespace detail
 
 template <typename... T>
 void MaglevAssembler::Push(T... vals) {
+  if constexpr (sizeof...(T) >= 2 && (detail::kIsWordSizedPushArg<T> && ...)) {
+    if ((detail::CanBatchPushArg(vals) && ...)) {
+      detail::EmitBatchedPushImpl<false>(
+          this, std::make_index_sequence<sizeof...(T)>{}, vals...);
+      return;
+    }
+  }
   detail::PushAllHelper<T...>::Push(this, vals...);
 }
 
 template <typename... T>
 void MaglevAssembler::PushReverse(T... vals) {
+  if constexpr (sizeof...(T) >= 2 && (detail::kIsWordSizedPushArg<T> && ...)) {
+    if ((detail::CanBatchPushArg(vals) && ...)) {
+      detail::EmitBatchedPushImpl<true>(
+          this, std::make_index_sequence<sizeof...(T)>{}, vals...);
+      return;
+    }
+  }
   detail::PushAllHelper<T...>::PushReverse(this, vals...);
 }
 
@@ -267,15 +438,10 @@ inline void MaglevAssembler::SmiAddConstant(Register dst, Register src,
   PushRegisterLocal(src);
   I32Const(smi_imm);
   emit_op(WasmByte::kI32Add);
-  PopResultToRegister(w15);
+  TeeRegisterLocal(w15);
   PushRegisterLocal(src);
-  emit_op(WasmByte::kI64ExtendI32S);
-  I64Const(smi_imm);
-  emit_op(WasmByte::kI64Add);
-  PushRegisterLocal(w15);
-  emit_op(WasmByte::kI64ExtendI32S);
-  emit_op(WasmByte::kI64Ne);
-  BranchIf(fail);
+  emit_op(smi_imm > 0 ? WasmByte::kI32LtS : WasmByte::kI32GtS);
+  BranchIfUnlikely(fail);
   Move(dst, w15);
 }
 
@@ -292,15 +458,10 @@ inline void MaglevAssembler::SmiSubConstant(Register dst, Register src,
   PushRegisterLocal(src);
   I32Const(smi_imm);
   emit_op(WasmByte::kI32Sub);
-  PopResultToRegister(w15);
+  TeeRegisterLocal(w15);
   PushRegisterLocal(src);
-  emit_op(WasmByte::kI64ExtendI32S);
-  I64Const(smi_imm);
-  emit_op(WasmByte::kI64Sub);
-  PushRegisterLocal(w15);
-  emit_op(WasmByte::kI64ExtendI32S);
-  emit_op(WasmByte::kI64Ne);
-  BranchIf(fail);
+  emit_op(smi_imm > 0 ? WasmByte::kI32GtS : WasmByte::kI32LtS);
+  BranchIfUnlikely(fail);
   Move(dst, w15);
 }
 
@@ -356,9 +517,7 @@ inline void MaglevAssembler::BuildTypedArrayDataPointer(Register data_pointer,
 
 inline MemOperand MaglevAssembler::TypedArrayElementOperand(
     Register data_pointer, Register index, int element_size) {
-  CalcScaledAddress(data_pointer, data_pointer, index,
-                    ShiftFromScale(element_size));
-  return MemOperand(data_pointer);
+  return MemOperand(data_pointer, index, 0, ShiftFromScale(element_size));
 }
 
 inline void MaglevAssembler::StoreDataViewElement(Register value,
@@ -381,8 +540,10 @@ inline void MaglevAssembler::LoadTaggedFieldByIndex(Register result,
                                                     Register object,
                                                     Register index, int scale,
                                                     int offset) {
-  CalcScaledAddress(result, object, index, ShiftFromScale(scale));
-  MacroAssembler::LoadTaggedField(result, result, offset);
+  MemOp(WasmByte::kI32Load, 2,
+        PushScaledAddress(object, index, ShiftFromScale(scale),
+                          offset - kHeapObjectTag));
+  PopResultToRegister(result);
 }
 
 inline void MaglevAssembler::LoadBoundedSizeFromObject(Register result,
@@ -424,20 +585,19 @@ inline void MaglevAssembler::LoadFixedDoubleArrayElement(DoubleRegister result,
     CompareInt32AndAssert(index, 0, kUnsignedGreaterThanEqual,
                           AbortReason::kUnexpectedNegativeValue);
   }
-  TemporaryRegisterScope temps(this);
-  Register scratch = temps.AcquireScratch();
-  CalcScaledAddress(scratch, array, index, kDoubleSizeLog2);
-  LoadFp(result, FieldMemOperand(scratch, OFFSET_OF_DATA_START(FixedArray)),
-         WasmByte::kF64Load, 3);
+  MemOp(WasmByte::kF64Load, 3,
+        PushScaledAddress(array, index, kDoubleSizeLog2,
+                          OFFSET_OF_DATA_START(FixedArray) - kHeapObjectTag));
+  PopResultToDoubleRegister(result);
 }
 
 inline void MaglevAssembler::StoreFixedDoubleArrayElement(
     Register array, Register index, DoubleRegister value) {
-  TemporaryRegisterScope temps(this);
-  Register scratch = temps.AcquireScratch();
-  CalcScaledAddress(scratch, array, index, kDoubleSizeLog2);
-  StoreFp(FieldMemOperand(scratch, OFFSET_OF_DATA_START(FixedArray)), value,
-          WasmByte::kF64Store, 3);
+  const uint32_t memarg_offset = PushScaledAddress(
+      array, index, kDoubleSizeLog2,
+      OFFSET_OF_DATA_START(FixedArray) - kHeapObjectTag);
+  PushDoubleRegisterLocal(value);
+  MemOp(WasmByte::kF64Store, 3, memarg_offset);
 }
 
 inline void MaglevAssembler::LoadSignedField(Register result,
@@ -484,10 +644,11 @@ inline void MaglevAssembler::StoreTaggedFieldNoWriteBarrier(Register object,
 
 inline void MaglevAssembler::StoreFixedArrayElementNoWriteBarrier(
     Register array, Register index, Register value) {
-  TemporaryRegisterScope temps(this);
-  Register scratch = temps.AcquireScratch();
-  CalcScaledAddress(scratch, array, index, kTaggedSizeLog2);
-  StoreWord(FieldMemOperand(scratch, OFFSET_OF_DATA_START(FixedArray)), value);
+  const uint32_t memarg_offset = PushScaledAddress(
+      array, index, kTaggedSizeLog2,
+      OFFSET_OF_DATA_START(FixedArray) - kHeapObjectTag);
+  PushRegisterLocal(value);
+  MemOp(WasmByte::kI32Store, 2, memarg_offset);
 }
 
 inline void MaglevAssembler::StoreTaggedSignedField(Register object, int offset,
@@ -750,38 +911,20 @@ inline void MaglevAssembler::StoreInt32(MemOperand dst, Register src) {
 }
 
 inline void MaglevAssembler::LoadFloat32(DoubleRegister dst, MemOperand src) {
-  Register base = src.base();
-  if (src.has_index()) {
-    CalcScaledAddress(w15, src.base(), src.index(), src.shift());
-    base = w15;
-  }
-  PushRegisterLocal(base);
-  uint32_t memarg_offset = 0;
-  if (src.offset() >= 0) {
-    memarg_offset = static_cast<uint32_t>(src.offset());
-  } else {
-    I32Const(src.offset());
-    emit_op(WasmByte::kI32Add);
-  }
+  const uint32_t memarg_offset =
+      src.has_index() ? PushScaledAddress(src.base(), src.index(), src.shift(),
+                                          src.offset())
+                      : PushAddress(src.base(), src.offset());
   MemOp(WasmByte::kF32Load, 2, memarg_offset);
   emit_op(WasmByte::kF64PromoteF32);
   PopResultToDoubleRegister(dst);
 }
 
 inline void MaglevAssembler::StoreFloat32(MemOperand dst, DoubleRegister src) {
-  Register base = dst.base();
-  if (dst.has_index()) {
-    CalcScaledAddress(w15, dst.base(), dst.index(), dst.shift());
-    base = w15;
-  }
-  PushRegisterLocal(base);
-  uint32_t memarg_offset = 0;
-  if (dst.offset() >= 0) {
-    memarg_offset = static_cast<uint32_t>(dst.offset());
-  } else {
-    I32Const(dst.offset());
-    emit_op(WasmByte::kI32Add);
-  }
+  const uint32_t memarg_offset =
+      dst.has_index() ? PushScaledAddress(dst.base(), dst.index(), dst.shift(),
+                                          dst.offset())
+                      : PushAddress(dst.base(), dst.offset());
   PushDoubleRegisterLocal(src);
   emit_op(WasmByte::kF32DemoteF64);
   MemOp(WasmByte::kF32Store, 2, memarg_offset);

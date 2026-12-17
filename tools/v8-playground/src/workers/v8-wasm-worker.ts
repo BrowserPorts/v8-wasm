@@ -41,17 +41,28 @@ async function runWasm(msg: WasmRunMsg) {
   let postedResult = false;
   let instMs = 0;
   let tExec0 = performance.now();
+  let capturedLogFile = "";
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+  let resolveExit!: (code: number) => void;
+  let rejectExit!: (err: Error) => void;
+  const exitPromise = new Promise<number>((resolve, reject) => {
+    resolveExit = resolve;
+    rejectExit = reject;
+  });
   const baseGlueDir = new URL(".", new URL(urls.glue, self.location.href)).href;
+
+  const readLogFromFS = (m: any) => {
+    if (!msg.readLog || capturedLogFile) return;
+    try {
+      const p = msg.readLog.startsWith("/") ? msg.readLog : "/" + msg.readLog;
+      capturedLogFile = m.FS.readFile(p, { encoding: "utf8" });
+    } catch {}
+  };
 
   const buildPayload = (isError: boolean) => {
     const execMs = performance.now() - tExec0;
-    let logFile = "";
-    if (msg.readLog) {
-      try {
-        const p = msg.readLog.startsWith("/") ? msg.readLog : "/" + msg.readLog;
-        logFile = mod.FS.readFile(p, { encoding: "utf8" });
-      } catch {}
-    }
+    readLogFromFS(mod);
     let output = "";
     const cleanStdout: string[] = [];
     for (const line of stdoutLines) {
@@ -74,7 +85,7 @@ async function runWasm(msg: WasmRunMsg) {
       exitCode,
       stdout,
       stderr,
-      logFile,
+      logFile: capturedLogFile,
       isError: isError || exitCode !== 0,
     };
   };
@@ -90,16 +101,43 @@ async function runWasm(msg: WasmRunMsg) {
     print: (line: string) => {
       const s = String(line);
       stdoutLines.push(s);
-      if (s.startsWith("__V8PG_RESULT__:") && !postedResult) {
-        postedResult = true;
-        // Post immediately so sandbox.ts resolves even if d8's V8::Dispose()
-        // blocks waiting on background Emscripten pthread pool teardown.
-        (self as any).postMessage(buildPayload(false));
+      if (s.startsWith("__V8PG_RESULT__:") && !postedResult && !fallbackTimer) {
+        // Under PROXY_TO_PTHREAD + EXIT_RUNTIME=1, onExit fires once the
+        // proxied main thread finishes and flushes libc buffers. Keep a short
+        // fallback timer so the worker still resolves if teardown ever stalls.
+        fallbackTimer = setTimeout(() => {
+          if (!postedResult) {
+            postedResult = true;
+            (self as any).postMessage(buildPayload(false));
+            resolveExit(0);
+          }
+        }, 1500);
       }
     },
     printErr: (line: string) => stderrLines.push(String(line)),
     onExit: (code: number) => {
       exitCode = code;
+      readLogFromFS(mod);
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (safetyTimer) {
+        clearTimeout(safetyTimer);
+        safetyTimer = null;
+      }
+      resolveExit(code);
+    },
+    onAbort: (what: any) => {
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (safetyTimer) {
+        clearTimeout(safetyTimer);
+        safetyTimer = null;
+      }
+      rejectExit(new Error(`Wasm aborted: ${String(what)}`));
     },
   });
 
@@ -121,19 +159,19 @@ try {
   instMs = performance.now() - tInst0;
 
   const userFlags = msg.flags ? msg.flags.trim().split(/\s+/).filter(Boolean) : [];
-  const wantsConcurrent = userFlags.includes("--concurrent-recompilation");
   const args: string[] = ["--thread-pool-size=2"];
-  if (!wantsConcurrent) {
-    args.push("--no-concurrent-recompilation");
-  }
   for (const tok of userFlags) args.push(tok);
   args.push("/__run.js");
 
   tExec0 = performance.now();
   let isError = false;
   try {
+    safetyTimer = setTimeout(() => {
+      rejectExit(new Error("V8-wasm execution timed out waiting for proxied main thread"));
+    }, 120000);
     const ret = await mod.callMain(args);
     if (typeof ret === "number") exitCode = ret;
+    await exitPromise;
   } catch (e: any) {
     if (typeof e?.status === "number") {
       exitCode = e.status;
@@ -141,8 +179,12 @@ try {
       isError = true;
       stderrLines.push(String(e?.stack || e));
     }
+  } finally {
+    if (fallbackTimer) clearTimeout(fallbackTimer);
+    if (safetyTimer) clearTimeout(safetyTimer);
   }
   if (postedResult) return null;
+  postedResult = true;
   return buildPayload(isError);
 }
 

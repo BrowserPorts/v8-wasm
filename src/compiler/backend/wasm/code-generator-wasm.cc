@@ -251,11 +251,29 @@ void PushConditionValue(CodeGenerator* gen, Instruction* instr,
       return;
     }
     case kArchStackPointerGreaterThan: {
-      masm->PushRegisterLocal(kStackPointerRegister);
-      uint32_t offset;
-      if (gen->ShouldApplyOffsetToStackCheck(instr, &offset)) {
-        masm->I32Const(static_cast<int32_t>(offset));
-        masm->emit_op(WasmByte::kI32Sub);
+      const StackCheckKind kind = StackCheckField::decode(instr->opcode());
+      uint32_t offset = 0;
+      const bool apply_offset =
+          gen->ShouldApplyOffsetToStackCheck(instr, &offset);
+      if (kind == StackCheckKind::kJSIterationBody &&
+          gen->frame_access_state()->has_frame() &&
+          gen->frame_access_state()->sp_delta() == 0) {
+        const int32_t frame_bytes =
+            (gen->frame()->GetTotalFrameSlotCount() -
+             StandardFrameConstants::kFixedSlotCountAboveFp) *
+                kSystemPointerSize +
+            (apply_offset ? static_cast<int32_t>(offset) : 0);
+        masm->PushRegisterLocal(kFramePointerRegister);
+        if (frame_bytes != 0) {
+          masm->I32Const(frame_bytes);
+          masm->emit_op(WasmByte::kI32Sub);
+        }
+      } else {
+        masm->PushRegisterLocal(kStackPointerRegister);
+        if (apply_offset) {
+          masm->I32Const(static_cast<int32_t>(offset));
+          masm->emit_op(WasmByte::kI32Sub);
+        }
       }
       i.PushInt32Input(masm, 0);
       masm->emit_op(
@@ -263,8 +281,7 @@ void PushConditionValue(CodeGenerator* gen, Instruction* instr,
       // Loop back-edge stack checks (kJSIterationBody) cannot grow the host
       // Wasm stack without calling another function (which checks on entry),
       // so skip the imported mutable global read inside hot loops.
-      if (StackCheckField::decode(instr->opcode()) !=
-          StackCheckKind::kJSIterationBody) {
+      if (kind != StackCheckKind::kJSIterationBody) {
         masm->PushHostStackAvailable();
         masm->emit_op(WasmByte::kI32And);
       }
@@ -343,10 +360,40 @@ void AssembleI32MulHigh(MacroAssembler* masm, WasmOperandConverter& i,
 }
 
 void AssembleI32BinopWithOverflow(MacroAssembler* masm, WasmOperandConverter& i,
-                                  WasmByte op64, WasmByte op32) {
+                                  Instruction* instr, WasmByte op64,
+                                  WasmByte op32) {
   Register out = i.OutputRegister();
   DCHECK_NE(out, w14);
   DCHECK_NE(out, w15);
+  if ((op32 == WasmByte::kI32Add || op32 == WasmByte::kI32Sub) &&
+      instr->InputAt(1)->IsImmediate()) {
+    Constant rhs = i.ToConstant(instr->InputAt(1));
+    if (rhs.type() == Constant::kInt32) {
+      const int32_t c = rhs.ToInt32();
+      if (c == 0) {
+        i.PushInt32Input(masm, 0);
+        masm->PopResultToRegister(out);
+        masm->Move(w14, 0);
+        return;
+      }
+      // Compute wrapped result into w15 first (preserving input 0 if out aliases
+      // it), then compare against untouched input 0 in pure i32 without
+      // negating c (so INT32_MIN works directly under the c < 0 rule).
+      i.PushInt32Input(masm, 0);
+      masm->I32Const(c);
+      masm->emit_op(op32);
+      masm->TeeRegisterLocal(w15);
+      i.PushInt32Input(masm, 0);
+      if (op32 == WasmByte::kI32Add) {
+        masm->emit_op(c > 0 ? WasmByte::kI32LtS : WasmByte::kI32GtS);
+      } else {
+        masm->emit_op(c > 0 ? WasmByte::kI32GtS : WasmByte::kI32LtS);
+      }
+      masm->PopResultToRegister(w14);
+      masm->Move(out, w15);
+      return;
+    }
+  }
   // Compute the wrapped i32 result into w15 first (so aliasing out with either
   // input preserves inputs for the i64 overflow check), then store the 0/1
   // overflow flag into w14 without touching the lazy 28-local i64 bank.
@@ -556,26 +603,6 @@ void StoreFloat(MacroAssembler* masm, WasmMemOperand dst, DoubleRegister src,
   }
 }
 
-void LoadSlot(MacroAssembler* masm, Register dst, WasmMemOperand src,
-              MachineRepresentation rep) {
-  if (rep == MachineRepresentation::kFloat64) {
-    masm->Load(dst, src.base, src.offset, WasmByte::kI64Load, 3,
-               MacroAssembler::kI64Bank);
-  } else {
-    masm->LoadWord(dst, src.base, src.offset);
-  }
-}
-
-void StoreSlot(MacroAssembler* masm, WasmMemOperand dst, Register src,
-               MachineRepresentation rep) {
-  if (rep == MachineRepresentation::kFloat64) {
-    masm->Store(dst.base, dst.offset, src, WasmByte::kI64Store, 3,
-                MacroAssembler::kI64Bank);
-  } else {
-    masm->StoreWord(dst.base, dst.offset, src);
-  }
-}
-
 void CopySlot(MacroAssembler* masm, WasmMemOperand dst, WasmMemOperand src,
               MachineRepresentation rep) {
   if (rep == MachineRepresentation::kSimd128) {
@@ -585,8 +612,41 @@ void CopySlot(MacroAssembler* masm, WasmMemOperand dst, WasmMemOperand src,
     }
     return;
   }
-  LoadSlot(masm, w15, src, rep);
-  StoreSlot(masm, dst, w15, rep);
+  const uint32_t dst_offset = masm->PushPointerAddress(dst.base, dst.offset);
+  const uint32_t src_offset = masm->PushPointerAddress(src.base, src.offset);
+  if (rep == MachineRepresentation::kFloat64) {
+    masm->MemOp(WasmByte::kI64Load, 3, src_offset);
+    masm->MemOp(WasmByte::kI64Store, 3, dst_offset);
+  } else {
+    masm->MemOp(WasmByte::kI32Load, 2, src_offset);
+    masm->MemOp(WasmByte::kI32Store, 2, dst_offset);
+  }
+}
+
+void SwapSlot(MacroAssembler* masm, WasmMemOperand src, WasmMemOperand dst,
+              MachineRepresentation rep) {
+  if (rep == MachineRepresentation::kSimd128) {
+    for (int half = 0; half < kSimd128Size; half += kDoubleSize) {
+      SwapSlot(masm, {src.base, src.offset + half},
+               {dst.base, dst.offset + half}, MachineRepresentation::kFloat64);
+    }
+    return;
+  }
+  const WasmByte load_op = rep == MachineRepresentation::kFloat64
+                               ? WasmByte::kI64Load
+                               : WasmByte::kI32Load;
+  const WasmByte store_op = rep == MachineRepresentation::kFloat64
+                                ? WasmByte::kI64Store
+                                : WasmByte::kI32Store;
+  const uint32_t align_log2 = rep == MachineRepresentation::kFloat64 ? 3 : 2;
+  const uint32_t dst_store_off = masm->PushPointerAddress(dst.base, dst.offset);
+  const uint32_t src_load_off = masm->PushPointerAddress(src.base, src.offset);
+  masm->MemOp(load_op, align_log2, src_load_off);
+  const uint32_t src_store_off = masm->PushPointerAddress(src.base, src.offset);
+  const uint32_t dst_load_off = masm->PushPointerAddress(dst.base, dst.offset);
+  masm->MemOp(load_op, align_log2, dst_load_off);
+  masm->MemOp(store_op, align_log2, src_store_off);
+  masm->MemOp(store_op, align_log2, dst_store_off);
 }
 
 void MoveSimd128Register(MacroAssembler* masm, DoubleRegister dst,
@@ -796,8 +856,8 @@ int AssembleCallCFunction(
     masm->StoreWord(kRootRegister, IsolateData::fast_c_call_caller_fp_offset(),
                     kFramePointerRegister);
   }
-  masm->Move(w14, kStackPointerRegister);
   masm->PushRegisterLocal(kStackPointerRegister);
+  masm->TeeRegisterLocal(w14);
   masm->I32Const(-base::OS::ActivationFrameAlignment());
   masm->emit_op(WasmByte::kI32And);
   masm->PopResultToRegister(kStackPointerRegister);
@@ -1178,8 +1238,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       lazy_throw_deopt(kReturnRegister0);
     } else {
       if (instr->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState)) {
-        __ LoadCodeObjectFromCodeStart(w15);
-        __ TestCodeIsMarkedForDeoptimization(w15, w15);
+        __ PushCodeIsMarkedForDeoptimization();
         __ RecordBranchHint(false);
         __ If();
         lazy_throw_deopt(kReturnRegister0);
@@ -1197,8 +1256,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     DeoptimizationExit* exit = deoptimization_exits_.back();
     DCHECK(exit->kind() == DeoptimizeKind::kLazy ||
            exit->kind() == DeoptimizeKind::kLazyAfterFastCall);
-    __ LoadCodeObjectFromCodeStart(w15);
-    __ TestCodeIsMarkedForDeoptimization(w15, w15);
+    __ PushCodeIsMarkedForDeoptimization();
     __ RecordBranchHint(false);
     __ If();
     if (exit->kind() == DeoptimizeKind::kLazyAfterFastCall &&
@@ -1705,15 +1763,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       AssembleI32MulHigh(masm(), i, false);
       break;
     case kWasmI32AddOvf:
-      AssembleI32BinopWithOverflow(masm(), i, WasmByte::kI64Add,
+      AssembleI32BinopWithOverflow(masm(), i, instr, WasmByte::kI64Add,
                                    WasmByte::kI32Add);
       break;
     case kWasmI32SubOvf:
-      AssembleI32BinopWithOverflow(masm(), i, WasmByte::kI64Sub,
+      AssembleI32BinopWithOverflow(masm(), i, instr, WasmByte::kI64Sub,
                                    WasmByte::kI32Sub);
       break;
     case kWasmI32MulOvf:
-      AssembleI32BinopWithOverflow(masm(), i, WasmByte::kI64Mul,
+      AssembleI32BinopWithOverflow(masm(), i, instr, WasmByte::kI64Mul,
                                    WasmByte::kI32Mul);
       break;
     case kWasmI32PairAdd:
@@ -2173,8 +2231,30 @@ void CodeGenerator::AssembleArchSelect(Instruction* instr,
     __ emit_op(WasmByte::kSelect);
     __ PopResultToDoubleRegister(i.OutputDoubleRegister(output_index));
   } else {
-    __ PushRegisterLocal(i.InputRegister(true_value_index));
-    __ PushRegisterLocal(i.InputRegister(false_value_index));
+    InstructionOperand* true_op = instr->InputAt(true_value_index);
+    InstructionOperand* false_op = instr->InputAt(false_value_index);
+    if (true_op->IsImmediate() && false_op->IsImmediate()) {
+      Constant true_const = i.ToConstant(true_op);
+      Constant false_const = i.ToConstant(false_op);
+      if (true_const.type() == Constant::kInt32 &&
+          false_const.type() == Constant::kInt32) {
+        const int32_t t = true_const.ToInt32();
+        const int32_t f = false_const.ToInt32();
+        if (t == 1 && f == 0) {
+          PushConditionValue(this, instr, condition, /*needs_bool=*/true);
+          __ PopResultToRegister(i.OutputRegister(output_index));
+          return;
+        }
+        if (t == 0 && f == 1) {
+          PushConditionValue(this, instr, condition, /*needs_bool=*/true);
+          __ emit_op(WasmByte::kI32Eqz);
+          __ PopResultToRegister(i.OutputRegister(output_index));
+          return;
+        }
+      }
+    }
+    i.PushInt32Input(masm(), true_value_index);
+    i.PushInt32Input(masm(), false_value_index);
     PushConditionValue(this, instr, condition);
     __ emit_op(WasmByte::kSelect);
     __ PopResultToRegister(i.OutputRegister(output_index));
@@ -2259,9 +2339,11 @@ void CodeGenerator::AssembleConstructFrame() {
             required_slots > 0 ? required_slots * kSystemPointerSize : 0;
         const int total_sp_delta =
             4 * kSystemPointerSize + kPCOnStackSize + extra_bytes;
-        __ Move(w15, kStackPointerRegister);
-        __ SubImm(w15, w15, total_sp_delta);
-        __ Move(kStackPointerRegister, w15);
+        __ PushRegisterLocal(kStackPointerRegister);
+        __ I32Const(total_sp_delta);
+        __ emit_op(WasmByte::kI32Sub);
+        __ TeeRegisterLocal(w15);
+        __ PopResultToRegister(kStackPointerRegister);
         __ PushRegisterLocal(w15);
         __ GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
         __ MemOp(WasmByte::kI32Store, 2, extra_bytes + 4 * kSystemPointerSize);
@@ -2599,13 +2681,15 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
     } else {
       DCHECK(destination->IsFPStackSlot());
       WasmMemOperand slot = g.ToMemOperand(destination);
+      const uint32_t memarg_offset =
+          masm()->PushPointerAddress(slot.base, slot.offset);
       if (src.type() == Constant::kFloat32) {
-        __ Move(w15, static_cast<int32_t>(src.ToFloat32AsInt()));
-        StoreSlot(masm(), slot, w15, MachineRepresentation::kFloat32);
+        __ I32Const(static_cast<int32_t>(src.ToFloat32AsInt()));
+        __ MemOp(WasmByte::kI32Store, 2, memarg_offset);
       } else {
         DCHECK_EQ(src.type(), Constant::kFloat64);
-        __ Move(w15, static_cast<int64_t>(src.ToFloat64().AsUint64()));
-        StoreSlot(masm(), slot, w15, MachineRepresentation::kFloat64);
+        __ I64Const(static_cast<int64_t>(src.ToFloat64().AsUint64()));
+        __ MemOp(WasmByte::kI64Store, 3, memarg_offset);
       }
     }
   } else {
@@ -2659,19 +2743,7 @@ void CodeGenerator::AssembleSwap(InstructionOperand* source,
     WasmMemOperand src = g.ToMemOperand(source);
     WasmMemOperand dst = g.ToMemOperand(destination);
     MachineRepresentation rep = LocationOperand::cast(source)->representation();
-    if (rep == MachineRepresentation::kSimd128) {
-      for (int half = 0; half < kSimd128Size; half += kDoubleSize) {
-        WasmMemOperand src_half{src.base, src.offset + half};
-        WasmMemOperand dst_half{dst.base, dst.offset + half};
-        LoadSlot(masm(), w14, src_half, MachineRepresentation::kFloat64);
-        CopySlot(masm(), src_half, dst_half, MachineRepresentation::kFloat64);
-        StoreSlot(masm(), dst_half, w14, MachineRepresentation::kFloat64);
-      }
-      return;
-    }
-    LoadSlot(masm(), w14, src, rep);
-    CopySlot(masm(), src, dst, rep);
-    StoreSlot(masm(), dst, w14, rep);
+    SwapSlot(masm(), src, dst, rep);
   }
 }
 

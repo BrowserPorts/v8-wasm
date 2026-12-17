@@ -331,8 +331,8 @@ void CallCFunction(MacroAssembler* masm, Register function, int num_arguments,
                    std::optional<MachineType> return_type,
                    std::optional<int> return_address = std::nullopt) {
   DCHECK(!AreAliased(function, w14));
-  __ Move(w14, kStackPointerRegister);
   __ PushRegisterLocal(kStackPointerRegister);
+  __ TeeRegisterLocal(w14);
   __ I32Const(-base::OS::ActivationFrameAlignment());
   __ emit_op(WasmByte::kI32And);
   __ PopResultToRegister(kStackPointerRegister);
@@ -477,10 +477,9 @@ void LoadEntrypointAndParameterCountFromJSDispatchTable(
     MacroAssembler* masm, Register entrypoint, Register parameter_count,
     Register dispatch_handle) {
   DCHECK(!AreAliased(entrypoint, parameter_count, dispatch_handle, w15));
+  static_assert(kJSDispatchHandleShift == 0);
   LoadIsolateField(masm, w15, IsolateFieldId::kJSDispatchTable);
   __ PushRegisterLocal(dispatch_handle);
-  __ I32Const(kJSDispatchHandleShift);
-  __ emit_op(WasmByte::kI32ShrU);
   __ I32Const(kJSDispatchTableEntrySizeLog2);
   __ emit_op(WasmByte::kI32Shl);
   __ PushRegisterLocal(w15);
@@ -553,12 +552,13 @@ void InvokeFunctionCode(MacroAssembler* masm, Register new_target,
   LoadEntrypointAndParameterCountFromJSDispatchTable(
       masm, kJavaScriptCallCodeStartRegister, w6, w5);
   InvokePrologue(masm, w6);
-  __ PushUniformBuiltinArgs();
   if (type == InvokeType::kCall) {
-    __ Call(kJavaScriptCallCodeStartRegister);
+    const int return_address = __ PublishReturnAddress();
+    __ CallEntryFast(kJavaScriptCallCodeStartRegister);
+    __ BindReturnAddress(return_address);
     __ PopResultToRegister(kReturnRegister0);
   } else {
-    __ TailCall(kJavaScriptCallCodeStartRegister);
+    __ TailCallEntryFast(kJavaScriptCallCodeStartRegister);
   }
 }
 

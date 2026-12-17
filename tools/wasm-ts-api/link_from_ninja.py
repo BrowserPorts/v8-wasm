@@ -62,8 +62,9 @@ def link_d8_web(out_dir: str, emxx: str, fast_link: bool = False):
         "-sMODULARIZE=1",
         "-sEXPORT_ES6=1",
         "-sINVOKE_RUN=0",
-        "-sEXIT_RUNTIME=0",
-        "-sPTHREAD_POOL_SIZE=4",
+        "-sPROXY_TO_PTHREAD=1",
+        "-sEXIT_RUNTIME=1",
+        "-sPTHREAD_POOL_SIZE=Math.max(3,Math.min(navigator.hardwareConcurrency||4,8))",
         "-sEXPORTED_RUNTIME_METHODS=FS,callMain",
     ]
     out_mjs = os.path.join(out_dir, "wasm/d8_web.mjs")
