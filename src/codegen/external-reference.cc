@@ -640,6 +640,20 @@ int32_t MaglevFindExceptionHandler(Isolate* isolate, Address code_start,
       CodeDispatch::ResumeSegmentForPc(code_start + offset));
 }
 
+int32_t MaglevDeoptimizeOnException(Isolate* isolate, Address fp, Address pc) {
+  DisallowGarbageCollection no_gc;
+  Tagged<Code> code = isolate->heap()->FindCodeForInnerPointer(pc);
+  CHECK(!code.is_null());
+  if (!code->marked_for_deoptimization()) {
+    Tagged<JSFunction> function = Cast<JSFunction>(Tagged<Object>(
+        base::Memory<Address>(fp + StandardFrameConstants::kFunctionOffset)));
+    Deoptimizer::DeoptimizeFunction(
+        function, LazyDeoptimizeReason::kExceptionCaught, code);
+  }
+  isolate->set_deoptimizer_lazy_throw(true);
+  return 0;
+}
+
 Address WasmFindExceptionHandler(Isolate* isolate, Address pc) {
 #if V8_ENABLE_WEBASSEMBLY
   wasm::WasmCodeRefScope code_ref_scope;
@@ -672,6 +686,8 @@ FUNCTION_REFERENCE(wasm_find_exception_handler_function,
                    WasmFindExceptionHandler)
 FUNCTION_REFERENCE(maglev_find_exception_handler_function,
                    MaglevFindExceptionHandler)
+FUNCTION_REFERENCE(maglev_deoptimize_on_exception_function,
+                   MaglevDeoptimizeOnException)
 #endif
 
 FUNCTION_REFERENCE(new_deoptimizer_function, Deoptimizer::New)

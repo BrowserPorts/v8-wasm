@@ -50,6 +50,7 @@ namespace compiler {
   V(WasmI32PairSar)                   \
   V(WasmCmp)                          \
   V(WasmCmpZero)                      \
+  V(WasmTst)                          \
   V(WasmF32Cmp)                       \
   V(WasmF64Cmp)                       \
   V(WasmF32Add)                       \

@@ -51,7 +51,9 @@ void BaselineAssembler::GetCode(LocalIsolate* isolate, CodeDesc* desc) {
   __ GetCode(isolate, desc);
 }
 int BaselineAssembler::pc_offset() const { return __ pc_offset(); }
+#if !V8_TARGET_ARCH_WASM
 void BaselineAssembler::CodeEntry() const { __ CodeEntry(); }
+#endif
 void BaselineAssembler::ExceptionHandler() const { __ ExceptionHandler(); }
 void BaselineAssembler::RecordComment(const char* string) {
   if (!v8_flags.code_comments) return;

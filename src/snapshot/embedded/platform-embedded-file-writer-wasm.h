@@ -65,9 +65,11 @@ class PlatformEmbeddedFileWriterWasm {
   const std::vector<WasmRelocation> (&relocations_)[Builtins::kBuiltinCount];
   const uint32_t function_import_count_;
   const bool uses_generated_code_table_;
+  const bool uses_js_code_table_;
   const bool uses_heap_base_;
   uint32_t call_entry_symbol_ = 0;
   uint32_t generated_code_table_symbol_ = 0;
+  uint32_t js_code_table_symbol_ = 0;
   uint32_t heap_base_symbol_ = 0;
   uint32_t total_symbol_count_ = 0;
 

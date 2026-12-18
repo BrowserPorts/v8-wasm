@@ -756,6 +756,25 @@ void InstructionSelector::VisitWordCompareZero(OpIndex user, OpIndex value,
     } else if (value_op.Is<StackPointerGreaterThanOp>()) {
       cont->OverwriteAndNegateIfEqual(kStackPointerGreaterThanCondition);
       return VisitStackPointerGreaterThan(value, cont);
+    } else if (const turboshaft::WordBinopOp* and_op =
+                   value_op.TryCast<Opmask::kWord32BitwiseAnd>();
+               and_op &&
+               (cont->condition() == kEqual ||
+                cont->condition() == kNotEqual)) {
+      WasmOperandGenerator g(this);
+      OpIndex left = and_op->left();
+      OpIndex right = and_op->right();
+      int32_t imm;
+      if (MatchIntegralWord32Constant(left, &imm) &&
+          !MatchIntegralWord32Constant(right, &imm)) {
+        std::swap(left, right);
+      }
+      InstructionOperand inputs[] = {
+          g.UseRegister(left),
+          g.UseRegisterOrImmediate(right),
+      };
+      return EmitWasmWithContinuation(this, kWasmTst, 0, nullptr,
+                                      arraysize(inputs), inputs, cont);
     }
   }
 
@@ -1481,7 +1500,7 @@ void InstructionSelector::EmitPrepareArguments(
   for (int slot = claim_count - 1; slot >= 0; --slot) {
     PushParameter input = (*arguments)[slot];
     if (!input.node.valid()) continue;
-    Emit(kWasmPoke, g.NoOutput(), g.UseRegister(input.node),
+    Emit(kWasmPoke, g.NoOutput(), g.UseRegisterOrImmediate(input.node),
          g.TempImmediate(slot));
   }
 }

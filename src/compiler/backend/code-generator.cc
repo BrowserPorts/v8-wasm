@@ -236,7 +236,15 @@ void CodeGenerator::AssembleCode() {
   }
   offsets_info_.code_start_register_check = masm()->pc_offset();
 
+#if V8_TARGET_ARCH_WASM
+  if (info->code_kind() == CodeKind::TURBOFAN_JS) {
+    masm()->EmitJsFunctionPrologue();
+  } else {
+    masm()->CodeEntry();
+  }
+#else
   masm()->CodeEntry();
+#endif
 
 #ifdef V8_ENABLE_SANDBOX_HARDWARE_SUPPORT
   // TODO(saelo): should there also be a info->IsJS()?

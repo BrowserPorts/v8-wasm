@@ -963,17 +963,31 @@ inline void MaglevAssembler::SmiTagIntPtrAndJumpIfFail(
 inline void MaglevAssembler::SmiTagIntPtrAndJumpIfSuccess(
     Register dst, Register src, Label* success, Label::Distance distance) {
   Label done;
+#if V8_TARGET_ARCH_WASM
+  BeginStructuredForwardLabelIfActive(&done);
+#endif
   SmiTagIntPtrAndJumpIfFail(dst, src, &done);
   Jump(success, distance);
+#if V8_TARGET_ARCH_WASM
+  EndStructuredForwardLabelOrBind(&done);
+#else
   bind(&done);
+#endif
 }
 
 inline void MaglevAssembler::SmiTagUint32AndJumpIfSuccess(
     Register dst, Register src, Label* success, Label::Distance distance) {
   Label fail;
+#if V8_TARGET_ARCH_WASM
+  BeginStructuredForwardLabelIfActive(&fail);
+#endif
   SmiTagUint32AndJumpIfFail(dst, src, &fail, Label::Distance::kNear);
   Jump(success, distance);
+#if V8_TARGET_ARCH_WASM
+  EndStructuredForwardLabelOrBind(&fail);
+#else
   bind(&fail);
+#endif
 }
 
 inline void MaglevAssembler::SmiTagUint32AndJumpIfSuccess(

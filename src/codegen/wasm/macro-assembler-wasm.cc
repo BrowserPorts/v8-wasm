@@ -67,69 +67,194 @@ void MacroAssembler::CodeEntry() {
   EmitUniformPrologue();
 }
 
-void MacroAssembler::EmitRegisterLocalDeclarations(uint32_t group_count) {
+WasmValType MacroAssembler::VirtualLocalType(uint32_t v) const {
+  CHECK_LT(v, kTotalVirtualLocals);
+  if (v < kStateLocal) {
+    switch (function_abi_kind_) {
+      case FunctionAbiKind::kUniform:
+      case FunctionAbiKind::kJsFunction:
+      case FunctionAbiKind::kBytecodeHandler:
+      case FunctionAbiKind::kWriteBarrier:
+        return v < kBaseGpRegCount ? wasm_builtin_abi::kGeneralRegisterType
+                                   : WasmValType::kF64;
+      case FunctionAbiKind::kFp1Builtin:
+        if (v == V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return WasmValType::kF64;
+        return v <= kBaseGpRegCount ? wasm_builtin_abi::kGeneralRegisterType
+                                    : WasmValType::kF64;
+      case FunctionAbiKind::kPureFp1Builtin:
+        if (v == 2) return WasmValType::kF64;
+        return v <= kBaseGpRegCount ? wasm_builtin_abi::kGeneralRegisterType
+                                    : WasmValType::kF64;
+    }
+  }
+  if (v < kTurboFanSpLocal) return WasmValType::kI32;
+  if (v < kI64LocalBase) return wasm_builtin_abi::kGeneralRegisterType;
+  if (v < kSimd128LocalBase) return WasmValType::kI64;
+  return WasmValType::kV128;
+}
+
+void MacroAssembler::EmitRegisterLocalDeclarations(
+    bool declares_simd128_locals) {
   static_assert(kBaseExtraGpLocalCount > 0);
   static_assert(kExtraFpLocalCount > 0);
   static_assert(kStateLocal == kBaseGpRegCount + kNumDoubleRegs);
   static_assert(kHostStackLocal == kStateLocal + 1);
   static_assert(kCallSiteHandlerLocal == kHostStackLocal + 1);
   static_assert(kMaglevFlagsLocal == kCallSiteHandlerLocal + 1);
-  static_assert(kExtendedGpLocalBase == kMaglevFlagsLocal + 1);
+  static_assert(kTurboFanSpLocal == kMaglevFlagsLocal + 1);
+  static_assert(kExtendedGpLocalBase == kTurboFanSpLocal + 1);
   static_assert(kI64LocalBase == kExtendedGpLocalBase + kExtendedGpLocalCount);
   static_assert(kSimd128LocalBase == kI64LocalBase + kNumRegs);
-  // All four ABIs (Uniform 14p, Fp1Builtin 15p, BytecodeHandler 7p,
-  // WriteBarrier 4p) lay out the base 16 GP + 16 FP + 4 scalar i32 locals
-  // identically so kStateLocal (32) through kSimd128LocalBase share fixed
-  // indices. Extended GP (w16..w27) and i64 banks are declared lazily.
-  uint32_t base_extra_gp_count = kBaseExtraGpLocalCount;
-  uint32_t extra_fp_count = kExtraFpLocalCount;
-  switch (function_abi_kind_) {
-    case FunctionAbiKind::kUniform:
-      break;
-    case FunctionAbiKind::kFp1Builtin:
-      base_extra_gp_count = kBaseGpRegCount - V8_WASM_UNIFORM_GP_PARAMETER_COUNT;
-      extra_fp_count = kNumDoubleRegs - V8_WASM_FP1_BUILTIN_FP_PARAMETER_COUNT;
-      break;
-    case FunctionAbiKind::kBytecodeHandler:
-      base_extra_gp_count =
-          kBaseGpRegCount - V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT;
-      extra_fp_count = kNumDoubleRegs;
-      break;
-    case FunctionAbiKind::kWriteBarrier:
-      base_extra_gp_count =
-          kBaseGpRegCount - V8_WASM_WRITE_BARRIER_PARAMETER_COUNT;
-      extra_fp_count = kNumDoubleRegs;
-      break;
-  }
+  // Reserve a fixed-size local declaration header (19 bytes embedded / 25 bytes
+  // runtime: 1-byte group count + 3 or 4 padded-count {i32, f64, i64[, v128]}
+  // groups). CompactLocals() rewrites the counts and all local indices in place
+  // at outermost Assembler::End() with zero byte-offset shift.
+  const uint32_t group_count = declares_simd128_locals ? 4u : 3u;
+  const int decl_start = pc_offset();
   emit_u32v(group_count);
-  emit_u32v(base_extra_gp_count);
-  emit_valtype(wasm_builtin_abi::kGeneralRegisterType);
-  emit_u32v(extra_fp_count);
-  emit_valtype(WasmValType::kF64);
-  emit_u32v(4);
-  emit_valtype(WasmValType::kI32);
-  extended_gp_local_count_position_ = pc_offset();
   emit_u32v_padded(0);
-  emit_valtype(wasm_builtin_abi::kGeneralRegisterType);
-  i64_local_count_position_ = pc_offset();
+  emit_valtype(WasmValType::kI32);
+  emit_u32v_padded(0);
+  emit_valtype(WasmValType::kF64);
   emit_u32v_padded(0);
   emit_valtype(WasmValType::kI64);
+  if (declares_simd128_locals) {
+    emit_u32v_padded(0);
+    emit_valtype(WasmValType::kV128);
+  }
+  const int decl_size = pc_offset() - decl_start;
+  CHECK_EQ(decl_size, static_cast<int>(1 + group_count * 6));
+  EnableLocalCompaction(decl_start, decl_size, group_count);
 }
 
-void MacroAssembler::EnsureExtendedGpLocalsDeclared() {
-  if (uses_extended_gp_registers_) return;
-  DCHECK_LE(0, extended_gp_local_count_position_);
-  uses_extended_gp_registers_ = true;
-  write_u32v_padded(buffer_start_ + extended_gp_local_count_position_,
-                    kExtendedGpLocalCount);
-}
+void MacroAssembler::CompactLocals() {
+  if (!local_compaction_enabled_) return;
+  const uint32_t param_count = FunctionParameterCount();
+  CHECK_LE(param_count, kStateLocal);
 
-void MacroAssembler::EnsureI64LocalsDeclared() {
-  if (uses_i64_registers_) return;
-  EnsureExtendedGpLocalsDeclared();
-  DCHECK_LE(0, i64_local_count_position_);
-  uses_i64_registers_ = true;
-  write_u32v_padded(buffer_start_ + i64_local_count_position_, kNumRegs);
+  std::array<uint8_t, 128> remap;
+  remap.fill(0xff);
+  for (uint32_t p = 0; p < param_count; ++p) {
+    remap[p] = static_cast<uint8_t>(p);
+  }
+
+  std::vector<uint8_t> i32_locals;
+  std::vector<uint8_t> f64_locals;
+  std::vector<uint8_t> i64_locals;
+  std::vector<uint8_t> v128_locals;
+  for (uint32_t v = param_count; v < kTotalVirtualLocals; ++v) {
+    if (!used_virtual_locals_[v]) continue;
+    switch (VirtualLocalType(v)) {
+      case WasmValType::kI32:
+        i32_locals.push_back(static_cast<uint8_t>(v));
+        break;
+      case WasmValType::kF64:
+        f64_locals.push_back(static_cast<uint8_t>(v));
+        break;
+      case WasmValType::kI64:
+        i64_locals.push_back(static_cast<uint8_t>(v));
+        break;
+      case WasmValType::kV128:
+        CHECK_EQ(local_decl_group_count_, 4u);
+        v128_locals.push_back(static_cast<uint8_t>(v));
+        break;
+      default:
+        UNREACHABLE();
+    }
+  }
+
+  uint32_t next = param_count;
+  const uint32_t i32_begin = next;
+  for (uint8_t v : i32_locals) remap[v] = static_cast<uint8_t>(next++);
+  const uint32_t f64_begin = next;
+  for (uint8_t v : f64_locals) remap[v] = static_cast<uint8_t>(next++);
+  const uint32_t i64_begin = next;
+  for (uint8_t v : i64_locals) remap[v] = static_cast<uint8_t>(next++);
+  const uint32_t v128_begin = next;
+  for (uint8_t v : v128_locals) remap[v] = static_cast<uint8_t>(next++);
+  CHECK_LT(next, 128u);
+
+  uint8_t* cursor = buffer_start_ + local_decl_start_;
+  *cursor++ = static_cast<uint8_t>(local_decl_group_count_);
+  write_u32v_padded(cursor, static_cast<uint32_t>(i32_locals.size()));
+  cursor += wasm::kPaddedVarInt32Size;
+  *cursor++ = static_cast<uint8_t>(WasmValType::kI32);
+  write_u32v_padded(cursor, static_cast<uint32_t>(f64_locals.size()));
+  cursor += wasm::kPaddedVarInt32Size;
+  *cursor++ = static_cast<uint8_t>(WasmValType::kF64);
+  write_u32v_padded(cursor, static_cast<uint32_t>(i64_locals.size()));
+  cursor += wasm::kPaddedVarInt32Size;
+  *cursor++ = static_cast<uint8_t>(WasmValType::kI64);
+  if (local_decl_group_count_ == 4u) {
+    write_u32v_padded(cursor, static_cast<uint32_t>(v128_locals.size()));
+    cursor += wasm::kPaddedVarInt32Size;
+    *cursor++ = static_cast<uint8_t>(WasmValType::kV128);
+  }
+  CHECK_EQ(static_cast<int>(cursor - (buffer_start_ + local_decl_start_)),
+           local_decl_size_);
+
+  auto check_mapped_type = [&](uint8_t v, uint8_t phys) {
+    if (v < param_count) {
+      CHECK_EQ(phys, v);
+      return;
+    }
+    switch (VirtualLocalType(v)) {
+      case WasmValType::kI32:
+        CHECK_GE(phys, i32_begin);
+        CHECK_LT(phys, f64_begin);
+        break;
+      case WasmValType::kF64:
+        CHECK_GE(phys, f64_begin);
+        CHECK_LT(phys, i64_begin);
+        break;
+      case WasmValType::kI64:
+        CHECK_GE(phys, i64_begin);
+        CHECK_LT(phys, v128_begin);
+        break;
+      case WasmValType::kV128:
+        CHECK_GE(phys, v128_begin);
+        CHECK_LT(phys, next);
+        break;
+      default:
+        UNREACHABLE();
+    }
+  };
+
+  for (int off : local_index_patch_offsets_) {
+    CHECK_GT(off, local_decl_start_ + local_decl_size_);
+    CHECK_LT(off, pc_offset());
+    const uint8_t opcode = buffer_start_[off - 1];
+    CHECK(opcode == static_cast<uint8_t>(WasmByte::kLocalGet) ||
+          opcode == static_cast<uint8_t>(WasmByte::kLocalSet) ||
+          opcode == static_cast<uint8_t>(WasmByte::kLocalTee));
+    const uint8_t v = buffer_start_[off];
+    CHECK_LT(v, kTotalVirtualLocals);
+    const uint8_t phys = remap[v];
+    CHECK_NE(phys, 0xff);
+    check_mapped_type(v, phys);
+    buffer_start_[off] = phys;
+  }
+
+  for (const DeoptSpillSite& site : deopt_spill_sites_) {
+    CHECK_GE(site.start_offset, local_decl_start_ + local_decl_size_);
+    CHECK_LE(site.end_offset, pc_offset());
+    const bool live = site.value_virtual_local < param_count ||
+                      written_virtual_locals_[site.value_virtual_local];
+    if (live) {
+      const uint8_t base_phys = remap[site.base_virtual_local];
+      const uint8_t val_phys = remap[site.value_virtual_local];
+      CHECK_NE(base_phys, 0xff);
+      CHECK_NE(val_phys, 0xff);
+      check_mapped_type(site.base_virtual_local, base_phys);
+      check_mapped_type(site.value_virtual_local, val_phys);
+      buffer_start_[site.base_local_idx_offset] = base_phys;
+      buffer_start_[site.value_local_idx_offset] = val_phys;
+    } else {
+      std::memset(buffer_start_ + site.start_offset,
+                  static_cast<uint8_t>(WasmByte::kNop),
+                  static_cast<size_t>(site.end_offset - site.start_offset));
+    }
+  }
 }
 
 void MacroAssembler::EmitPrologueWithAbi(FunctionAbiKind abi_kind,
@@ -139,16 +264,8 @@ void MacroAssembler::EmitPrologueWithAbi(FunctionAbiKind abi_kind,
   BeginFunctionBody(type_index);
   {
     EnsureSpace ensure_space(this);
-    EmitRegisterLocalDeclarations(declares_simd128_locals ? 6 : 5);
-    simd128_local_count_position_ = -1;
-    if (declares_simd128_locals) {
-      simd128_local_count_position_ = pc_offset();
-      emit_u32v_padded(0);
-      emit_valtype(WasmValType::kV128);
-    }
+    EmitRegisterLocalDeclarations(declares_simd128_locals);
   }
-  uses_extended_gp_registers_ = false;
-  uses_i64_registers_ = false;
   uses_simd128_registers_ = false;
   host_stack_local_valid_ = false;
 }
@@ -156,6 +273,15 @@ void MacroAssembler::EmitPrologueWithAbi(FunctionAbiKind abi_kind,
 void MacroAssembler::EmitUniformPrologue() {
   EmitPrologueWithAbi(FunctionAbiKind::kUniform,
                       wasm_builtin_abi::kBuiltinTypeIndex);
+}
+
+void MacroAssembler::EmitJsFunctionPrologue() {
+#if !defined(V8_JITLESS) && V8_WASM_JS_ABI_ENABLED
+  EmitPrologueWithAbi(FunctionAbiKind::kJsFunction,
+                      wasm_builtin_abi::kJsFunctionTypeIndex);
+#else
+  EmitUniformPrologue();
+#endif
 }
 
 void MacroAssembler::EmitBytecodeHandlerPrologue() {
@@ -172,6 +298,11 @@ void MacroAssembler::EmitFp1BuiltinPrologue(DoubleRegister fp_param) {
   }
 }
 
+void MacroAssembler::EmitPureFp1BuiltinPrologue() {
+  EmitPrologueWithAbi(FunctionAbiKind::kPureFp1Builtin,
+                      wasm_builtin_abi::kPureFp1BuiltinTypeIndex);
+}
+
 void MacroAssembler::EmitWriteBarrierPrologue() {
   static_assert(wasm_builtin_abi::kWriteBarrierParamRegs[0] ==
                 WriteBarrierDescriptor::ObjectRegister());
@@ -181,14 +312,7 @@ void MacroAssembler::EmitWriteBarrierPrologue() {
                       wasm_builtin_abi::kWriteBarrierTypeIndex);
 }
 
-void MacroAssembler::FinishUniformBody() {
-  DCHECK_EQ(1, control_depth());
-  if (!uses_simd128_registers_) return;
-  DCHECK_LE(0, simd128_local_count_position_);
-  EnsureI64LocalsDeclared();
-  write_u32v_padded(buffer_start_ + simd128_local_count_position_,
-                    kNumDoubleRegs);
-}
+void MacroAssembler::FinishUniformBody() { DCHECK_EQ(1, control_depth()); }
 
 void MacroAssembler::BeginUniformBodyDispatch() {
   DCHECK_EQ(1, control_depth());
@@ -198,30 +322,19 @@ void MacroAssembler::BeginUniformBodyDispatch() {
 void MacroAssembler::StoreCodeEntry(Register base, int32_t offset) {
   DCHECK(has_code_header());
   const uint32_t memarg_offset = PushPointerAddress(base, offset);
-  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  LocalGet(CodeEntryParameter());
   PointerStore(memarg_offset);
 }
 
 void MacroAssembler::LoadCodeEntry(Register base, int32_t offset) {
   DCHECK(has_code_header());
   PointerLoad(PushPointerAddress(base, offset));
-  LocalSet(wasm_builtin_abi::kCodeEntryParameter);
+  LocalSet(CodeEntryParameter());
 }
 
 void MacroAssembler::EmitWasmCodePrologue() {
-  function_abi_kind_ = FunctionAbiKind::kUniform;
-  BeginFunctionBody();
-  {
-    EnsureSpace ensure_space(this);
-    EmitRegisterLocalDeclarations(6);
-    simd128_local_count_position_ = pc_offset();
-    emit_u32v_padded(0);
-    emit_valtype(WasmValType::kV128);
-  }
-  uses_extended_gp_registers_ = false;
-  uses_i64_registers_ = false;
-  uses_simd128_registers_ = false;
-  host_stack_local_valid_ = false;
+  EmitPrologueWithAbi(FunctionAbiKind::kUniform,
+                      wasm_builtin_abi::kBuiltinTypeIndex);
 }
 
 void MacroAssembler::PushCommonFrame() {
@@ -258,13 +371,45 @@ void MacroAssembler::Prologue() {
 }
 
 void MacroAssembler::EnterFrame(StackFrame::Type type) {
-  PushCommonFrame();
-  if (!StackFrame::IsJavaScript(type)) {
-    PushImm32(static_cast<int32_t>(StackFrame::TypeToMarker(type)));
+  static_assert(kPCOnStackSize == kSystemPointerSize);
+  if (StackFrame::IsJavaScript(type)) {
+    PushCommonFrame();
+    return;
   }
 #if V8_ENABLE_WEBASSEMBLY
-  if (type == StackFrame::WASM) PushWord(kWasmImplicitArgRegister);
+  if (type == StackFrame::WASM) {
+    PushRegisterLocal(kStackPointerRegister);
+    I32Const(3 * kSystemPointerSize + kPCOnStackSize);
+    emit_op(WasmByte::kI32Sub);
+    TeeRegisterLocal(w15);
+    PopResultToRegister(kStackPointerRegister);
+    PushRegisterLocal(w15);
+    GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+    MemOp(WasmByte::kI32Store, 2, 3 * kSystemPointerSize);
+    StoreWord(w15, 2 * kSystemPointerSize, kFramePointerRegister);
+    AddImm(kFramePointerRegister, w15, 2 * kSystemPointerSize);
+    PushRegisterLocal(w15);
+    I32Const(static_cast<int32_t>(StackFrame::TypeToMarker(type)));
+    MemOp(WasmByte::kI32Store, 2, kSystemPointerSize);
+    StoreWord(w15, 0, kWasmImplicitArgRegister);
+    ChargeHostFrame();
+    return;
+  }
 #endif
+  PushRegisterLocal(kStackPointerRegister);
+  I32Const(2 * kSystemPointerSize + kPCOnStackSize);
+  emit_op(WasmByte::kI32Sub);
+  TeeRegisterLocal(w15);
+  PopResultToRegister(kStackPointerRegister);
+  PushRegisterLocal(w15);
+  GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
+  MemOp(WasmByte::kI32Store, 2, 2 * kSystemPointerSize);
+  StoreWord(w15, kSystemPointerSize, kFramePointerRegister);
+  AddImm(kFramePointerRegister, w15, kSystemPointerSize);
+  PushRegisterLocal(w15);
+  I32Const(static_cast<int32_t>(StackFrame::TypeToMarker(type)));
+  MemOp(WasmByte::kI32Store, 2, 0);
+  ChargeHostFrame();
 }
 
 void MacroAssembler::LeaveFrame(StackFrame::Type type) {
@@ -412,24 +557,44 @@ void MacroAssembler::SpillNonParamRegistersForDeopt() {
   // w14 may carry a live input (e.g. TurboFan SIMD save mask), so spill w14
   // and w15 first, then cache SP - kDeoptSavedSize in w15 for positive-offset
   // stores of the remaining GP and FP registers.
+  // Zero-fill [w15 + 16*ptr, w15 + kDeoptSavedSize) with memory.fill and emit
+  // patchable stores for w16..w27 and d0..d15; CompactLocals() at Assembler::End
+  // NOPs stores for registers never written anywhere in the function (whole-
+  // function soundness regardless of block emission order) and remaps the rest.
+  CHECK(function_abi_kind_ == FunctionAbiKind::kUniform ||
+        function_abi_kind_ == FunctionAbiKind::kJsFunction);
   constexpr int kBaseOffset = -wasm_builtin_abi::kDeoptSavedSize;
   static_assert(V8_WASM_UNIFORM_GP_PARAMETER_COUNT == 14);
+  static_assert(V8_WASM_UNIFORM_FP_PARAMETER_COUNT == 0);
   static_assert(w14.code() == 14 && w15.code() == 15);
   StoreSystemPointer(kStackPointerRegister,
                      kBaseOffset + 14 * kSystemPointerSize, w14);
   StoreSystemPointer(kStackPointerRegister,
                      kBaseOffset + 15 * kSystemPointerSize, w15);
   AddPointerImm(w15, kStackPointerRegister, kBaseOffset);
-  const int max_gp =
-      uses_extended_gp_registers_ ? kNumRegs : kBaseGpRegCount;
-  for (int code = 16; code < max_gp; ++code) {
-    StoreSystemPointer(w15, code * kSystemPointerSize,
-                       Register::from_code(code));
+  // Zero-fill extended GP (w16..w27) and FP (d0..d15) spill slots in bulk.
+  PushPointerRegister(w15);
+  PointerConst(kBaseGpRegCount * kSystemPointerSize);
+  emit_op(kWasmPointerOps.add);
+  PointerToI32();
+  I32Const(0);
+  I32Const(wasm_builtin_abi::kDeoptSavedSize -
+           kBaseGpRegCount * kSystemPointerSize);
+  MemoryFill();
+  const uint32_t base_local = LocalFor(w15, kI32Bank);
+  for (int code = kBaseGpRegCount; code < kNumRegs; ++code) {
+    EmitPatchableDeoptSpillStore(
+        base_local, LocalFor(Register::from_code(code), kI32Bank),
+        kWasmPointerOps.store, kWasmPointerOps.align_log2,
+        static_cast<uint32_t>(code * kSystemPointerSize));
   }
   for (int code = V8_WASM_UNIFORM_FP_PARAMETER_COUNT; code < kNumDoubleRegs;
        ++code) {
-    StoreFp(w15, wasm_builtin_abi::kDeoptSavedGpSize + code * kDoubleSize,
-            DoubleRegister::from_code(code), WasmByte::kF64Store, 3);
+    EmitPatchableDeoptSpillStore(
+        base_local, LocalFor(DoubleRegister::from_code(code)),
+        WasmByte::kF64Store, 3,
+        static_cast<uint32_t>(wasm_builtin_abi::kDeoptSavedGpSize +
+                              code * kDoubleSize));
   }
 }
 
@@ -533,7 +698,7 @@ void MacroAssembler::CallDeoptimizationEntry(Builtin target,
                                              RegList registers) {
   DCHECK(has_code_header());
   DCHECK(!options().is_wasm);
-  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  LocalGet(CodeEntryParameter());
   PushPointerRegister(exit_offset);
   emit_op(kWasmPointerOps.add);
   GlobalSet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
@@ -876,22 +1041,12 @@ void MacroAssembler::PushRegisterLocal(Register reg, uint32_t bank) {
     GlobalGet(wasm_builtin_abi::kStackPointerGlobalIndex);
     return;
   }
-  if (bank == kI64Bank) {
-    EnsureI64LocalsDeclared();
-  } else if (reg.code() >= kBaseGpRegCount) {
-    EnsureExtendedGpLocalsDeclared();
-  }
   LocalGet(LocalFor(reg, bank));
 }
 
 void MacroAssembler::TeeRegisterLocal(Register reg, uint32_t bank) {
   DCHECK(bank == kI32Bank || bank == kI64Bank);
   DCHECK_NE(reg, kStackPointerRegister);
-  if (bank == kI64Bank) {
-    EnsureI64LocalsDeclared();
-  } else if (reg.code() >= kBaseGpRegCount) {
-    EnsureExtendedGpLocalsDeclared();
-  }
   LocalTee(LocalFor(reg, bank));
 }
 
@@ -906,11 +1061,6 @@ void MacroAssembler::PopResultToRegister(Register reg, uint32_t bank) {
     GlobalSet(wasm_builtin_abi::kStackPointerGlobalIndex);
     return;
   }
-  if (bank == kI64Bank) {
-    EnsureI64LocalsDeclared();
-  } else if (reg.code() >= kBaseGpRegCount) {
-    EnsureExtendedGpLocalsDeclared();
-  }
   LocalSet(LocalFor(reg, bank));
 }
 
@@ -919,15 +1069,13 @@ void MacroAssembler::PopResultToDoubleRegister(DoubleRegister reg) {
 }
 
 void MacroAssembler::PushSimd128RegisterLocal(DoubleRegister reg) {
-  DCHECK_LE(0, simd128_local_count_position_);
-  EnsureI64LocalsDeclared();
+  DCHECK(!options().generating_embedded_builtin);
   uses_simd128_registers_ = true;
   LocalGet(Simd128LocalFor(reg));
 }
 
 void MacroAssembler::PopResultToSimd128Register(DoubleRegister reg) {
-  DCHECK_LE(0, simd128_local_count_position_);
-  EnsureI64LocalsDeclared();
+  DCHECK(!options().generating_embedded_builtin);
   uses_simd128_registers_ = true;
   LocalSet(Simd128LocalFor(reg));
 }
@@ -998,7 +1146,24 @@ void MacroAssembler::PushUniformJSArgsWithEntry(Register entry) {
   }
 }
 
+void MacroAssembler::PushJsFunctionArgsWithEntry(Register entry) {
+  for (Register reg : wasm_builtin_abi::kJsFunctionParamRegs) {
+    PushRegisterLocal(reg);
+  }
+  PushRegisterLocal(entry);
+}
+
+void MacroAssembler::PushPureFp1BuiltinArgs(DoubleRegister fp_reg) {
+  PushRegisterLocal(kFramePointerRegister);
+  PushRegisterLocal(kRootRegister);
+  PushDoubleRegisterLocal(fp_reg);
+}
+
 void MacroAssembler::PushBuiltinArgs(Builtin builtin) {
+  if (IsPureFp1Builtin(builtin)) {
+    PushPureFp1BuiltinArgs(d0);
+    return;
+  }
   PushUniformBuiltinArgs();
   if (IsFp1Builtin(builtin)) {
     PushDoubleRegisterLocal(Fp1BuiltinParamRegister(builtin));
@@ -1047,6 +1212,11 @@ void MacroAssembler::CallEntryFast(Register target, bool js_call) {
   CallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
                wasm_builtin_abi::kFunctionTableIndex);
 #else
+#if V8_WASM_JS_ABI_ENABLED
+  const bool use_js_abi_fast = js_call;
+#else
+  const bool use_js_abi_fast = false;
+#endif
   if (options().generating_embedded_builtin) {
     PushRegisterLocal(w15);
     PushHeapBase();
@@ -1055,15 +1225,27 @@ void MacroAssembler::CallEntryFast(Register target, bool js_call) {
     If(wasm_builtin_abi::kGeneralRegisterType);
     MemOp(WasmByte::kI32Load, 2,
           PushAddress(w15, wasm_builtin_abi::kCodeIdOffset));
+    if (use_js_abi_fast) {
+      I32Const(static_cast<int32_t>(wasm_builtin_abi::kJsCodeIdBit));
+      emit_op(WasmByte::kI32Xor);
+    }
     TeeRegisterLocal(w14);
-    TableSize(wasm_builtin_abi::kGeneratedCodeTableIndex);
+    TableSize(use_js_abi_fast ? wasm_builtin_abi::kJsCodeTableIndex
+                              : wasm_builtin_abi::kGeneratedCodeTableIndex);
     emit_op(WasmByte::kI32LtU);
     RecordBranchHint(true);
     If(wasm_builtin_abi::kGeneralRegisterType);
-    push_args_with_entry();
-    PushRegisterLocal(w14);
-    CallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
-                 wasm_builtin_abi::kGeneratedCodeTableIndex);
+    if (use_js_abi_fast) {
+      PushJsFunctionArgsWithEntry(w15);
+      PushRegisterLocal(w14);
+      CallIndirect(wasm_builtin_abi::kJsFunctionTypeIndex,
+                   wasm_builtin_abi::kJsCodeTableIndex);
+    } else {
+      push_args_with_entry();
+      PushRegisterLocal(w14);
+      CallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
+                   wasm_builtin_abi::kGeneratedCodeTableIndex);
+    }
     Else();
     push_args();
     PushRegisterLocal(w15);
@@ -1090,15 +1272,27 @@ void MacroAssembler::CallEntryFast(Register target, bool js_call) {
     If(wasm_builtin_abi::kGeneralRegisterType);
     MemOp(WasmByte::kI32Load, 2,
           PushAddress(w15, wasm_builtin_abi::kCodeIdOffset));
+    if (use_js_abi_fast) {
+      I32Const(static_cast<int32_t>(wasm_builtin_abi::kJsCodeIdBit));
+      emit_op(WasmByte::kI32Xor);
+    }
     TeeRegisterLocal(w14);
-    TableSize(wasm_builtin_abi::kGeneratedCodeTableIndex);
+    TableSize(use_js_abi_fast ? wasm_builtin_abi::kJsCodeTableIndex
+                              : wasm_builtin_abi::kGeneratedCodeTableIndex);
     emit_op(WasmByte::kI32LtU);
     RecordBranchHint(true);
     If(wasm_builtin_abi::kGeneralRegisterType);
-    push_args_with_entry();
-    PushRegisterLocal(w14);
-    TableGet(wasm_builtin_abi::kGeneratedCodeTableIndex);
-    CallRef(wasm_builtin_abi::kBuiltinTypeIndex);
+    if (use_js_abi_fast) {
+      PushJsFunctionArgsWithEntry(w15);
+      PushRegisterLocal(w14);
+      TableGet(wasm_builtin_abi::kJsCodeTableIndex);
+      CallRef(wasm_builtin_abi::kJsFunctionTypeIndex);
+    } else {
+      push_args_with_entry();
+      PushRegisterLocal(w14);
+      TableGet(wasm_builtin_abi::kGeneratedCodeTableIndex);
+      CallRef(wasm_builtin_abi::kBuiltinTypeIndex);
+    }
     Else();
     push_args();
     PushRegisterLocal(w15);
@@ -1134,6 +1328,11 @@ void MacroAssembler::TailCallEntryFast(Register target, bool js_call) {
   push_args();
   TailCallBuiltinEntry(w15);
 #else
+#if V8_WASM_JS_ABI_ENABLED
+  const bool use_js_abi_fast = js_call;
+#else
+  const bool use_js_abi_fast = false;
+#endif
   if (options().generating_embedded_builtin) {
     PushRegisterLocal(w15);
     PushHeapBase();
@@ -1142,15 +1341,27 @@ void MacroAssembler::TailCallEntryFast(Register target, bool js_call) {
     If();
     MemOp(WasmByte::kI32Load, 2,
           PushAddress(w15, wasm_builtin_abi::kCodeIdOffset));
+    if (use_js_abi_fast) {
+      I32Const(static_cast<int32_t>(wasm_builtin_abi::kJsCodeIdBit));
+      emit_op(WasmByte::kI32Xor);
+    }
     TeeRegisterLocal(w14);
-    TableSize(wasm_builtin_abi::kGeneratedCodeTableIndex);
+    TableSize(use_js_abi_fast ? wasm_builtin_abi::kJsCodeTableIndex
+                              : wasm_builtin_abi::kGeneratedCodeTableIndex);
     emit_op(WasmByte::kI32LtU);
     RecordBranchHint(true);
     If();
-    push_args_with_entry();
-    PushRegisterLocal(w14);
-    ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
-                       wasm_builtin_abi::kGeneratedCodeTableIndex);
+    if (use_js_abi_fast) {
+      PushJsFunctionArgsWithEntry(w15);
+      PushRegisterLocal(w14);
+      ReturnCallIndirect(wasm_builtin_abi::kJsFunctionTypeIndex,
+                         wasm_builtin_abi::kJsCodeTableIndex);
+    } else {
+      push_args_with_entry();
+      PushRegisterLocal(w14);
+      ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
+                         wasm_builtin_abi::kGeneratedCodeTableIndex);
+    }
     Else();
     push_args();
     PushRegisterLocal(w15);
@@ -1178,15 +1389,27 @@ void MacroAssembler::TailCallEntryFast(Register target, bool js_call) {
   If();
   MemOp(WasmByte::kI32Load, 2,
         PushAddress(w15, wasm_builtin_abi::kCodeIdOffset));
+  if (use_js_abi_fast) {
+    I32Const(static_cast<int32_t>(wasm_builtin_abi::kJsCodeIdBit));
+    emit_op(WasmByte::kI32Xor);
+  }
   TeeRegisterLocal(w14);
-  TableSize(wasm_builtin_abi::kGeneratedCodeTableIndex);
+  TableSize(use_js_abi_fast ? wasm_builtin_abi::kJsCodeTableIndex
+                            : wasm_builtin_abi::kGeneratedCodeTableIndex);
   emit_op(WasmByte::kI32LtU);
   RecordBranchHint(true);
   If();
-  push_args_with_entry();
-  PushRegisterLocal(w14);
-  TableGet(wasm_builtin_abi::kGeneratedCodeTableIndex);
-  ReturnCallRef(wasm_builtin_abi::kBuiltinTypeIndex);
+  if (use_js_abi_fast) {
+    PushJsFunctionArgsWithEntry(w15);
+    PushRegisterLocal(w14);
+    TableGet(wasm_builtin_abi::kJsCodeTableIndex);
+    ReturnCallRef(wasm_builtin_abi::kJsFunctionTypeIndex);
+  } else {
+    push_args_with_entry();
+    PushRegisterLocal(w14);
+    TableGet(wasm_builtin_abi::kGeneratedCodeTableIndex);
+    ReturnCallRef(wasm_builtin_abi::kBuiltinTypeIndex);
+  }
   Else();
   push_args();
   PushRegisterLocal(w15);
@@ -1203,7 +1426,11 @@ void MacroAssembler::TailCallEntryFast(Register target, bool js_call) {
 
 void MacroAssembler::CallSelfEntry(Register entry) {
   if (entry != w15) Move(w15, entry);
-  PushUniformJSArgsWithEntry(w15);
+  if (function_abi_kind_ == FunctionAbiKind::kJsFunction) {
+    PushJsFunctionArgsWithEntry(w15);
+  } else {
+    PushUniformJSArgsWithEntry(w15);
+  }
   CallSelf();
 }
 
@@ -1731,6 +1958,38 @@ void MacroAssembler::PopWord(Register dst) {
   AddImm(kStackPointerRegister, kStackPointerRegister, kSystemPointerSize);
 }
 
+void MacroAssembler::Push(Register a, Register b) {
+  if (a != w15 && b != w15 && a != kStackPointerRegister &&
+      b != kStackPointerRegister) {
+    PushRegisterLocal(kStackPointerRegister);
+    I32Const(2 * kSystemPointerSize);
+    emit_op(WasmByte::kI32Sub);
+    TeeRegisterLocal(w15);
+    PopResultToRegister(kStackPointerRegister);
+    StoreWord(w15, kSystemPointerSize, a);
+    StoreWord(w15, 0, b);
+    return;
+  }
+  PushWord(a);
+  PushWord(b);
+}
+
+void MacroAssembler::Pop(Register a, Register b) {
+  if (a != w15 && b != w15 && a != kStackPointerRegister &&
+      b != kStackPointerRegister && a != b) {
+    PushRegisterLocal(kStackPointerRegister);
+    TeeRegisterLocal(w15);
+    I32Const(2 * kSystemPointerSize);
+    emit_op(WasmByte::kI32Add);
+    PopResultToRegister(kStackPointerRegister);
+    LoadWord(b, w15, 0);
+    LoadWord(a, w15, kSystemPointerSize);
+    return;
+  }
+  PopWord(b);
+  PopWord(a);
+}
+
 void MacroAssembler::PushImm32(int32_t value) {
   SubImm(kStackPointerRegister, kStackPointerRegister, kSystemPointerSize);
   PushRegisterLocal(kStackPointerRegister);
@@ -1899,7 +2158,8 @@ void MacroAssembler::TailCallBytecodeHandlerEntry(Register entry) {
 void MacroAssembler::TailCallBuiltin(Builtin builtin) {
   const uint32_t type_index = BuiltinTypeIndex(builtin);
   CHECK(type_index == wasm_builtin_abi::kBuiltinTypeIndex ||
-        type_index == wasm_builtin_abi::kFp1BuiltinTypeIndex);
+        type_index == wasm_builtin_abi::kFp1BuiltinTypeIndex ||
+        type_index == wasm_builtin_abi::kPureFp1BuiltinTypeIndex);
   ReturnCall(static_cast<uint32_t>(Builtins::ToInt(builtin)), type_index);
 }
 
@@ -1964,7 +2224,7 @@ void MacroAssembler::CallJSDispatchEntry(JSDispatchHandle dispatch_handle,
 
 void MacroAssembler::ComputeCodeStartAddress(Register destination) {
   DCHECK(has_code_header());
-  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  LocalGet(CodeEntryParameter());
   PopPointerToRegister(destination);
 }
 
@@ -1984,7 +2244,7 @@ void MacroAssembler::TestCodeIsMarkedForDeoptimization(Register code,
 
 void MacroAssembler::PushCodeIsMarkedForDeoptimization() {
   DCHECK(has_code_header());
-  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  LocalGet(CodeEntryParameter());
   constexpr int32_t kCodeOffset =
       InstructionStream::kCodeOffset - InstructionStream::kHeaderSize;
   static_assert(kCodeOffset < 0);
@@ -2073,12 +2333,6 @@ void MacroAssembler::FinishWasmCodeBody() {
   DCHECK_EQ(wasm_code_reentry_depth_, control_depth());
   End();
   emit_op(WasmByte::kUnreachable);
-  if (uses_simd128_registers_) {
-    DCHECK_LE(0, simd128_local_count_position_);
-    EnsureI64LocalsDeclared();
-    write_u32v_padded(buffer_start_ + simd128_local_count_position_,
-                      kNumDoubleRegs);
-  }
   End();
 }
 
@@ -2306,12 +2560,17 @@ void MacroAssembler::BeginBaselineDispatch() {
 }
 
 void MacroAssembler::EnterBaselineFrame() {
-  SubImm(kStackPointerRegister, kStackPointerRegister, kPCOnStackSize);
+  static_assert(kPCOnStackSize == kSystemPointerSize);
   PushRegisterLocal(kStackPointerRegister);
+  I32Const(kSystemPointerSize + kPCOnStackSize);
+  emit_op(WasmByte::kI32Sub);
+  TeeRegisterLocal(w15);
+  PopResultToRegister(kStackPointerRegister);
+  PushRegisterLocal(w15);
   GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
-  MemOp(WasmByte::kI32Store, 2, 0);
-  PushWord(kFramePointerRegister);
-  Move(kFramePointerRegister, kStackPointerRegister);
+  MemOp(WasmByte::kI32Store, 2, kSystemPointerSize);
+  StoreWord(w15, 0, kFramePointerRegister);
+  Move(kFramePointerRegister, w15);
 }
 
 void MacroAssembler::FinishBaselineDispatch(int frame_size) {
@@ -2445,7 +2704,7 @@ void MacroAssembler::PushMaglevFlagCondition(Condition cc) {
 }
 
 void MacroAssembler::BeginMaglevCode() {
-  EmitUniformPrologue();
+  EmitJsFunctionPrologue();
 #ifndef V8_JITLESS
   set_records_call_return_address(true);
   BeginRestartFrameCatch();
@@ -2458,7 +2717,7 @@ void MacroAssembler::BeginMaglevCode() {
 }
 
 void MacroAssembler::BeginMaglevStructuredCode() {
-  EmitUniformPrologue();
+  EmitJsFunctionPrologue();
 #ifndef V8_JITLESS
   set_records_call_return_address(true);
   BeginRestartFrameCatch();
@@ -2659,7 +2918,7 @@ bool MacroAssembler::TryStructuredBranchIf(Label* label, bool unlikely) {
   }
   auto deopt_it = structured_deopt_labels_.find(label);
   if (deopt_it != structured_deopt_labels_.end()) {
-    if (unlikely) RecordBranchHint(false);
+    RecordBranchHint(false);
     If();
     PublishDeoptExitAddress(label, deopt_it->second.exit_size);
     BranchToDeoptStub(deopt_it->second.kind);

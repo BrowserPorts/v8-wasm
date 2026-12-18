@@ -31,10 +31,45 @@
 #if V8_ENABLE_SIMD128
 #include "src/compiler/backend/simd-shuffle.h"
 #endif  // V8_ENABLE_SIMD128
+#if V8_TARGET_ARCH_WASM
+#include "src/codegen/wasm/builtin-abi-wasm.h"
+#endif  // V8_TARGET_ARCH_WASM
 
 namespace v8 {
 namespace internal {
 namespace compiler {
+
+#if V8_TARGET_ARCH_WASM
+namespace {
+wasm_builtin_abi::FpBuiltinAbi EncodeWasmFpBuiltinAbi(
+    const CallDescriptor* call_descriptor) {
+  int fp_count = 0;
+  int fp_reg_code = 0;
+  int non_fp_inputs = 0;
+  for (size_t idx = 1; idx < call_descriptor->InputCount(); ++idx) {
+    LinkageLocation loc = call_descriptor->GetInputLocation(idx);
+    if (loc.IsRegister() && IsFloatingPoint(loc.GetType().representation())) {
+      ++fp_count;
+      fp_reg_code = loc.AsRegister();
+    } else {
+      ++non_fp_inputs;
+    }
+  }
+  CHECK_LE(fp_count, 1);
+  if (fp_count == 0) return wasm_builtin_abi::FpBuiltinAbi::kNone;
+  CHECK(fp_reg_code == 0 || fp_reg_code == 1);
+  const bool single_non_fp_return =
+      call_descriptor->ReturnCount() == 1 &&
+      !IsFloatingPoint(
+          call_descriptor->GetReturnLocation(0).GetType().representation());
+  if (fp_reg_code == 0 && non_fp_inputs == 0 && single_non_fp_return) {
+    return wasm_builtin_abi::FpBuiltinAbi::kPureD0;
+  }
+  return fp_reg_code == 0 ? wasm_builtin_abi::FpBuiltinAbi::kGeneralD0
+                          : wasm_builtin_abi::FpBuiltinAbi::kGeneralD1;
+}
+}  // namespace
+#endif  // V8_TARGET_ARCH_WASM
 
 #define VISIT_UNSUPPORTED_OP(op) \
   void InstructionSelector::Visit##op(OpIndex) { UNIMPLEMENTED(); }
@@ -2371,24 +2406,8 @@ void InstructionSelector::VisitCall(
     case CallDescriptor::kCallCodeObject:
       opcode = EncodeCallDescriptorFlags(kArchCallCodeObject, flags);
 #if V8_TARGET_ARCH_WASM
-      {
-        int fp_count = 0;
-        int fp_reg_code = 0;
-        for (size_t idx = 1; idx < call_descriptor->InputCount(); ++idx) {
-          LinkageLocation loc = call_descriptor->GetInputLocation(idx);
-          if (loc.IsRegister() &&
-              IsFloatingPoint(loc.GetType().representation())) {
-            ++fp_count;
-            fp_reg_code = loc.AsRegister();
-          }
-        }
-        CHECK_LE(fp_count, 1);
-        if (fp_count == 1) {
-          CHECK(fp_reg_code == 0 || fp_reg_code == 1);
-          opcode |= AddressingModeField::encode(
-              static_cast<AddressingMode>(1 + fp_reg_code));
-        }
-      }
+      opcode |= AddressingModeField::encode(static_cast<AddressingMode>(
+          EncodeWasmFpBuiltinAbi(call_descriptor)));
 #endif
       break;
     case CallDescriptor::kCallJSFunction:
@@ -2412,24 +2431,8 @@ void InstructionSelector::VisitCall(
     case CallDescriptor::kCallBuiltinPointer:
       opcode = EncodeCallDescriptorFlags(kArchCallBuiltinPointer, flags);
 #if V8_TARGET_ARCH_WASM
-      {
-        int fp_count = 0;
-        int fp_reg_code = 0;
-        for (size_t idx = 1; idx < call_descriptor->InputCount(); ++idx) {
-          LinkageLocation loc = call_descriptor->GetInputLocation(idx);
-          if (loc.IsRegister() &&
-              IsFloatingPoint(loc.GetType().representation())) {
-            ++fp_count;
-            fp_reg_code = loc.AsRegister();
-          }
-        }
-        CHECK_LE(fp_count, 1);
-        if (fp_count == 1) {
-          CHECK(fp_reg_code == 0 || fp_reg_code == 1);
-          opcode |= AddressingModeField::encode(
-              static_cast<AddressingMode>(1 + fp_reg_code));
-        }
-      }
+      opcode |= AddressingModeField::encode(static_cast<AddressingMode>(
+          EncodeWasmFpBuiltinAbi(call_descriptor)));
 #endif
       break;
   }
@@ -2507,21 +2510,8 @@ void InstructionSelector::VisitTailCall(OpIndex node) {
   opcode = EncodeCallDescriptorFlags(opcode, callee->flags());
 #if V8_TARGET_ARCH_WASM
   if (callee->kind() == CallDescriptor::kCallCodeObject) {
-    int fp_count = 0;
-    int fp_reg_code = 0;
-    for (size_t idx = 1; idx < callee->InputCount(); ++idx) {
-      LinkageLocation loc = callee->GetInputLocation(idx);
-      if (loc.IsRegister() && IsFloatingPoint(loc.GetType().representation())) {
-        ++fp_count;
-        fp_reg_code = loc.AsRegister();
-      }
-    }
-    CHECK_LE(fp_count, 1);
-    if (fp_count == 1) {
-      CHECK(fp_reg_code == 0 || fp_reg_code == 1);
-      opcode |= AddressingModeField::encode(
-          static_cast<AddressingMode>(1 + fp_reg_code));
-    }
+    opcode |= AddressingModeField::encode(
+        static_cast<AddressingMode>(EncodeWasmFpBuiltinAbi(callee)));
   }
 #endif
 

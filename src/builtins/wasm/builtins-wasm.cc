@@ -554,11 +554,11 @@ void InvokeFunctionCode(MacroAssembler* masm, Register new_target,
   InvokePrologue(masm, w6);
   if (type == InvokeType::kCall) {
     const int return_address = __ PublishReturnAddress();
-    __ CallEntryFast(kJavaScriptCallCodeStartRegister);
+    __ CallEntryFast(kJavaScriptCallCodeStartRegister, /*js_call=*/true);
     __ BindReturnAddress(return_address);
     __ PopResultToRegister(kReturnRegister0);
   } else {
-    __ TailCallEntryFast(kJavaScriptCallCodeStartRegister);
+    __ TailCallEntryFast(kJavaScriptCallCodeStartRegister, /*js_call=*/true);
   }
 }
 
@@ -1186,9 +1186,17 @@ void Builtins::Generate_InterpreterEntryTrampoline(
   __ End();
 
   __ Prologue();
-  __ PushWord(kInterpreterBytecodeArrayRegister);
-  __ Push(Smi::FromInt(BytecodeArray::kHeaderSize - kHeapObjectTag));
-  __ PushWord(feedback_vector);
+  __ PushRegisterLocal(kStackPointerRegister);
+  __ I32Const(3 * kSystemPointerSize);
+  __ emit_op(WasmByte::kI32Sub);
+  __ TeeRegisterLocal(w15);
+  __ PopResultToRegister(kStackPointerRegister);
+  __ StoreWord(w15, 2 * kSystemPointerSize, kInterpreterBytecodeArrayRegister);
+  __ PushRegisterLocal(w15);
+  __ I32Const(
+      static_cast<int32_t>(Smi::FromInt(BytecodeArray::kHeaderSize - kHeapObjectTag).ptr()));
+  __ MemOp(WasmByte::kI32Store, 2, kSystemPointerSize);
+  __ StoreWord(w15, 0, feedback_vector);
 
   __ LoadWord(w5, kInterpreterBytecodeArrayRegister,
               offsetof(BytecodeArray, frame_size_) - kHeapObjectTag);
@@ -1196,7 +1204,7 @@ void Builtins::Generate_InterpreterEntryTrampoline(
           offsetof(BytecodeArray, max_arguments_) - kHeapObjectTag,
           WasmByte::kI32Load16U, 1);
   CalcScaledAddress(masm, w7, w5, w7, kSystemPointerSizeLog2);
-  __ Sub(w7, kStackPointerRegister, w7);
+  __ Sub(w7, w15, w7);
   LoadIsolateField(masm, w14, IsolateFieldId::kRealJsLimit);
   TestCondition(masm, w7, WasmByte::kI32LtU, w14);
   __ PushHostStackAvailable();
@@ -1700,14 +1708,19 @@ void Builtins::Generate_BaselineOutOfLinePrologue(MacroAssembler* masm) {
   __ Store(scratch, offsetof(SharedFunctionInfo, age_) - kHeapObjectTag, w14,
            WasmByte::kI32Store16, 1);
 
-  __ PushWord(callee_context);
-  __ PushWord(closure);
-  __ PushWord(argc);
-  __ PushWord(bytecode_array);
-  __ PushWord(feedback_cell);
-  __ PushWord(feedback_vector);
+  __ PushRegisterLocal(kStackPointerRegister);
+  __ I32Const(6 * kSystemPointerSize);
+  __ emit_op(WasmByte::kI32Sub);
+  __ TeeRegisterLocal(w15);
+  __ PopResultToRegister(kStackPointerRegister);
+  __ StoreWord(w15, 5 * kSystemPointerSize, callee_context);
+  __ StoreWord(w15, 4 * kSystemPointerSize, closure);
+  __ StoreWord(w15, 3 * kSystemPointerSize, argc);
+  __ StoreWord(w15, 2 * kSystemPointerSize, bytecode_array);
+  __ StoreWord(w15, kSystemPointerSize, feedback_cell);
+  __ StoreWord(w15, 0, feedback_vector);
 
-  __ Sub(scratch, kStackPointerRegister, frame_size);
+  __ Sub(scratch, w15, frame_size);
   LoadIsolateField(masm, w14, IsolateFieldId::kJsLimit);
   TestCondition(masm, scratch, WasmByte::kI32LtU, w14);
   __ PushHostStackAvailable();

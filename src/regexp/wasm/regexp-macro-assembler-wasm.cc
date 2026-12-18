@@ -45,6 +45,7 @@ void RegExpMacroAssemblerWasm::AbortedCodeGeneration() {
   start_label_.Unuse();
   success_label_.Unuse();
   backtrack_label_.Unuse();
+  backtrack_preempt_label_.Unuse();
   exit_label_.Unuse();
   return_w0_label_.Unuse();
   exit_with_exception_label_.Unuse();
@@ -105,31 +106,53 @@ void RegExpMacroAssemblerWasm::AdvanceRegister(int reg, int by) {
   }
 }
 
-void RegExpMacroAssemblerWasm::Backtrack() {
-  CheckPreemption();
-  if (has_backtrack_limit()) {
-    __ LoadWord(w0, frame_pointer(), kBacktrackCountOffset);
-    __ AddImm(w0, w0, 1);
-    __ StoreWord(frame_pointer(), kBacktrackCountOffset, w0);
-    PushCompare(w0, static_cast<int32_t>(backtrack_limit()), WasmByte::kI32Eq);
-    __ RecordBranchHint(false);
-    __ If();
-    if (can_fallback()) {
-      __ jmp(&fallback_label_);
-    } else {
-      Fail();
-    }
-    __ End();
+void RegExpMacroAssemblerWasm::EmitBacktrackLimitCheck() {
+  __ LoadWord(w0, frame_pointer(), kBacktrackCountOffset);
+  __ AddImm(w0, w0, 1);
+  __ StoreWord(frame_pointer(), kBacktrackCountOffset, w0);
+  PushCompare(w0, static_cast<int32_t>(backtrack_limit()), WasmByte::kI32Eq);
+  __ RecordBranchHint(false);
+  __ If();
+  if (can_fallback()) {
+    __ jmp(&fallback_label_);
+  } else {
+    Fail();
   }
-  Pop(w0);
-  __ PushRegisterLocal(w0);
+  __ End();
+}
+
+void RegExpMacroAssemblerWasm::EmitBacktrackFastPath() {
+  // Check preemption; route the cold stack-guard slow path to a single shared
+  // label instead of duplicating CallCheckStackGuardState at every backtrack.
+  __ PushRegisterLocal(kStackPointerRegister);
+  __ PointerConstRelocated(
+      ExternalReference::address_of_jslimit(isolate()).address(),
+      RelocInfo::EXTERNAL_REFERENCE);
+  __ PointerLoad(0);
+  __ PointerToI32();
+  __ emit_op(WasmByte::kI32LeU);
+  __ BranchIfUnlikely(&backtrack_preempt_label_);
+  if (has_backtrack_limit()) {
+    EmitBacktrackLimitCheck();
+  }
+  __ PushRegisterLocal(backtrack_stackpointer());
+  __ MemOp(WasmByte::kI32Load, 2, 0);
+  __ AddPointerImm(backtrack_stackpointer(), backtrack_stackpointer(),
+                   kSystemPointerSize);
   __ JumpToDispatchSegment();
 }
+
+void RegExpMacroAssemblerWasm::Backtrack() { EmitBacktrackFastPath(); }
 
 void RegExpMacroAssemblerWasm::Bind(Label* label) { __ bind(label); }
 
 void RegExpMacroAssemblerWasm::CheckCharacter(uint32_t c, Label* on_equal) {
-  PushCompare(current_character(), static_cast<int32_t>(c), WasmByte::kI32Eq);
+  if (c == 0) {
+    __ PushRegisterLocal(current_character());
+    __ emit_op(WasmByte::kI32Eqz);
+  } else {
+    PushCompare(current_character(), static_cast<int32_t>(c), WasmByte::kI32Eq);
+  }
   BranchOrBacktrack(on_equal);
 }
 
@@ -140,17 +163,29 @@ void RegExpMacroAssemblerWasm::CheckCharacterGT(base::uc16 limit,
 }
 
 void RegExpMacroAssemblerWasm::CheckAtStart(int cp_offset, Label* on_at_start) {
-  __ LoadWord(w1, frame_pointer(), kStringStartMinusOneOffset);
-  __ AddImm(w0, current_input_offset(), -char_size() + cp_offset * char_size());
-  PushCompare(w0, w1, WasmByte::kI32Eq);
+  __ PushRegisterLocal(current_input_offset());
+  const int32_t delta = -char_size() + cp_offset * char_size();
+  if (delta != 0) {
+    __ I32Const(delta);
+    __ emit_op(WasmByte::kI32Add);
+  }
+  __ MemOp(WasmByte::kI32Load, 2,
+           __ PushAddress(frame_pointer(), kStringStartMinusOneOffset));
+  __ emit_op(WasmByte::kI32Eq);
   BranchOrBacktrack(on_at_start);
 }
 
 void RegExpMacroAssemblerWasm::CheckNotAtStart(int cp_offset,
                                                Label* on_not_at_start) {
-  __ LoadWord(w1, frame_pointer(), kStringStartMinusOneOffset);
-  __ AddImm(w0, current_input_offset(), -char_size() + cp_offset * char_size());
-  PushCompare(w0, w1, WasmByte::kI32Ne);
+  __ PushRegisterLocal(current_input_offset());
+  const int32_t delta = -char_size() + cp_offset * char_size();
+  if (delta != 0) {
+    __ I32Const(delta);
+    __ emit_op(WasmByte::kI32Add);
+  }
+  __ MemOp(WasmByte::kI32Load, 2,
+           __ PushAddress(frame_pointer(), kStringStartMinusOneOffset));
+  __ emit_op(WasmByte::kI32Ne);
   BranchOrBacktrack(on_not_at_start);
 }
 
@@ -161,25 +196,25 @@ void RegExpMacroAssemblerWasm::CheckCharacterLT(base::uc16 limit,
 }
 
 void RegExpMacroAssemblerWasm::CheckFixedLengthLoop(Label* on_equal) {
-  __ LoadWord(w0, backtrack_stackpointer(), 0);
-  PushCompare(current_input_offset(), w0, WasmByte::kI32Eq);
+  __ PushRegisterLocal(current_input_offset());
+  __ PushRegisterLocal(backtrack_stackpointer());
+  __ MemOp(WasmByte::kI32Load, 2, 0);
+  __ emit_op(WasmByte::kI32Eq);
   __ If();
   __ AddPointerImm(backtrack_stackpointer(), backtrack_stackpointer(),
                    kSystemPointerSize);
+  GoTo(on_equal);
   __ End();
-  PushCompare(current_input_offset(), w0, WasmByte::kI32Eq);
-  BranchOrBacktrack(on_equal);
 }
 
 void RegExpMacroAssemblerWasm::CheckNotBackReferenceIgnoreCase(
     int start_reg, bool read_backward, bool unicode, Label* on_no_match) {
-  Label fallthrough;
   LoadRegister(w0, start_reg);
   LoadRegister(w1, start_reg + 1);
   __ Sub(w1, w1, w0);
 
-  PushCompare(w1, 0, WasmByte::kI32Eq);
-  __ BranchIf(&fallthrough);
+  PushCompare(w1, 0, WasmByte::kI32Ne);
+  __ If();
 
   if (read_backward) {
     __ LoadWord(w3, frame_pointer(), kStringStartMinusOneOffset);
@@ -262,20 +297,18 @@ void RegExpMacroAssemblerWasm::CheckNotBackReferenceIgnoreCase(
     }
   }
 
-  __ bind(&fallthrough);
+  __ End();
 }
 
 void RegExpMacroAssemblerWasm::CheckNotBackReference(int start_reg,
                                                      bool read_backward,
                                                      Label* on_no_match) {
-  Label fallthrough;
-
   LoadRegister(w0, start_reg);
   LoadRegister(w1, start_reg + 1);
   __ Sub(w1, w1, w0);
 
-  PushCompare(w1, 0, WasmByte::kI32Eq);
-  __ BranchIf(&fallthrough);
+  PushCompare(w1, 0, WasmByte::kI32Ne);
+  __ If();
 
   if (read_backward) {
     __ LoadWord(w3, frame_pointer(), kStringStartMinusOneOffset);
@@ -316,53 +349,83 @@ void RegExpMacroAssemblerWasm::CheckNotBackReference(int start_reg,
     __ Sub(current_input_offset(), current_input_offset(), w1);
   }
 
-  __ bind(&fallthrough);
+  __ End();
 }
 
 void RegExpMacroAssemblerWasm::CheckNotCharacter(unsigned c,
                                                  Label* on_not_equal) {
-  PushCompare(current_character(), static_cast<int32_t>(c), WasmByte::kI32Ne);
+  if (c == 0) {
+    __ PushRegisterLocal(current_character());
+  } else {
+    PushCompare(current_character(), static_cast<int32_t>(c), WasmByte::kI32Ne);
+  }
   BranchOrBacktrack(on_not_equal);
 }
 
 void RegExpMacroAssemblerWasm::CheckCharacterAfterAnd(uint32_t c, uint32_t mask,
                                                       Label* on_equal) {
-  BinopImm(w0, current_character(), static_cast<int32_t>(mask),
-           WasmByte::kI32And);
-  PushCompare(w0, static_cast<int32_t>(c), WasmByte::kI32Eq);
+  __ PushRegisterLocal(current_character());
+  __ I32Const(static_cast<int32_t>(mask));
+  __ emit_op(WasmByte::kI32And);
+  if (c == 0) {
+    __ emit_op(WasmByte::kI32Eqz);
+  } else {
+    __ I32Const(static_cast<int32_t>(c));
+    __ emit_op(WasmByte::kI32Eq);
+  }
   BranchOrBacktrack(on_equal);
 }
 
 void RegExpMacroAssemblerWasm::CheckNotCharacterAfterAnd(unsigned c,
                                                          unsigned mask,
                                                          Label* on_not_equal) {
-  BinopImm(w0, current_character(), static_cast<int32_t>(mask),
-           WasmByte::kI32And);
-  PushCompare(w0, static_cast<int32_t>(c), WasmByte::kI32Ne);
+  __ PushRegisterLocal(current_character());
+  __ I32Const(static_cast<int32_t>(mask));
+  __ emit_op(WasmByte::kI32And);
+  if (c != 0) {
+    __ I32Const(static_cast<int32_t>(c));
+    __ emit_op(WasmByte::kI32Ne);
+  }
   BranchOrBacktrack(on_not_equal);
 }
 
 void RegExpMacroAssemblerWasm::CheckNotCharacterAfterMinusAnd(
     base::uc16 c, base::uc16 minus, base::uc16 mask, Label* on_not_equal) {
   DCHECK_GT(String::kMaxUtf16CodeUnit, minus);
-  __ SubImm(w0, current_character(), minus);
-  BinopImm(w0, w0, mask, WasmByte::kI32And);
-  PushCompare(w0, c, WasmByte::kI32Ne);
+  __ PushRegisterLocal(current_character());
+  __ I32Const(minus);
+  __ emit_op(WasmByte::kI32Sub);
+  __ I32Const(mask);
+  __ emit_op(WasmByte::kI32And);
+  if (c != 0) {
+    __ I32Const(c);
+    __ emit_op(WasmByte::kI32Ne);
+  }
   BranchOrBacktrack(on_not_equal);
 }
 
 void RegExpMacroAssemblerWasm::CheckCharacterInRange(base::uc16 from,
                                                      base::uc16 to,
                                                      Label* on_in_range) {
-  __ SubImm(w0, current_character(), from);
-  PushCompare(w0, to - from, WasmByte::kI32LeU);
+  __ PushRegisterLocal(current_character());
+  if (from != 0) {
+    __ I32Const(from);
+    __ emit_op(WasmByte::kI32Sub);
+  }
+  __ I32Const(to - from);
+  __ emit_op(WasmByte::kI32LeU);
   BranchOrBacktrack(on_in_range);
 }
 
 void RegExpMacroAssemblerWasm::CheckCharacterNotInRange(
     base::uc16 from, base::uc16 to, Label* on_not_in_range) {
-  __ SubImm(w0, current_character(), from);
-  PushCompare(w0, to - from, WasmByte::kI32GtU);
+  __ PushRegisterLocal(current_character());
+  if (from != 0) {
+    __ I32Const(from);
+    __ emit_op(WasmByte::kI32Sub);
+  }
+  __ I32Const(to - from);
+  __ emit_op(WasmByte::kI32GtU);
   BranchOrBacktrack(on_not_in_range);
 }
 
@@ -377,7 +440,7 @@ void RegExpMacroAssemblerWasm::CallIsCharacterInRangeArray(
 bool RegExpMacroAssemblerWasm::CheckCharacterInRangeArray(
     const ZoneList<CharacterRange>* ranges, Label* on_in_range) {
   CallIsCharacterInRangeArray(ranges);
-  PushCompare(w0, 0, WasmByte::kI32Ne);
+  __ PushRegisterLocal(w0);
   BranchOrBacktrack(on_in_range);
   return true;
 }
@@ -385,23 +448,26 @@ bool RegExpMacroAssemblerWasm::CheckCharacterInRangeArray(
 bool RegExpMacroAssemblerWasm::CheckCharacterNotInRangeArray(
     const ZoneList<CharacterRange>* ranges, Label* on_not_in_range) {
   CallIsCharacterInRangeArray(ranges);
-  PushCompare(w0, 0, WasmByte::kI32Eq);
+  __ PushRegisterLocal(w0);
+  __ emit_op(WasmByte::kI32Eqz);
   BranchOrBacktrack(on_not_in_range);
   return true;
 }
 
 void RegExpMacroAssemblerWasm::CheckBitInTable(Handle<ByteArray> table,
                                                Label* on_bit_set) {
-  __ Move(w0, table);
+  DCHECK(!masm_->options().isolate_independent_code);
+  __ PushConstantPoolObject(table);
+  __ PointerToI32();
+  __ PushRegisterLocal(current_character());
   if (mode() != LATIN1 || kTableMask != String::kMaxOneByteCharCode) {
-    BinopImm(w1, current_character(), kTableSize - 1, WasmByte::kI32And);
-    __ Add(w0, w0, w1);
-  } else {
-    __ Add(w0, w0, current_character());
+    __ I32Const(kTableSize - 1);
+    __ emit_op(WasmByte::kI32And);
   }
-  __ Load(w0, w0, OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag,
-          WasmByte::kI32Load8U, 0);
-  PushCompare(w0, 0, WasmByte::kI32Ne);
+  __ emit_op(WasmByte::kI32Add);
+  static_assert(OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag >= 0);
+  __ MemOp(WasmByte::kI32Load8U, 0,
+           OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag);
   BranchOrBacktrack(on_bit_set);
 }
 
@@ -410,10 +476,13 @@ namespace {
 constexpr uint32_t kSimdI8x16Swizzle = 0x100;  // i8x16.relaxed_swizzle (indices guaranteed in 0..15)
 constexpr uint32_t kSimdI8x16Splat = 0x0f;
 constexpr uint32_t kSimdI16x8Splat = 0x10;
+constexpr uint32_t kSimdI32x4Splat = 0x11;
 constexpr uint32_t kSimdI8x16Eq = 0x23;
 constexpr uint32_t kSimdI16x8Eq = 0x2d;
+constexpr uint32_t kSimdI32x4Eq = 0x37;
 constexpr uint32_t kSimdV128And = 0x4e;
 constexpr uint32_t kSimdV128Or = 0x50;
+constexpr uint32_t kSimdV128AnyTrue = 0x53;
 constexpr uint32_t kSimdI8x16Bitmask = 0x64;
 constexpr uint32_t kSimdI8x16ShrU = 0x6d;
 
@@ -423,27 +492,54 @@ bool RegExpMacroAssemblerWasm::SkipUntilBitInTableUseSimd(int advance_by) {
   return v8_flags.regexp_simd && advance_by * char_size() == 1;
 }
 
-void RegExpMacroAssemblerWasm::SkipUntilBitInTable(
+void RegExpMacroAssemblerWasm::EmitSkipUntilBitInTableCore(
     int cp_offset, Handle<ByteArray> table, Handle<ByteArray> nibble_table,
     int advance_by, int bounds_check_offset, Label* on_match,
-    Label* on_no_match) {
-  __ Move(w2, table);
-  __ AddImm(w2, w2, OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag);
+    Label* on_no_match, std::optional<uint32_t> exit_block_depth,
+    bool tables_hoisted) {
   const int check_offset = bounds_check_offset == kDefaultBoundsCheckOffset
                                ? CalculateBoundsCheckOffset(cp_offset, 1)
                                : bounds_check_offset;
-  if (check_offset < 0) {
-    __ LoadWord(w3, frame_pointer(), kStringStartMinusOneOffset);
+  if (!tables_hoisted) {
+    __ Move(w2, table);
+    __ AddImm(w2, w2, OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag);
+    if (check_offset < 0) {
+      __ LoadWord(w3, frame_pointer(), kStringStartMinusOneOffset);
+    }
   }
+  auto branch_on_no_match = [&]() {
+    if (exit_block_depth.has_value()) {
+      __ BrIf(masm_->control_depth() - *exit_block_depth);
+    } else {
+      BranchOrBacktrack(on_no_match);
+    }
+  };
+  auto branch_on_match = [&]() {
+    if (exit_block_depth.has_value()) {
+      __ BrIf(masm_->control_depth() - *exit_block_depth);
+    } else {
+      BranchOrBacktrack(on_match);
+    }
+  };
+  auto goto_on_match = [&]() {
+    if (exit_block_depth.has_value()) {
+      __ Br(masm_->control_depth() - *exit_block_depth);
+    } else {
+      GoTo(on_match);
+    }
+  };
   auto emit_scalar_step = [&]() {
     if (check_offset >= 0) {
       PushCompare(current_input_offset(), -check_offset * char_size(),
                   WasmByte::kI32GeS);
     } else {
-      __ AddImm(w0, current_input_offset(), check_offset * char_size());
-      PushCompare(w0, w3, WasmByte::kI32LeS);
+      __ PushRegisterLocal(current_input_offset());
+      __ I32Const(check_offset * char_size());
+      __ emit_op(WasmByte::kI32Add);
+      __ PushRegisterLocal(w3);
+      __ emit_op(WasmByte::kI32LeS);
     }
-    BranchOrBacktrack(on_no_match);
+    branch_on_no_match();
     LoadCurrentCharacterUnchecked(cp_offset, 1);
     __ PushRegisterLocal(w2);
     __ PushRegisterLocal(current_character());
@@ -453,7 +549,7 @@ void RegExpMacroAssemblerWasm::SkipUntilBitInTable(
     }
     __ emit_op(WasmByte::kI32Add);
     __ MemOp(WasmByte::kI32Load8U, 0, 0);
-    BranchOrBacktrack(on_match);
+    branch_on_match();
     AdvanceCurrentPosition(advance_by);
   };
 
@@ -522,7 +618,7 @@ void RegExpMacroAssemblerWasm::SkipUntilBitInTable(
     __ emit_op(WasmByte::kI32Ctz);
     __ emit_op(WasmByte::kI32Add);
     __ PopResultToRegister(current_input_offset());
-    GoTo(on_match);
+    goto_on_match();
     __ End();
 
     AdvanceCurrentPosition(kVectorSize);
@@ -534,6 +630,38 @@ void RegExpMacroAssemblerWasm::SkipUntilBitInTable(
 
   __ Loop();
   emit_scalar_step();
+  __ Br(0);
+  __ End();
+}
+
+void RegExpMacroAssemblerWasm::SkipUntilBitInTable(
+    int cp_offset, Handle<ByteArray> table, Handle<ByteArray> nibble_table,
+    int advance_by, int bounds_check_offset, Label* on_match,
+    Label* on_no_match) {
+  EmitSkipUntilBitInTableCore(cp_offset, table, nibble_table, advance_by,
+                              bounds_check_offset, on_match, on_no_match,
+                              std::nullopt, /*tables_hoisted=*/false);
+}
+
+void RegExpMacroAssemblerWasm::SkipUntilChar(int cp_offset, int advance_by,
+                                             unsigned character,
+                                             int bounds_check_offset,
+                                             Label* on_match,
+                                             Label* on_no_match) {
+  auto emit_scalar_check = [&]() {
+    LoadCurrentCharacter(cp_offset, on_no_match, true, 1, bounds_check_offset);
+    CheckCharacter(character, on_match);
+    AdvanceCurrentPosition(advance_by);
+  };
+
+  if (SkipUntilCharUseSimd(advance_by)) {
+    emit_scalar_check();
+    SkipUntilCharSimd(cp_offset, advance_by, character, bounds_check_offset,
+                      on_match, on_no_match);
+  }
+
+  __ Loop();
+  emit_scalar_check();
   __ Br(0);
   __ End();
 }
@@ -552,7 +680,7 @@ void RegExpMacroAssemblerWasm::SkipUntilCharSimd(int cp_offset, int advance_by,
           ? CalculateBoundsCheckOffset(cp_offset, 1)
           : bounds_check_offset;
   if (cp_offset < 0 || base_check_offset < 0) return;
-  if (mode() == LATIN1 && character > String::kMaxOneByteCharCode) return;
+  if (character > char_mask()) return;
 
   static constexpr int kVectorSize = 16;
   const int chars_per_vector = kVectorSize / char_size();
@@ -596,6 +724,30 @@ void RegExpMacroAssemblerWasm::SkipUntilCharSimd(int cp_offset, int advance_by,
   __ End();  // If
 }
 
+void RegExpMacroAssemblerWasm::SkipUntilCharAnd(int cp_offset, int advance_by,
+                                                unsigned character,
+                                                unsigned mask,
+                                                int bounds_check_offset,
+                                                Label* on_match,
+                                                Label* on_no_match) {
+  auto emit_scalar_check = [&]() {
+    LoadCurrentCharacter(cp_offset, on_no_match, true, 1, bounds_check_offset);
+    CheckCharacterAfterAnd(character, mask, on_match);
+    AdvanceCurrentPosition(advance_by);
+  };
+
+  if (SkipUntilCharAndUseSimd(advance_by)) {
+    emit_scalar_check();
+    SkipUntilCharAndSimd(cp_offset, advance_by, character, mask,
+                         bounds_check_offset, on_match, on_no_match);
+  }
+
+  __ Loop();
+  emit_scalar_check();
+  __ Br(0);
+  __ End();
+}
+
 bool RegExpMacroAssemblerWasm::SkipUntilCharAndUseSimd(int advance_by) {
   return v8_flags.regexp_simd && advance_by == 1;
 }
@@ -608,7 +760,7 @@ void RegExpMacroAssemblerWasm::SkipUntilCharAndSimd(
           ? CalculateBoundsCheckOffset(cp_offset, 1)
           : bounds_check_offset;
   if (cp_offset < 0 || base_check_offset < 0) return;
-  if (mode() == LATIN1 && character > String::kMaxOneByteCharCode) return;
+  if (character > char_mask()) return;
 
   static constexpr int kVectorSize = 16;
   const int chars_per_vector = kVectorSize / char_size();
@@ -657,6 +809,28 @@ void RegExpMacroAssemblerWasm::SkipUntilCharAndSimd(
   __ End();  // If
 }
 
+void RegExpMacroAssemblerWasm::SkipUntilCharOrChar(
+    int cp_offset, int advance_by, unsigned char1, unsigned char2,
+    int bounds_check_offset, Label* on_match, Label* on_no_match) {
+  auto emit_scalar_check = [&]() {
+    LoadCurrentCharacter(cp_offset, on_no_match, true, 1, bounds_check_offset);
+    CheckCharacter(char1, on_match);
+    CheckCharacter(char2, on_match);
+    AdvanceCurrentPosition(advance_by);
+  };
+
+  if (SkipUntilCharOrCharUseSimd(advance_by)) {
+    emit_scalar_check();
+    SkipUntilCharOrCharSimd(cp_offset, advance_by, char1, char2,
+                            bounds_check_offset, on_match, on_no_match);
+  }
+
+  __ Loop();
+  emit_scalar_check();
+  __ Br(0);
+  __ End();
+}
+
 bool RegExpMacroAssemblerWasm::SkipUntilCharOrCharUseSimd(int advance_by) {
   return v8_flags.regexp_simd && advance_by == 1;
 }
@@ -669,10 +843,7 @@ void RegExpMacroAssemblerWasm::SkipUntilCharOrCharSimd(
           ? CalculateBoundsCheckOffset(cp_offset, 1)
           : bounds_check_offset;
   if (cp_offset < 0 || base_check_offset < 0) return;
-  if (mode() == LATIN1 && (char1 > String::kMaxOneByteCharCode ||
-                           char2 > String::kMaxOneByteCharCode)) {
-    return;
-  }
+  if (char1 > char_mask() || char2 > char_mask()) return;
 
   static constexpr int kVectorSize = 16;
   const int chars_per_vector = kVectorSize / char_size();
@@ -726,61 +897,290 @@ void RegExpMacroAssemblerWasm::SkipUntilCharOrCharSimd(
   __ End();  // If
 }
 
+void RegExpMacroAssemblerWasm::SkipUntilGtOrNotBitInTable(
+    int cp_offset, int advance_by, unsigned character, Handle<ByteArray> table,
+    int bounds_check_offset, Label* on_match, Label* on_no_match) {
+  DCHECK(base::IsInRange(character, std::numeric_limits<base::uc16>::min(),
+                         std::numeric_limits<base::uc16>::max()));
+  // Hoist the table data pointer outside the scalar loop.
+  __ Move(w2, table);
+  __ AddImm(w2, w2, OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag);
+
+  __ Loop();
+  LoadCurrentCharacter(cp_offset, on_no_match, true, 1, bounds_check_offset);
+  CheckCharacterGT(static_cast<base::uc16>(character), on_match);
+  __ PushRegisterLocal(w2);
+  __ PushRegisterLocal(current_character());
+  if (mode() != LATIN1 || kTableMask != String::kMaxOneByteCharCode) {
+    __ I32Const(kTableSize - 1);
+    __ emit_op(WasmByte::kI32And);
+  }
+  __ emit_op(WasmByte::kI32Add);
+  __ MemOp(WasmByte::kI32Load8U, 0, 0);
+  __ emit_op(WasmByte::kI32Eqz);
+  BranchOrBacktrack(on_match);
+  AdvanceCurrentPosition(advance_by);
+  __ Br(0);
+  __ End();
+}
+
+void RegExpMacroAssemblerWasm::SkipUntilOneOfMasked(
+    int cp_offset, int advance_by, unsigned both_chars, unsigned both_mask,
+    int max_offset, unsigned chars1, unsigned mask1, unsigned chars2,
+    unsigned mask2, Label* on_match1, Label* on_match2, Label* on_failure) {
+  auto emit_scalar_step = [&]() {
+    CheckPosition(max_offset, on_failure);
+    LoadCurrentCharacter(cp_offset, on_failure, false, 4);
+    __ PushRegisterLocal(current_character());
+    __ I32Const(static_cast<int32_t>(both_mask));
+    __ emit_op(WasmByte::kI32And);
+    if (both_chars == 0) {
+      __ emit_op(WasmByte::kI32Eqz);
+    } else {
+      __ I32Const(static_cast<int32_t>(both_chars));
+      __ emit_op(WasmByte::kI32Eq);
+    }
+    __ If();
+    CheckCharacterAfterAnd(chars1, mask1, on_match1);
+    CheckCharacterAfterAnd(chars2, mask2, on_match2);
+    __ End();
+    AdvanceCurrentPosition(advance_by);
+  };
+
+  // Guarded LATIN1-only SIMD fast path: loads 4 overlapping 16-byte vectors
+  // at cp_offset+{0,1,2,3} (reading up to lane 15 + 3 = 19 bytes total). When
+  // a candidate matches chars1 or chars2, breaks directly into the scalar loop
+  // at the chunk start so the scalar loop selects the exact lowest offset,
+  // preserves on_match1-before-on_match2 priority, and leaves
+  // current_character() holding the 4-char load at the matched position.
+  if (v8_flags.regexp_simd && mode() == LATIN1 && advance_by == 1 &&
+      cp_offset >= 0 && max_offset >= cp_offset) {
+    // Check the first position in scalar mode to avoid SIMD setup cost on
+    // immediate matches.
+    emit_scalar_step();
+
+    static constexpr int kVectorSize = 16;
+    static constexpr int kCharacterCount = 4;
+    const int simd_check_offset =
+        max_offset + kVectorSize - 1 + kCharacterCount - 1;
+    PushCompare(current_input_offset(), -simd_check_offset, WasmByte::kI32LtS);
+    __ If();
+    auto splat_i32x4 = [&](DoubleRegister dst, unsigned value) {
+      __ I32Const(static_cast<int32_t>(value));
+      __ SimdOp(kSimdI32x4Splat);
+      __ PopResultToSimd128Register(dst);
+    };
+    splat_i32x4(d0, both_mask);
+    splat_i32x4(d1, both_chars);
+    splat_i32x4(d2, mask1);
+    splat_i32x4(d3, chars1);
+    splat_i32x4(d4, mask2);
+    splat_i32x4(d5, chars2);
+
+    const DoubleRegister inputs[4] = {d6, d7, d8, d9};
+    auto push_any_match_4vecs = [&](DoubleRegister chars_vec,
+                                    DoubleRegister mask_vec) {
+      for (int i = 0; i < 4; ++i) {
+        __ PushSimd128RegisterLocal(inputs[i]);
+        __ PushSimd128RegisterLocal(mask_vec);
+        __ SimdOp(kSimdV128And);
+        __ PushSimd128RegisterLocal(chars_vec);
+        __ SimdOp(kSimdI32x4Eq);
+        if (i > 0) {
+          __ SimdOp(kSimdV128Or);
+        }
+      }
+      __ SimdOp(kSimdV128AnyTrue);
+    };
+
+    __ Block();  // Exit target from SIMD loop directly into scalar loop.
+    __ Loop();
+    __ Add(w0, end_of_input_address(), current_input_offset());
+    for (int i = 0; i < 4; ++i) {
+      __ PushRegisterLocal(w0);
+      __ SimdMemOp(Assembler::kSimd128LoadOpcode, 0,
+                   static_cast<uint32_t>(cp_offset + i));
+      __ PopResultToSimd128Register(inputs[i]);
+    }
+    push_any_match_4vecs(d1, d0);  // both_chars, both_mask
+    __ RecordBranchHint(false);
+    __ If();
+    push_any_match_4vecs(d3, d2);  // chars1, mask1
+    __ BrIf(2);
+    push_any_match_4vecs(d5, d4);  // chars2, mask2
+    __ BrIf(2);
+    __ End();  // If (both_chars candidate)
+
+    AdvanceCurrentPosition(kVectorSize);
+    PushCompare(current_input_offset(), -simd_check_offset, WasmByte::kI32LtS);
+    __ BrIf(0);
+    __ End();  // Loop
+    __ End();  // Block
+    __ End();  // If
+  }
+
+  __ Loop();
+  emit_scalar_step();
+  __ Br(0);
+  __ End();
+}
+
+void RegExpMacroAssemblerWasm::SkipUntilOneOfMasked3(
+    const SkipUntilOneOfMasked3Args& args) {
+  // Hoist bc0's table data pointer (and string start if negative offset)
+  // outside the outer retry loop.
+  __ Move(w2, args.bc0_table);
+  __ AddImm(w2, w2, OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag);
+  if (args.bc0_cp_offset < 0) {
+    __ LoadWord(w3, frame_pointer(), kStringStartMinusOneOffset);
+  }
+
+  const int bc4_check =
+      args.bc4_bounds_check_offset == kDefaultBoundsCheckOffset
+          ? CalculateBoundsCheckOffset(args.bc4_cp_offset, 4)
+          : args.bc4_bounds_check_offset;
+  DCHECK_IMPLIES(args.bc4_bounds_check_offset < 0,
+                 args.bc4_bounds_check_offset == kDefaultBoundsCheckOffset ||
+                     args.bc4_bounds_check_offset == args.bc4_cp_offset);
+  CHECK(base::IsInRange(args.bc4_cp_offset, kMinCPOffset, kMaxCPOffset));
+  DCHECK_LE(args.bc4_cp_offset, bc4_check);
+
+  __ Loop();  // bc0_skip_until_bit_in_table
+  {
+    __ Block();  // bc1_load_4_current_chars (both bc0 match & no_match land here)
+    const uint32_t bc0_exit_depth = masm_->control_depth();
+    EmitSkipUntilBitInTableCore(
+        args.bc0_cp_offset, args.bc0_table, args.bc0_nibble_table,
+        args.bc0_advance_by, args.bc0_cp_offset, nullptr, nullptr,
+        bc0_exit_depth, /*tables_hoisted=*/true);
+    __ End();  // Block
+
+    // bc1: Load 4 chars; exit to bc1_on_failure if out of bounds.
+    LoadCurrentCharacter(args.bc1_cp_offset, args.bc1_on_failure, true, 4,
+                         args.bc1_bounds_check_offset);
+
+    // bc2: If (current_character & bc2_mask) == bc2_characters, run bc4..bc7.
+    __ PushRegisterLocal(current_character());
+    __ I32Const(static_cast<int32_t>(args.bc2_mask));
+    __ emit_op(WasmByte::kI32And);
+    if (args.bc2_characters == 0) {
+      __ emit_op(WasmByte::kI32Eqz);
+    } else {
+      __ I32Const(static_cast<int32_t>(args.bc2_characters));
+      __ emit_op(WasmByte::kI32Eq);
+    }
+    __ If();  // bc4_load_4_current_chars
+    {
+      PushOutsideInputCondition(bc4_check);
+      __ BrIf(0);  // -> bc3_advance_cp_and_goto
+      LoadCurrentCharacterUnchecked(args.bc4_cp_offset, 4);
+
+      CheckCharacterAfterAnd(args.bc5_characters, args.bc5_mask,
+                             args.bc5_on_equal);
+      CheckCharacterAfterAnd(args.bc6_characters, args.bc6_mask,
+                             args.bc6_on_equal);
+      __ PushRegisterLocal(current_character());
+      __ I32Const(static_cast<int32_t>(args.bc7_mask));
+      __ emit_op(WasmByte::kI32And);
+      if (args.bc7_characters != 0) {
+        __ I32Const(static_cast<int32_t>(args.bc7_characters));
+        __ emit_op(WasmByte::kI32Ne);
+      }
+      __ BrIf(0);  // -> bc3_advance_cp_and_goto
+      GoTo(args.fallthrough_jump_target);
+    }
+    __ End();  // If
+
+    // bc3_advance_cp_and_goto
+    AdvanceCurrentPosition(args.bc3_by);
+    __ Br(0);
+  }
+  __ End();  // Loop
+}
+
 void RegExpMacroAssemblerWasm::CheckSpecialClassRanges(
     StandardCharacterSet type, Label* on_no_match) {
   DCHECK(CanOptimizeSpecialClassRanges(type));
   switch (type) {
     case StandardCharacterSet::kWhitespace: {
       DCHECK_EQ(mode(), LATIN1);
-      Label success;
+      __ Block();
       PushCompare(current_character(), ' ', WasmByte::kI32Eq);
-      __ BranchIf(&success);
-      __ SubImm(w0, current_character(), '\t');
-      PushCompare(w0, '\r' - '\t', WasmByte::kI32LeU);
-      __ BranchIf(&success);
+      __ BrIf(0);
+      __ PushRegisterLocal(current_character());
+      __ I32Const('\t');
+      __ emit_op(WasmByte::kI32Sub);
+      __ TeeRegisterLocal(w0);
+      __ I32Const('\r' - '\t');
+      __ emit_op(WasmByte::kI32LeU);
+      __ BrIf(0);
       PushCompare(w0, 0x00A0 - '\t', WasmByte::kI32Ne);
       BranchOrBacktrack(on_no_match);
-      __ bind(&success);
+      __ End();
       break;
     }
     case StandardCharacterSet::kNotWhitespace:
       UNREACHABLE();
     case StandardCharacterSet::kDigit:
-      __ SubImm(w0, current_character(), '0');
-      PushCompare(w0, '9' - '0', WasmByte::kI32GtU);
+      __ PushRegisterLocal(current_character());
+      __ I32Const('0');
+      __ emit_op(WasmByte::kI32Sub);
+      __ I32Const('9' - '0');
+      __ emit_op(WasmByte::kI32GtU);
       BranchOrBacktrack(on_no_match);
       break;
     case StandardCharacterSet::kNotDigit:
-      __ SubImm(w0, current_character(), '0');
-      PushCompare(w0, '9' - '0', WasmByte::kI32LeU);
+      __ PushRegisterLocal(current_character());
+      __ I32Const('0');
+      __ emit_op(WasmByte::kI32Sub);
+      __ I32Const('9' - '0');
+      __ emit_op(WasmByte::kI32LeU);
       BranchOrBacktrack(on_no_match);
       break;
     case StandardCharacterSet::kNotLineTerminator: {
-      BinopImm(w0, current_character(), 0x01, WasmByte::kI32Xor);
-      __ SubImm(w0, w0, 0x0B);
-      PushCompare(w0, 0x0C - 0x0B, WasmByte::kI32LeU);
+      __ PushRegisterLocal(current_character());
+      __ I32Const(0x01);
+      __ emit_op(WasmByte::kI32Xor);
+      __ I32Const(0x0B);
+      __ emit_op(WasmByte::kI32Sub);
+      if (mode() == UC16) {
+        __ TeeRegisterLocal(w0);
+      }
+      __ I32Const(0x0C - 0x0B);
+      __ emit_op(WasmByte::kI32LeU);
       BranchOrBacktrack(on_no_match);
       if (mode() == UC16) {
-        __ SubImm(w0, w0, 0x2028 - 0x0B);
-        PushCompare(w0, 1, WasmByte::kI32LeU);
+        __ PushRegisterLocal(w0);
+        __ I32Const(0x2028 - 0x0B);
+        __ emit_op(WasmByte::kI32Sub);
+        __ I32Const(1);
+        __ emit_op(WasmByte::kI32LeU);
         BranchOrBacktrack(on_no_match);
       }
       break;
     }
     case StandardCharacterSet::kLineTerminator: {
-      BinopImm(w0, current_character(), 0x01, WasmByte::kI32Xor);
-      __ SubImm(w0, w0, 0x0B);
+      __ PushRegisterLocal(current_character());
+      __ I32Const(0x01);
+      __ emit_op(WasmByte::kI32Xor);
+      __ I32Const(0x0B);
+      __ emit_op(WasmByte::kI32Sub);
       if (mode() == LATIN1) {
-        PushCompare(w0, 0x0C - 0x0B, WasmByte::kI32GtU);
+        __ I32Const(0x0C - 0x0B);
+        __ emit_op(WasmByte::kI32GtU);
         BranchOrBacktrack(on_no_match);
       } else {
-        Label done;
-        PushCompare(w0, 0x0C - 0x0B, WasmByte::kI32LeU);
-        __ BranchIf(&done);
-        __ SubImm(w0, w0, 0x2028 - 0x0B);
-        PushCompare(w0, 1, WasmByte::kI32GtU);
+        __ TeeRegisterLocal(w0);
+        __ I32Const(0x0C - 0x0B);
+        __ emit_op(WasmByte::kI32GtU);
+        __ If();
+        __ PushRegisterLocal(w0);
+        __ I32Const(0x2028 - 0x0B);
+        __ emit_op(WasmByte::kI32Sub);
+        __ I32Const(1);
+        __ emit_op(WasmByte::kI32GtU);
         BranchOrBacktrack(on_no_match);
-        __ bind(&done);
+        __ End();
       }
       break;
     }
@@ -801,10 +1201,9 @@ void RegExpMacroAssemblerWasm::CheckSpecialClassRanges(
       break;
     }
     case StandardCharacterSet::kNotWord: {
-      Label done;
       if (mode() != LATIN1) {
-        PushCompare(current_character(), 'z', WasmByte::kI32GtU);
-        __ BranchIf(&done);
+        PushCompare(current_character(), 'z', WasmByte::kI32LeU);
+        __ If();
       }
       __ PointerConstRelocated(
           ExternalReference::re_word_character_map().address(),
@@ -815,7 +1214,7 @@ void RegExpMacroAssemblerWasm::CheckSpecialClassRanges(
       __ MemOp(WasmByte::kI32Load8U, 0, 0);
       BranchOrBacktrack(on_no_match);
       if (mode() != LATIN1) {
-        __ bind(&done);
+        __ End();
       }
       break;
     }
@@ -914,7 +1313,6 @@ DirectHandle<HeapObject> RegExpMacroAssemblerWasm::GetCode(
   PushRegExpBasePointer(backtrack_stackpointer(), w1);
 
   {
-    Label stack_limit_hit, stack_ok;
     const int extra_space_for_variables = num_registers_ * kSystemPointerSize;
 
     __ LoadAddress(w0, ExternalReference::address_of_jslimit(isolate()));
@@ -923,21 +1321,25 @@ DirectHandle<HeapObject> RegExpMacroAssemblerWasm::GetCode(
     __ PushHostStackAvailable();
     __ emit_op(WasmByte::kI32Eqz);
     __ emit_op(WasmByte::kI32Or);
-    __ BranchIf(&stack_limit_hit);
-    __ Sub(w0, kStackPointerRegister, w0);
-    PushCompare(w0, extra_space_for_variables, WasmByte::kI32GeU);
-    __ BranchIf(&stack_ok);
-    __ Move(w0, EXCEPTION);
-    __ jmp(&return_w0_label_);
-
-    __ bind(&stack_limit_hit);
+    __ RecordBranchHint(false);
+    __ If();
     StoreRegExpStackPointerToMemory(backtrack_stackpointer(), w1);
     CallCheckStackGuardState(extra_space_for_variables);
     PushCompare(w0, 0, WasmByte::kI32Ne);
     __ BranchIf(&return_w0_label_);
     LoadRegExpStackPointerFromMemory(backtrack_stackpointer());
-
-    __ bind(&stack_ok);
+    __ Else();
+    __ PushRegisterLocal(kStackPointerRegister);
+    __ PushRegisterLocal(w0);
+    __ emit_op(WasmByte::kI32Sub);
+    __ I32Const(extra_space_for_variables);
+    __ emit_op(WasmByte::kI32LtU);
+    __ RecordBranchHint(false);
+    __ If();
+    __ Move(w0, EXCEPTION);
+    __ jmp(&return_w0_label_);
+    __ End();
+    __ End();
   }
 
   __ AddPointerImm(kStackPointerRegister, kStackPointerRegister,
@@ -957,7 +1359,8 @@ DirectHandle<HeapObject> RegExpMacroAssemblerWasm::GetCode(
   __ StoreWord(frame_pointer(), kStringStartMinusOneOffset, w0);
 
   Label load_char_start_regexp;
-  {
+  if (global()) {
+    // Global regexps jump back to load_char_start_regexp from the success path.
     Label start_regexp;
     PushCompare(w1, 0, WasmByte::kI32Ne);
     __ BranchIf(&load_char_start_regexp);
@@ -967,6 +1370,13 @@ DirectHandle<HeapObject> RegExpMacroAssemblerWasm::GetCode(
     __ bind(&load_char_start_regexp);
     LoadCurrentCharacterUnchecked(-1, 1);
     __ bind(&start_regexp);
+  } else {
+    PushCompare(w1, 0, WasmByte::kI32Ne);
+    __ If();
+    LoadCurrentCharacterUnchecked(-1, 1);
+    __ Else();
+    __ Move(current_character(), '\n');
+    __ End();
   }
 
   if (num_saved_registers_ > 0) {
@@ -1074,6 +1484,25 @@ DirectHandle<HeapObject> RegExpMacroAssemblerWasm::GetCode(
     Backtrack();
   }
 
+  if (backtrack_preempt_label_.is_linked()) {
+    __ bind(&backtrack_preempt_label_);
+    StoreRegExpStackPointerToMemory(backtrack_stackpointer(), w1);
+    CallCheckStackGuardState();
+    PushCompare(w0, 0, WasmByte::kI32Ne);
+    __ BranchIf(&return_w0_label_);
+    LoadRegExpStackPointerFromMemory(backtrack_stackpointer());
+    __ LoadSystemPointer(end_of_input_address(), frame_pointer(),
+                         kInputEndOffset);
+    if (has_backtrack_limit()) {
+      EmitBacktrackLimitCheck();
+    }
+    __ PushRegisterLocal(backtrack_stackpointer());
+    __ MemOp(WasmByte::kI32Load, 2, 0);
+    __ AddPointerImm(backtrack_stackpointer(), backtrack_stackpointer(),
+                     kSystemPointerSize);
+    __ JumpToDispatchSegment();
+  }
+
   if (exit_with_exception_label_.is_linked()) {
     __ bind(&exit_with_exception_label_);
     __ Move(w0, EXCEPTION);
@@ -1112,21 +1541,27 @@ void RegExpMacroAssemblerWasm::GoTo(Label* to) {
 
 void RegExpMacroAssemblerWasm::IfRegisterGE(int reg, int comparand,
                                             Label* if_ge) {
-  LoadRegister(w0, reg);
-  PushCompare(w0, comparand, WasmByte::kI32GeS);
+  __ MemOp(WasmByte::kI32Load, 2,
+           __ PushAddress(frame_pointer(), register_location(reg)));
+  __ I32Const(comparand);
+  __ emit_op(WasmByte::kI32GeS);
   BranchOrBacktrack(if_ge);
 }
 
 void RegExpMacroAssemblerWasm::IfRegisterLT(int reg, int comparand,
                                             Label* if_lt) {
-  LoadRegister(w0, reg);
-  PushCompare(w0, comparand, WasmByte::kI32LtS);
+  __ MemOp(WasmByte::kI32Load, 2,
+           __ PushAddress(frame_pointer(), register_location(reg)));
+  __ I32Const(comparand);
+  __ emit_op(WasmByte::kI32LtS);
   BranchOrBacktrack(if_lt);
 }
 
 void RegExpMacroAssemblerWasm::IfRegisterEqPos(int reg, Label* if_eq) {
-  LoadRegister(w0, reg);
-  PushCompare(w0, current_input_offset(), WasmByte::kI32Eq);
+  __ MemOp(WasmByte::kI32Load, 2,
+           __ PushAddress(frame_pointer(), register_location(reg)));
+  __ PushRegisterLocal(current_input_offset());
+  __ emit_op(WasmByte::kI32Eq);
   BranchOrBacktrack(if_eq);
 }
 
@@ -1145,9 +1580,10 @@ void RegExpMacroAssemblerWasm::PopRegister(int register_index) {
 }
 
 void RegExpMacroAssemblerWasm::PushBacktrack(Label* label) {
-  __ AddPointerImm(backtrack_stackpointer(), backtrack_stackpointer(),
-                   -kSystemPointerSize);
   __ PushRegisterLocal(backtrack_stackpointer());
+  __ I32Const(-kSystemPointerSize);
+  __ emit_op(WasmByte::kI32Add);
+  __ TeeRegisterLocal(backtrack_stackpointer());
   __ PushDispatchSegment(label);
   __ MemOp(WasmByte::kI32Store, 2, 0);
   CheckStackLimit();
@@ -1192,12 +1628,11 @@ void RegExpMacroAssemblerWasm::ReadStackPointerFromRegister(int reg) {
 }
 
 void RegExpMacroAssemblerWasm::SetCurrentPositionFromEnd(int by) {
-  Label after_position;
-  PushCompare(current_input_offset(), -by * char_size(), WasmByte::kI32GeS);
-  __ BranchIf(&after_position);
+  PushCompare(current_input_offset(), -by * char_size(), WasmByte::kI32LtS);
+  __ If();
   __ Move(current_input_offset(), -by * char_size());
   LoadCurrentCharacterUnchecked(-1, 1);
-  __ bind(&after_position);
+  __ End();
 }
 
 void RegExpMacroAssemblerWasm::SetRegister(int register_index, int to) {
@@ -1293,29 +1728,46 @@ int RegExpMacroAssemblerWasm::CheckStackGuardState(Address* return_address,
       extra_space);
 }
 
-void RegExpMacroAssemblerWasm::CheckPosition(int cp_offset,
-                                             Label* on_outside_input) {
+void RegExpMacroAssemblerWasm::PushOutsideInputCondition(int cp_offset) {
   if (cp_offset >= 0) {
     PushCompare(current_input_offset(), -cp_offset * char_size(),
                 WasmByte::kI32GeS);
-    BranchOrBacktrack(on_outside_input);
   } else {
-    __ LoadWord(w1, frame_pointer(), kStringStartMinusOneOffset);
-    __ AddImm(w0, current_input_offset(), cp_offset * char_size());
-    PushCompare(w0, w1, WasmByte::kI32LeS);
-    BranchOrBacktrack(on_outside_input);
+    __ PushRegisterLocal(current_input_offset());
+    __ I32Const(cp_offset * char_size());
+    __ emit_op(WasmByte::kI32Add);
+    __ MemOp(WasmByte::kI32Load, 2,
+             __ PushAddress(frame_pointer(), kStringStartMinusOneOffset));
+    __ emit_op(WasmByte::kI32LeS);
   }
 }
 
+void RegExpMacroAssemblerWasm::CheckPosition(int cp_offset,
+                                             Label* on_outside_input) {
+  PushOutsideInputCondition(cp_offset);
+  BranchOrBacktrack(on_outside_input);
+}
+
 void RegExpMacroAssemblerWasm::BranchOrBacktrack(Label* to) {
+  if (to == nullptr && !has_backtrack_limit() &&
+      inlined_backtrack_count_ < kMaxInlinedBacktracks) {
+    ++inlined_backtrack_count_;
+    __ If();
+    EmitBacktrackFastPath();
+    __ End();
+    return;
+  }
   __ BranchIf(to == nullptr ? &backtrack_label_ : to);
 }
 
 void RegExpMacroAssemblerWasm::Push(Register source) {
   DCHECK(source != backtrack_stackpointer());
-  __ AddPointerImm(backtrack_stackpointer(), backtrack_stackpointer(),
-                   -kSystemPointerSize);
-  __ StoreWord(backtrack_stackpointer(), 0, source);
+  __ PushRegisterLocal(backtrack_stackpointer());
+  __ I32Const(-kSystemPointerSize);
+  __ emit_op(WasmByte::kI32Add);
+  __ TeeRegisterLocal(backtrack_stackpointer());
+  __ PushRegisterLocal(source);
+  __ MemOp(WasmByte::kI32Store, 2, 0);
 }
 
 void RegExpMacroAssemblerWasm::Pop(Register target) {
@@ -1323,30 +1775,6 @@ void RegExpMacroAssemblerWasm::Pop(Register target) {
   __ LoadWord(target, backtrack_stackpointer(), 0);
   __ AddPointerImm(backtrack_stackpointer(), backtrack_stackpointer(),
                    kSystemPointerSize);
-}
-
-void RegExpMacroAssemblerWasm::CheckPreemption() {
-  // Inline the slow path directly inside the unlikely If block so
-  // CheckPreemption never splits the dispatch loop or uses SafeCall/SafeReturn.
-  // Matching cannot deepen the host Wasm stack (entry checks host stack), so
-  // only check jslimit here.
-  __ PushRegisterLocal(kStackPointerRegister);
-  __ PointerConstRelocated(
-      ExternalReference::address_of_jslimit(isolate()).address(),
-      RelocInfo::EXTERNAL_REFERENCE);
-  __ PointerLoad(0);
-  __ PointerToI32();
-  __ emit_op(WasmByte::kI32LeU);
-  __ RecordBranchHint(false);
-  __ If();
-  StoreRegExpStackPointerToMemory(backtrack_stackpointer(), w1);
-  CallCheckStackGuardState();
-  PushCompare(w0, 0, WasmByte::kI32Ne);
-  __ BranchIf(&return_w0_label_);
-  LoadRegExpStackPointerFromMemory(backtrack_stackpointer());
-  __ LoadSystemPointer(end_of_input_address(), frame_pointer(),
-                       kInputEndOffset);
-  __ End();
 }
 
 void RegExpMacroAssemblerWasm::CheckStackLimit() {
@@ -1374,22 +1802,30 @@ void RegExpMacroAssemblerWasm::CheckStackLimit() {
 
 void RegExpMacroAssemblerWasm::AssertAboveStackLimitMinusSlack() {
   DCHECK(v8_flags.slow_debug_code);
-  Label no_stack_overflow;
   ASM_CODE_COMMENT_STRING(masm_.get(), "AssertAboveStackLimitMinusSlack");
   __ LoadAddress(
       w0, ExternalReference::address_of_regexp_stack_limit_address(isolate()));
   __ LoadSystemPointer(w0, w0, 0);
   __ SubImm(w0, w0, Stack::kStackLimitSlackSize);
-  PushCompare(backtrack_stackpointer(), w0, WasmByte::kI32GtU);
-  __ BranchIf(&no_stack_overflow);
+  PushCompare(backtrack_stackpointer(), w0, WasmByte::kI32LeU);
+  __ If();
   __ DebugBreak();
-  __ bind(&no_stack_overflow);
+  __ End();
 }
 
 void RegExpMacroAssemblerWasm::LoadCurrentCharacterUnchecked(int cp_offset,
                                                              int characters) {
-  __ Add(w5, end_of_input_address(), current_input_offset());
+  __ PushRegisterLocal(end_of_input_address());
+  __ PushRegisterLocal(current_input_offset());
+  __ emit_op(WasmByte::kI32Add);
   const int32_t offset = cp_offset * char_size();
+  uint32_t memarg_offset = 0;
+  if (offset >= 0) {
+    memarg_offset = static_cast<uint32_t>(offset);
+  } else {
+    __ I32Const(offset);
+    __ emit_op(WasmByte::kI32Add);
+  }
   WasmByte load;
   if (mode() == LATIN1) {
     if (characters == 4) {
@@ -1409,7 +1845,8 @@ void RegExpMacroAssemblerWasm::LoadCurrentCharacterUnchecked(int cp_offset,
       load = WasmByte::kI32Load16U;
     }
   }
-  __ Load(current_character(), w5, offset, load, 0);
+  __ MemOp(load, 0, memarg_offset);
+  __ PopResultToRegister(current_character());
 }
 
 #undef __

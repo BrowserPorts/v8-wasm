@@ -165,30 +165,34 @@ void MaglevAssembler::OSRPrologue(Graph* graph) {
             ? graph->tagged_stack_slots() - source_frame_size
             : 0;
     uint32_t total_additional = target_frame_size - source_frame_size;
-    SubImm(kStackPointerRegister, kStackPointerRegister,
-           static_cast<int32_t>(total_additional * kSystemPointerSize));
-    if (additional_tagged >= 4) {
+    if (additional_tagged > 0) {
+      PushRegisterLocal(kStackPointerRegister);
+      I32Const(static_cast<int32_t>(total_additional * kSystemPointerSize));
+      emit_op(WasmByte::kI32Sub);
+      TeeRegisterLocal(w15);
+      PopResultToRegister(kStackPointerRegister);
       uint32_t untagged_bytes =
           (total_additional - additional_tagged) * kSystemPointerSize;
-      if (untagged_bytes > 0) {
-        AddImm(w15, kStackPointerRegister,
-               static_cast<int32_t>(untagged_bytes));
+      if (additional_tagged >= 4) {
         PushRegisterLocal(w15);
+        if (untagged_bytes > 0) {
+          I32Const(static_cast<int32_t>(untagged_bytes));
+          emit_op(WasmByte::kI32Add);
+        }
+        I32Const(0);
+        I32Const(static_cast<int32_t>(additional_tagged * kSystemPointerSize));
+        MemoryFill();
       } else {
-        PushRegisterLocal(kStackPointerRegister);
+        for (uint32_t i = 0; i < additional_tagged; ++i) {
+          PushRegisterLocal(w15);
+          I32Const(0);
+          MemOp(WasmByte::kI32Store, 2,
+                untagged_bytes + i * kSystemPointerSize);
+        }
       }
-      I32Const(0);
-      I32Const(static_cast<int32_t>(additional_tagged * kSystemPointerSize));
-      MemoryFill();
-    } else if (additional_tagged > 0) {
-      Move(w15, 0);
-      uint32_t base_offset =
-          (total_additional - additional_tagged) * kSystemPointerSize;
-      for (uint32_t i = 0; i < additional_tagged; ++i) {
-        StoreWord(kStackPointerRegister,
-                  static_cast<int32_t>(base_offset + i * kSystemPointerSize),
-                  w15);
-      }
+    } else {
+      SubImm(kStackPointerRegister, kStackPointerRegister,
+             static_cast<int32_t>(total_additional * kSystemPointerSize));
     }
   }
 }
@@ -213,9 +217,11 @@ void MaglevAssembler::Prologue(Graph* graph) {
   const int frame_below_fp_bytes = total_slots * kSystemPointerSize;
   const int total_sp_delta =
       kSystemPointerSize + kPCOnStackSize + frame_below_fp_bytes;
-  Move(w15, kStackPointerRegister);
-  SubImm(w15, w15, total_sp_delta);
-  Move(kStackPointerRegister, w15);
+  PushRegisterLocal(kStackPointerRegister);
+  I32Const(total_sp_delta);
+  emit_op(WasmByte::kI32Sub);
+  TeeRegisterLocal(w15);
+  PopResultToRegister(kStackPointerRegister);
   PushRegisterLocal(w15);
   GlobalGet(wasm_builtin_abi::kPublishedCallerPcGlobalIndex);
   MemOp(WasmByte::kI32Store, 2, frame_below_fp_bytes + kSystemPointerSize);
@@ -233,16 +239,20 @@ void MaglevAssembler::Prologue(Graph* graph) {
   StoreWord(w15, frame_below_fp_bytes + StandardFrameConstants::kArgCOffset,
             kJavaScriptCallArgCountRegister);
   if (tagged_slots >= 4) {
-    AddImm(w15, kFramePointerRegister,
-           -(3 + tagged_slots) * kSystemPointerSize);
     PushRegisterLocal(w15);
+    if (untagged_slots > 0) {
+      I32Const(untagged_slots * kSystemPointerSize);
+      emit_op(WasmByte::kI32Add);
+    }
     I32Const(0);
     I32Const(tagged_slots * kSystemPointerSize);
     MemoryFill();
   } else if (tagged_slots > 0) {
-    Move(w15, 0);
     for (int i = 0; i < tagged_slots; ++i) {
-      StoreWord(kFramePointerRegister, -(4 + i) * kSystemPointerSize, w15);
+      PushRegisterLocal(w15);
+      I32Const(0);
+      MemOp(WasmByte::kI32Store, 2,
+            (untagged_slots + i) * kSystemPointerSize);
     }
   }
 }

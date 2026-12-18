@@ -46,8 +46,11 @@ void BaselineCompiler::PrologueFillFrame() {
   if (register_count == 0) return;
   const int new_target_index = new_target_or_generator_register.index();
   const bool has_new_target = new_target_index != kMaxInt;
-  __ masm()->SubImm(kStackPointerRegister, kStackPointerRegister,
-                    register_count * kSystemPointerSize);
+  __ masm()->PushRegisterLocal(kStackPointerRegister);
+  __ masm()->I32Const(register_count * kSystemPointerSize);
+  __ masm()->emit_op(WasmByte::kI32Sub);
+  __ masm()->TeeRegisterLocal(w15);
+  __ masm()->PopResultToRegister(kStackPointerRegister);
   const int new_target_offset =
       has_new_target ? (register_count - 1 - new_target_index) *
                            kSystemPointerSize
@@ -56,15 +59,13 @@ void BaselineCompiler::PrologueFillFrame() {
     for (int i = 0; i < register_count; ++i) {
       const int offset = (register_count - 1 - i) * kSystemPointerSize;
       __ masm()->StoreWord(
-          kStackPointerRegister, offset,
+          w15, offset,
           has_new_target && i == new_target_index
               ? kJavaScriptCallNewTargetRegister
               : kInterpreterAccumulatorRegister);
     }
   } else {
-    __ masm()->Move(w15, kStackPointerRegister);
-    __ masm()->AddImm(w14, kStackPointerRegister,
-                      register_count * kSystemPointerSize);
+    __ masm()->AddImm(w14, w15, register_count * kSystemPointerSize);
     __ masm()->Loop();
     __ masm()->StoreWord(w15, 0, kInterpreterAccumulatorRegister);
     __ masm()->AddImm(w15, w15, kSystemPointerSize);

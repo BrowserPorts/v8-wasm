@@ -45,7 +45,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
     return kind == Builtins::BCH || kind == Builtins::BCH_TSA ||
            builtin == Builtin::kIllegalHandler;
   }
-  static constexpr bool IsFp1Builtin(Builtin builtin) {
+  static constexpr bool IsPureFp1Builtin(Builtin builtin) {
     switch (builtin) {
       case Builtin::kNewHeapNumber:
       case Builtin::kFloat64ToString:
@@ -54,6 +54,14 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
       case Builtin::kWasmFloat64ToNumber:
       case Builtin::kWasmFloat64ToString:
 #endif
+        return true;
+      default:
+        return false;
+    }
+  }
+  static constexpr bool IsFp1Builtin(Builtin builtin) {
+    if (IsPureFp1Builtin(builtin)) return true;
+    switch (builtin) {
       case Builtin::kCheckTurboshaftFloat32Type:
       case Builtin::kCheckTurboshaftFloat64Type:
       case Builtin::kDebugPrintFloat32:
@@ -85,6 +93,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
     if (IsBytecodeHandlerBuiltin(builtin)) {
       return wasm_builtin_abi::kBytecodeHandlerTypeIndex;
     }
+    if (IsPureFp1Builtin(builtin)) {
+      return wasm_builtin_abi::kPureFp1BuiltinTypeIndex;
+    }
     if (IsFp1Builtin(builtin)) {
       return wasm_builtin_abi::kFp1BuiltinTypeIndex;
     }
@@ -96,8 +107,10 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void CodeEntry();
   void EmitUniformPrologue();
+  void EmitJsFunctionPrologue();
   void EmitBytecodeHandlerPrologue();
   void EmitFp1BuiltinPrologue(DoubleRegister fp_param = d0);
+  void EmitPureFp1BuiltinPrologue();
   void EmitWriteBarrierPrologue();
   void FinishUniformBody();
   void BeginUniformBodyDispatch();
@@ -212,14 +225,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void AllocateStackSpace(Register bytes);
   void Push(Register value) { PushWord(value); }
   void Pop(Register dst) { PopWord(dst); }
-  void Push(Register a, Register b) {
-    PushWord(a);
-    PushWord(b);
-  }
-  void Pop(Register a, Register b) {
-    PopWord(b);
-    PopWord(a);
-  }
+  void Push(Register a, Register b);
+  void Pop(Register a, Register b);
   void Push(DoubleRegister value);
   void Pop(DoubleRegister dst);
   int PushAll(RegList registers);
@@ -257,9 +264,11 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PopResultToDoubleRegister(DoubleRegister reg);
   void PushUniformBuiltinArgs();
   void PushBuiltinArgs(Builtin builtin);
+  void PushPureFp1BuiltinArgs(DoubleRegister fp_reg = d0);
   void PushUniformBuiltinArgsWithEntry(Register entry);
   void PushUniformJSArgs();
   void PushUniformJSArgsWithEntry(Register entry);
+  void PushJsFunctionArgsWithEntry(Register entry);
   void PushBytecodeHandlerArgs();
   void PushWriteBarrierArgs(Register object, Register slot);
   void CallEntryFast(Register target, bool js_call = false);
@@ -433,6 +442,9 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void PopMaglevFlag();
   void SetMaglevFlag(Condition cc, Register lhs, const Operand& rhs);
   void PushMaglevFlagCondition(Condition cc);
+  void PushTurboFanSpLocal() { LocalGet(kTurboFanSpLocal); }
+  void PopTurboFanSpLocal() { LocalSet(kTurboFanSpLocal); }
+  void TeeTurboFanSpLocal() { LocalTee(kTurboFanSpLocal); }
   void LoadWeakValue(Register out, Register in, Label* target_if_cleared);
   void Switch(Register scratch, Register value, int case_value_base,
               Label** labels, int num_labels);
@@ -521,11 +533,15 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   static constexpr uint32_t kCallSiteHandlerLocal = kHostStackLocal + 1;
   static constexpr uint32_t kCallReturnAddressLocal = kCallSiteHandlerLocal;
   static constexpr uint32_t kMaglevFlagsLocal = kCallSiteHandlerLocal + 1;
-  static constexpr uint32_t kExtendedGpLocalBase = kMaglevFlagsLocal + 1;
+  static constexpr uint32_t kTurboFanSpLocal = kMaglevFlagsLocal + 1;
+  static constexpr uint32_t kExtendedGpLocalBase = kTurboFanSpLocal + 1;
   static constexpr uint32_t kExtendedGpLocalCount = kNumRegs - kBaseGpRegCount;
   static constexpr uint32_t kI64LocalBase =
       kExtendedGpLocalBase + kExtendedGpLocalCount;
   static constexpr uint32_t kSimd128LocalBase = kI64LocalBase + kNumRegs;
+  static constexpr uint32_t kTotalVirtualLocals =
+      kSimd128LocalBase + kNumDoubleRegs;
+  static_assert(kTotalVirtualLocals < 128);
 
   static constexpr std::array<uint8_t, kBaseGpRegCount>
       kBytecodeHandlerGpLocal = {
@@ -566,10 +582,50 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
       15,  // w15
   };
 
+  static constexpr std::array<uint8_t, kBaseGpRegCount> kPureFp1BuiltinGpLocal = {
+      3,   // w0
+      4,   // w1
+      5,   // w2
+      6,   // w3
+      7,   // w4
+      8,   // w5
+      9,   // w6
+      10,  // w7
+      11,  // w8
+      12,  // w9
+      13,  // w10
+      0,   // w11 (param 0: fp)
+      14,  // w12 (sp is global)
+      1,   // w13 (param 1: root)
+      15,  // w14
+      16,  // w15
+  };
+
+  static constexpr std::array<uint8_t, kBaseGpRegCount> kJsFunctionGpLocal = {
+      0,   // w0  (param 0: argc / accumulator)
+      8,   // w1
+      9,   // w2
+      1,   // w3  (param 1: target / closure)
+      2,   // w4  (param 2: context)
+      10,  // w5
+      11,  // w6
+      12,  // w7
+      13,  // w8
+      3,   // w9  (param 3: new_target)
+      4,   // w10 (param 4: extra_arg1 / code_start)
+      5,   // w11 (param 5: fp)
+      7,   // w12 (param 7: code_entry; SP is global)
+      6,   // w13 (param 6: root)
+      14,  // w14
+      15,  // w15
+  };
+
   enum class FunctionAbiKind : uint8_t {
     kUniform,
+    kJsFunction,
     kBytecodeHandler,
     kFp1Builtin,
+    kPureFp1Builtin,
     kWriteBarrier,
   };
 
@@ -580,10 +636,14 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
       return kExtendedGpLocalBase + (code - kBaseGpRegCount);
     }
     switch (function_abi_kind_) {
+      case FunctionAbiKind::kJsFunction:
+        return kJsFunctionGpLocal[code];
       case FunctionAbiKind::kBytecodeHandler:
         return kBytecodeHandlerGpLocal[code];
       case FunctionAbiKind::kWriteBarrier:
         return kWriteBarrierGpLocal[code];
+      case FunctionAbiKind::kPureFp1Builtin:
+        return kPureFp1BuiltinGpLocal[code];
       case FunctionAbiKind::kFp1Builtin:
         if (code < V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return code;
         return V8_WASM_FP1_BUILTIN_PARAMETER_COUNT +
@@ -596,6 +656,10 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   }
   uint32_t LocalFor(DoubleRegister reg) const {
     const uint32_t code = static_cast<uint32_t>(reg.code());
+    if (function_abi_kind_ == FunctionAbiKind::kPureFp1Builtin) {
+      if (code == 0) return 2;
+      return kBaseGpRegCount + 1 + (code - 1);
+    }
     if (function_abi_kind_ == FunctionAbiKind::kFp1Builtin) {
       if (code == 0) return V8_WASM_UNIFORM_GP_PARAMETER_COUNT;
       return kBaseGpRegCount + 1 + (code - 1);
@@ -614,23 +678,32 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void PatchInHeapNumberRequest(Address pc, Handle<HeapNumber> object) final;
   uint32_t BuiltinHostFrameCharge(uint32_t cost) final;
+  void CompactLocals() final;
+  WasmValType VirtualLocalType(uint32_t virtual_local) const;
   uint32_t FunctionParameterCount() const final {
     switch (function_abi_kind_) {
+      case FunctionAbiKind::kJsFunction:
+        return V8_WASM_JS_PARAMETER_COUNT;
       case FunctionAbiKind::kBytecodeHandler:
         return V8_WASM_BYTECODE_HANDLER_PARAMETER_COUNT;
       case FunctionAbiKind::kFp1Builtin:
         return V8_WASM_FP1_BUILTIN_PARAMETER_COUNT;
+      case FunctionAbiKind::kPureFp1Builtin:
+        return V8_WASM_PURE_FP1_BUILTIN_PARAMETER_COUNT;
       case FunctionAbiKind::kWriteBarrier:
         return V8_WASM_WRITE_BARRIER_PARAMETER_COUNT;
       case FunctionAbiKind::kUniform:
         return V8_WASM_UNIFORM_PARAMETER_COUNT;
     }
   }
+  uint32_t CodeEntryParameter() const final {
+    return function_abi_kind_ == FunctionAbiKind::kJsFunction
+               ? wasm_builtin_abi::kJsCodeEntryParameter
+               : wasm_builtin_abi::kCodeEntryParameter;
+  }
 
   void EmitPrologueWithAbi(FunctionAbiKind abi_kind, uint32_t type_index);
-  void EmitRegisterLocalDeclarations(uint32_t group_count);
-  void EnsureExtendedGpLocalsDeclared();
-  void EnsureI64LocalsDeclared();
+  void EmitRegisterLocalDeclarations(bool declares_simd128_locals);
   void PushPointerRegister(Register reg);
   void PopPointerToRegister(Register reg);
 
@@ -640,11 +713,6 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   int call_site_handler_position_ = -1;
   bool has_call_site_handlers_ = false;
   FunctionAbiKind function_abi_kind_ = FunctionAbiKind::kUniform;
-  int extended_gp_local_count_position_ = -1;
-  bool uses_extended_gp_registers_ = false;
-  int i64_local_count_position_ = -1;
-  bool uses_i64_registers_ = false;
-  int simd128_local_count_position_ = -1;
   bool uses_simd128_registers_ = false;
   bool records_call_return_address_ = false;
   bool host_stack_local_valid_ = false;

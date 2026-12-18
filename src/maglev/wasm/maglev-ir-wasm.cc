@@ -404,15 +404,15 @@ void Int32AddWithOverflow::GenerateCode(MaglevAssembler* masm,
   __ PushRegisterLocal(left);
   __ PushRegisterLocal(right);
   __ emit_op(WasmByte::kI32Add);
-  __ PopResultToRegister(w15);
+  __ TeeRegisterLocal(w15);
   __ PushRegisterLocal(left);
-  __ emit_op(WasmByte::kI64ExtendI32S);
-  __ PushRegisterLocal(right);
-  __ emit_op(WasmByte::kI64ExtendI32S);
-  __ emit_op(WasmByte::kI64Add);
+  __ emit_op(WasmByte::kI32Xor);
   __ PushRegisterLocal(w15);
-  __ emit_op(WasmByte::kI64ExtendI32S);
-  __ emit_op(WasmByte::kI64Ne);
+  __ PushRegisterLocal(right);
+  __ emit_op(WasmByte::kI32Xor);
+  __ emit_op(WasmByte::kI32And);
+  __ I32Const(0);
+  __ emit_op(WasmByte::kI32LtS);
   __ BranchIfUnlikely(deopt);
   __ Move(out, w15);
 }
@@ -454,15 +454,15 @@ void Int32SubtractWithOverflow::GenerateCode(MaglevAssembler* masm,
   __ PushRegisterLocal(left);
   __ PushRegisterLocal(right);
   __ emit_op(WasmByte::kI32Sub);
-  __ PopResultToRegister(w15);
+  __ TeeRegisterLocal(w15);
   __ PushRegisterLocal(left);
-  __ emit_op(WasmByte::kI64ExtendI32S);
+  __ emit_op(WasmByte::kI32Xor);
+  __ PushRegisterLocal(left);
   __ PushRegisterLocal(right);
-  __ emit_op(WasmByte::kI64ExtendI32S);
-  __ emit_op(WasmByte::kI64Sub);
-  __ PushRegisterLocal(w15);
-  __ emit_op(WasmByte::kI64ExtendI32S);
-  __ emit_op(WasmByte::kI64Ne);
+  __ emit_op(WasmByte::kI32Xor);
+  __ emit_op(WasmByte::kI32And);
+  __ I32Const(0);
+  __ emit_op(WasmByte::kI32LtS);
   __ BranchIfUnlikely(deopt);
   __ Move(out, w15);
 }
@@ -943,12 +943,20 @@ void LoadTypedArrayLength::GenerateCode(MaglevAssembler* masm,
     __ AssertObjectType(object, JS_TYPED_ARRAY_TYPE,
                         AbortReason::kUnexpectedValue);
   }
-  __ LoadBoundedSizeFromObject(result_register, object,
-                               offsetof(JSArrayBufferView, raw_byte_length_));
   int shift_size = ElementsKindToShiftSize(elements_kind_);
   if (shift_size > 0) {
     DCHECK(shift_size == 1 || shift_size == 2 || shift_size == 3);
-    __ ShiftRightLogical32(result_register, result_register, shift_size);
+    __ MemOp(WasmByte::kI32Load, 2,
+             __ PushAddress(object, offsetof(JSArrayBufferView,
+                                             raw_byte_length_) -
+                                        kHeapObjectTag));
+    __ I32Const(shift_size);
+    __ emit_op(WasmByte::kI32ShrU);
+    __ PopResultToRegister(result_register);
+  } else {
+    __ LoadBoundedSizeFromObject(
+        result_register, object,
+        offsetof(JSArrayBufferView, raw_byte_length_));
   }
 }
 

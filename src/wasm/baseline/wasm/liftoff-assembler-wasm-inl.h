@@ -553,13 +553,46 @@ struct ReturnRegisterMask {
     }
     return mask;
   }
+  static ReturnRegisterMask FromInterfaceDescriptor(Builtin builtin) {
+    if (!Builtins::IsBuiltinId(builtin) || Builtins::HasJSLinkage(builtin) ||
+        Builtins::KindOf(builtin) == Builtins::CPP) {
+      return {};
+    }
+    const CallInterfaceDescriptor descriptor =
+        Builtins::CallInterfaceDescriptorFor(builtin);
+    ReturnRegisterMask mask{false, false, false, false};
+    for (int i = 0; i < descriptor.GetReturnCount(); ++i) {
+      MachineRepresentation rep = descriptor.GetReturnType(i).representation();
+      if (IsFloatingPoint(rep)) {
+        DoubleRegister reg = descriptor.GetDoubleRegisterReturn(i);
+        if (reg == kFpReturnRegisters[0]) {
+          mask.fp0 = true;
+        } else if (reg == kFpReturnRegisters[1]) {
+          mask.fp1 = true;
+        } else {
+          return {};
+        }
+      } else {
+        Register reg = descriptor.GetRegisterReturn(i);
+        if (reg == kReturnRegister0) {
+          mask.gp0 = true;
+        } else if (reg == kReturnRegister1) {
+          mask.gp1 = true;
+        } else {
+          return {};
+        }
+        if (rep == MachineRepresentation::kWord64) {
+          mask.gp0 = true;
+          mask.gp1 = true;
+        }
+      }
+    }
+    return mask;
+  }
 };
 
-inline void MaterializeCallResults(
-    LiftoffAssembler* assm,
-    const compiler::CallDescriptor* descriptor = nullptr) {
-  const ReturnRegisterMask mask =
-      ReturnRegisterMask::FromDescriptor(descriptor);
+inline void MaterializeCallResultsWithMask(LiftoffAssembler* assm,
+                                           ReturnRegisterMask mask) {
   if (mask.gp0) {
     assm->PopResultToRegister(kReturnRegister0);
   } else {
@@ -577,6 +610,13 @@ inline void MaterializeCallResults(
     assm->GlobalGet(wasm_builtin_abi::kFPReturn1GlobalIndex);
     assm->PopResultToDoubleRegister(kFpReturnRegisters[1]);
   }
+}
+
+inline void MaterializeCallResults(
+    LiftoffAssembler* assm,
+    const compiler::CallDescriptor* descriptor = nullptr) {
+  MaterializeCallResultsWithMask(
+      assm, ReturnRegisterMask::FromDescriptor(descriptor));
 }
 
 inline void CallWriteBarrierStub(LiftoffAssembler* assm, Builtin builtin,
@@ -608,13 +648,15 @@ inline void TailCallCodeOnStack(LiftoffAssembler* assm) {
 
 inline void CallBuiltinOnStack(LiftoffAssembler* assm, Builtin builtin,
                                int return_address) {
+  DCHECK(!MacroAssembler::IsWriteBarrierBuiltin(builtin));
   EmitStubCall(assm, builtin);
   assm->PopResultToRegister(kScratchGp);
   assm->PushBuiltinArgs(builtin);
   assm->PushRegisterLocal(kScratchGp);
   assm->Assembler::CallIndirect(MacroAssembler::BuiltinTypeIndex(builtin),
                      wasm_builtin_abi::kFunctionTableIndex);
-  MaterializeCallResults(assm);
+  MaterializeCallResultsWithMask(
+      assm, ReturnRegisterMask::FromInterfaceDescriptor(builtin));
   assm->BindReturnAddress(return_address);
 }
 
@@ -937,7 +979,7 @@ void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
   PushRegisterLocal(liftoff::kScratchI64);
   I32Const(0);
   emit_op(WasmByte::kI32LtS);
-  BranchIf(ool_label);
+  BranchIfUnlikely(ool_label);
 }
 
 Register LiftoffAssembler::LoadOldFramePointer() {
@@ -1115,6 +1157,7 @@ void LiftoffAssembler::EmitWriteBarrier(Register target_object,
   PushPageFlags(
       target_object,
       static_cast<int>(MemoryChunk::kPointersFromHereAreInterestingMask));
+  RecordBranchHint(false);
   If();
   const uint32_t memarg = liftoff::PushMemoryAddress(
       this, store_location.base(), store_location.index(),

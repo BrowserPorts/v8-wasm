@@ -107,6 +107,18 @@ class WasmOperandConverter final : public InstructionOperandConverter {
   }
 
   void PopWord32PairOutputs(MacroAssembler* masm, int projections) {
+    if (projections == 1) {
+      masm->emit_op(WasmByte::kI32WrapI64);
+      PopInt32Output(masm, 0);
+      return;
+    }
+    if (projections == 2) {
+      masm->I64Const(32);
+      masm->emit_op(WasmByte::kI64ShrU);
+      masm->emit_op(WasmByte::kI32WrapI64);
+      PopInt32Output(masm, 0);
+      return;
+    }
     masm->PopResultToRegister(w14, MacroAssembler::kI64Bank);
     size_t output = 0;
     if (projections & 1) {
@@ -240,6 +252,20 @@ void PushConditionValue(CodeGenerator* gen, Instruction* instr,
       } else {
         masm->I32Const(0);
         masm->emit_op(FlagsConditionToI32Compare(condition));
+      }
+      return;
+    case kWasmTst:
+      i.PushInt32Input(masm, 0);
+      i.PushInt32Input(masm, 1);
+      masm->emit_op(WasmByte::kI32And);
+      if (condition == kEqual) {
+        masm->emit_op(WasmByte::kI32Eqz);
+      } else if (condition == kNotEqual && !needs_bool) {
+        // Wasm control flow and select consume any non-zero i32 as true.
+      } else {
+        DCHECK_EQ(condition, kNotEqual);
+        masm->I32Const(0);
+        masm->emit_op(WasmByte::kI32Ne);
       }
       return;
     case kWasmF32Cmp:
@@ -393,6 +419,46 @@ void AssembleI32BinopWithOverflow(MacroAssembler* masm, WasmOperandConverter& i,
       masm->Move(out, w15);
       return;
     }
+  }
+  // Pure-i32 signed overflow checks for register-register Add/Sub:
+  //   Add: overflow iff ((r ^ a) & (r ^ b)) <s 0
+  //   Sub: overflow iff ((a ^ b) & (a ^ r)) <s 0
+  // Keep result in w15 until after reading inputs (handles out == a / out == b)
+  // and normalize w14 to 0/1 with i32.lt_s 0 for PushConditionValue.
+  if (op32 == WasmByte::kI32Add) {
+    i.PushInt32Input(masm, 0);
+    i.PushInt32Input(masm, 1);
+    masm->emit_op(WasmByte::kI32Add);
+    masm->TeeRegisterLocal(w15);
+    i.PushInt32Input(masm, 0);
+    masm->emit_op(WasmByte::kI32Xor);
+    masm->PushRegisterLocal(w15);
+    i.PushInt32Input(masm, 1);
+    masm->emit_op(WasmByte::kI32Xor);
+    masm->emit_op(WasmByte::kI32And);
+    masm->I32Const(0);
+    masm->emit_op(WasmByte::kI32LtS);
+    masm->PopResultToRegister(w14);
+    masm->Move(out, w15);
+    return;
+  }
+  if (op32 == WasmByte::kI32Sub) {
+    i.PushInt32Input(masm, 0);
+    i.PushInt32Input(masm, 1);
+    masm->emit_op(WasmByte::kI32Sub);
+    masm->PopResultToRegister(w15);
+    i.PushInt32Input(masm, 0);
+    i.PushInt32Input(masm, 1);
+    masm->emit_op(WasmByte::kI32Xor);
+    i.PushInt32Input(masm, 0);
+    masm->PushRegisterLocal(w15);
+    masm->emit_op(WasmByte::kI32Xor);
+    masm->emit_op(WasmByte::kI32And);
+    masm->I32Const(0);
+    masm->emit_op(WasmByte::kI32LtS);
+    masm->PopResultToRegister(w14);
+    masm->Move(out, w15);
+    return;
   }
   // Compute the wrapped i32 result into w15 first (so aliasing out with either
   // input preserves inputs for the i64 overflow check), then store the 0/1
@@ -1115,6 +1181,9 @@ void CodeGenerator::AssembleBlockEntry(const InstructionBlock* block) {
       if (info()->code_kind() == CodeKind::BYTECODE_HANDLER) {
         __ EmitBytecodeHandlerPrologue();
       } else if (info()->code_kind() == CodeKind::BUILTIN &&
+                 MacroAssembler::IsPureFp1Builtin(info()->builtin())) {
+        __ EmitPureFp1BuiltinPrologue();
+      } else if (info()->code_kind() == CodeKind::BUILTIN &&
                  MacroAssembler::IsFp1Builtin(info()->builtin())) {
         __ EmitFp1BuiltinPrologue(
             MacroAssembler::Fp1BuiltinParamRegister(info()->builtin()));
@@ -1303,21 +1372,38 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ CallBuiltin(builtin);
       } else {
         LoadCodeEntrypoint(masm(), i.InputRegister(0), w15);
-        const uint32_t fp_abi =
-            static_cast<uint32_t>(AddressingModeField::decode(instr->opcode()));
-        if (fp_abi != 0) {
-          __ PushUniformBuiltinArgs();
-          __ PushDoubleRegisterLocal(
-              DoubleRegister::from_code(static_cast<int>(fp_abi - 1)));
-          const int return_address = __ PublishReturnAddress();
-          __ PushRegisterLocal(w15);
-          __ Assembler::CallIndirect(wasm_builtin_abi::kFp1BuiltinTypeIndex,
-                                     wasm_builtin_abi::kFunctionTableIndex);
-          __ BindReturnAddress(return_address);
-        } else {
-          const int return_address = __ PublishReturnAddress();
-          __ CallEntryFast(w15);
-          __ BindReturnAddress(return_address);
+        const auto fp_abi = static_cast<wasm_builtin_abi::FpBuiltinAbi>(
+            AddressingModeField::decode(instr->opcode()));
+        switch (fp_abi) {
+          case wasm_builtin_abi::FpBuiltinAbi::kPureD0: {
+            __ PushPureFp1BuiltinArgs(d0);
+            const int return_address = __ PublishReturnAddress();
+            __ PushRegisterLocal(w15);
+            __ Assembler::CallIndirect(
+                wasm_builtin_abi::kPureFp1BuiltinTypeIndex,
+                wasm_builtin_abi::kFunctionTableIndex);
+            __ BindReturnAddress(return_address);
+            break;
+          }
+          case wasm_builtin_abi::FpBuiltinAbi::kGeneralD0:
+          case wasm_builtin_abi::FpBuiltinAbi::kGeneralD1: {
+            const DoubleRegister fp_reg =
+                fp_abi == wasm_builtin_abi::FpBuiltinAbi::kGeneralD1 ? d1 : d0;
+            __ PushUniformBuiltinArgs();
+            __ PushDoubleRegisterLocal(fp_reg);
+            const int return_address = __ PublishReturnAddress();
+            __ PushRegisterLocal(w15);
+            __ Assembler::CallIndirect(wasm_builtin_abi::kFp1BuiltinTypeIndex,
+                                       wasm_builtin_abi::kFunctionTableIndex);
+            __ BindReturnAddress(return_address);
+            break;
+          }
+          case wasm_builtin_abi::FpBuiltinAbi::kNone: {
+            const int return_address = __ PublishReturnAddress();
+            __ CallEntryFast(w15);
+            __ BindReturnAddress(return_address);
+            break;
+          }
         }
       }
       RecordCallPosition(instr);
@@ -1331,20 +1417,37 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       DCHECK(!HasImmediateInput(instr, 0));
       RpoNumber handler = begin_call();
       LoadEntryFromBuiltinIndex(masm(), i.InputRegister(0), w15);
-      const uint32_t fp_abi =
-          static_cast<uint32_t>(AddressingModeField::decode(instr->opcode()));
-      if (fp_abi != 0) {
-        __ PushUniformBuiltinArgs();
-        __ PushDoubleRegisterLocal(
-            DoubleRegister::from_code(static_cast<int>(fp_abi - 1)));
-        const int return_address = __ PublishReturnAddress();
-        __ PushRegisterLocal(w15);
-        __ Assembler::CallIndirect(wasm_builtin_abi::kFp1BuiltinTypeIndex,
-                                   wasm_builtin_abi::kFunctionTableIndex);
-        __ BindReturnAddress(return_address);
-      } else {
-        __ PushUniformBuiltinArgs();
-        __ CallBuiltinEntry(w15);
+      const auto fp_abi = static_cast<wasm_builtin_abi::FpBuiltinAbi>(
+          AddressingModeField::decode(instr->opcode()));
+      switch (fp_abi) {
+        case wasm_builtin_abi::FpBuiltinAbi::kPureD0: {
+          __ PushPureFp1BuiltinArgs(d0);
+          const int return_address = __ PublishReturnAddress();
+          __ PushRegisterLocal(w15);
+          __ Assembler::CallIndirect(
+              wasm_builtin_abi::kPureFp1BuiltinTypeIndex,
+              wasm_builtin_abi::kFunctionTableIndex);
+          __ BindReturnAddress(return_address);
+          break;
+        }
+        case wasm_builtin_abi::FpBuiltinAbi::kGeneralD0:
+        case wasm_builtin_abi::FpBuiltinAbi::kGeneralD1: {
+          const DoubleRegister fp_reg =
+              fp_abi == wasm_builtin_abi::FpBuiltinAbi::kGeneralD1 ? d1 : d0;
+          __ PushUniformBuiltinArgs();
+          __ PushDoubleRegisterLocal(fp_reg);
+          const int return_address = __ PublishReturnAddress();
+          __ PushRegisterLocal(w15);
+          __ Assembler::CallIndirect(wasm_builtin_abi::kFp1BuiltinTypeIndex,
+                                     wasm_builtin_abi::kFunctionTableIndex);
+          __ BindReturnAddress(return_address);
+          break;
+        }
+        case wasm_builtin_abi::FpBuiltinAbi::kNone: {
+          __ PushUniformBuiltinArgs();
+          __ CallBuiltinEntry(w15);
+          break;
+        }
       }
       RecordCallPosition(instr);
       AssembleCallResults(masm(), instr);
@@ -1360,18 +1463,31 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ TailCallBuiltin(builtin);
       } else {
         LoadCodeEntrypoint(masm(), i.InputRegister(0), w15);
-        const uint32_t fp_abi =
-            static_cast<uint32_t>(AddressingModeField::decode(instr->opcode()));
-        if (fp_abi != 0) {
-          __ PushUniformBuiltinArgs();
-          __ PushDoubleRegisterLocal(
-              DoubleRegister::from_code(static_cast<int>(fp_abi - 1)));
-          __ PushRegisterLocal(w15);
-          __ Assembler::ReturnCallIndirect(
-              wasm_builtin_abi::kFp1BuiltinTypeIndex,
-              wasm_builtin_abi::kFunctionTableIndex);
-        } else {
-          __ TailCallEntryFast(w15);
+        const auto fp_abi = static_cast<wasm_builtin_abi::FpBuiltinAbi>(
+            AddressingModeField::decode(instr->opcode()));
+        switch (fp_abi) {
+          case wasm_builtin_abi::FpBuiltinAbi::kPureD0:
+            __ PushPureFp1BuiltinArgs(d0);
+            __ PushRegisterLocal(w15);
+            __ Assembler::ReturnCallIndirect(
+                wasm_builtin_abi::kPureFp1BuiltinTypeIndex,
+                wasm_builtin_abi::kFunctionTableIndex);
+            break;
+          case wasm_builtin_abi::FpBuiltinAbi::kGeneralD0:
+          case wasm_builtin_abi::FpBuiltinAbi::kGeneralD1: {
+            const DoubleRegister fp_reg =
+                fp_abi == wasm_builtin_abi::FpBuiltinAbi::kGeneralD1 ? d1 : d0;
+            __ PushUniformBuiltinArgs();
+            __ PushDoubleRegisterLocal(fp_reg);
+            __ PushRegisterLocal(w15);
+            __ Assembler::ReturnCallIndirect(
+                wasm_builtin_abi::kFp1BuiltinTypeIndex,
+                wasm_builtin_abi::kFunctionTableIndex);
+            break;
+          }
+          case wasm_builtin_abi::FpBuiltinAbi::kNone:
+            __ TailCallEntryFast(w15);
+            break;
         }
       }
       frame_access_state()->ClearSPDelta();
@@ -1797,6 +1913,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     case kWasmCmp:
     case kWasmCmpZero:
+    case kWasmTst:
     case kWasmF32Cmp:
     case kWasmF64Cmp:
       break;
@@ -2097,8 +2214,11 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kWasmClaim: {
       int count = i.InputInt32(0);
-      __ SubImm(kStackPointerRegister, kStackPointerRegister,
-                count * kSystemPointerSize);
+      __ PushRegisterLocal(kStackPointerRegister);
+      __ I32Const(count * kSystemPointerSize);
+      __ emit_op(WasmByte::kI32Sub);
+      __ TeeTurboFanSpLocal();
+      __ PopResultToRegister(kStackPointerRegister);
       frame_access_state()->IncreaseSPDelta(count);
       break;
     }
@@ -2116,13 +2236,31 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kWasmPoke: {
+      DCHECK_GT(frame_access_state()->sp_delta(), 0);
       int32_t offset = i.InputInt32(1) * kSystemPointerSize;
+      DCHECK_GE(offset, 0);
       if (instr->InputAt(0)->IsFPRegister()) {
-        StoreFloat(masm(), {kStackPointerRegister, offset},
-                   i.InputDoubleRegister(0),
-                   LocationOperand::cast(instr->InputAt(0))->representation());
+        MachineRepresentation rep =
+            LocationOperand::cast(instr->InputAt(0))->representation();
+        __ PushTurboFanSpLocal();
+        if (rep == MachineRepresentation::kFloat32) {
+          __ PushDoubleRegisterLocal(i.InputDoubleRegister(0));
+          EmitFloat32FromLocal(masm());
+          __ MemOp(WasmByte::kF32Store, 2, static_cast<uint32_t>(offset));
+        } else if (rep == MachineRepresentation::kFloat64) {
+          __ PushDoubleRegisterLocal(i.InputDoubleRegister(0));
+          __ MemOp(WasmByte::kF64Store, 3, static_cast<uint32_t>(offset));
+        } else if (rep == MachineRepresentation::kSimd128) {
+          __ PushSimd128RegisterLocal(i.InputDoubleRegister(0));
+          __ SimdMemOp(MacroAssembler::kSimd128StoreOpcode, 0,
+                       static_cast<uint32_t>(offset));
+        } else {
+          UNREACHABLE();
+        }
       } else {
-        __ StoreWord(kStackPointerRegister, offset, i.InputRegister(0));
+        __ PushTurboFanSpLocal();
+        i.PushInt32Input(masm(), 0);
+        __ MemOp(WasmByte::kI32Store, 2, static_cast<uint32_t>(offset));
       }
       break;
     }

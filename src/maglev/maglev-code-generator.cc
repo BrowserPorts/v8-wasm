@@ -16,6 +16,7 @@
 #include "src/base/logging.h"
 #include "src/codegen/code-desc.h"
 #include "src/codegen/compiler.h"
+#include "src/codegen/external-reference.h"
 #include "src/codegen/interface-descriptors-inl.h"
 #include "src/codegen/interface-descriptors.h"
 #include "src/codegen/register.h"
@@ -30,6 +31,7 @@
 #include "src/deoptimizer/frame-translation-builder.h"
 #include "src/diagnostics/gdb-jit.h"
 #include "src/execution/frame-constants.h"
+#include "src/execution/isolate-data.h"
 #include "src/flags/flags.h"
 #include "src/handles/global-handles-inl.h"
 #include "src/interpreter/bytecode-register.h"
@@ -147,40 +149,20 @@ struct MaglevStructuredCensus {
 
 bool IsStructuredMaglevOpcodeSupported(Opcode op) {
   switch (op) {
-    // Opcodes that still emit MakeDeferredCode / JumpToDeferredIf or unconverted
-    // intra-node local Labels in maglev-ir.cc / maglev-assembler-wasm.cc.
-    case Opcode::kAllocateElementsArray:
-    case Opcode::kBigIntBinaryOperation:
-    case Opcode::kCallKnownApiFunction:
-    case Opcode::kCheckCacheIndicesNotCleared:
-    case Opcode::kCheckDerivedConstructResult:
-    case Opcode::kCheckHomomorphicMap:
-    case Opcode::kCheckStringOrStringWrapper:
-    case Opcode::kCheckValueEqualsString:
-    case Opcode::kCheckedNumberOrOddballToUint8Clamped:
-    case Opcode::kFloat64SameValue:
-    case Opcode::kFloat64ToUint8Clamped:
-    case Opcode::kInt32ToUint8Clamped:
-    case Opcode::kUint32ToUint8Clamped:
-    case Opcode::kLoadDoubleDataViewElement:
-    case Opcode::kLoadSignedIntDataViewElement:
-    case Opcode::kLoadTaggedFieldByFieldIndex:
-    case Opcode::kStoreDoubleDataViewElement:
-    case Opcode::kStoreSignedIntDataViewElement:
-    case Opcode::kStringSlice:
-    case Opcode::kTaggedCountLeadingZeros:
-    case Opcode::kThrowIfNotCallable:
-    case Opcode::kThrowIfNotSuperConstructor:
-    case Opcode::kThrowReferenceErrorIfHole:
-    case Opcode::kThrowSuperAlreadyCalledIfNotHole:
-    case Opcode::kThrowSuperNotCalledIfHole:
-    case Opcode::kToNumberOrNumeric:
-    case Opcode::kUnsafeFloat64ToInt32:
-    case Opcode::kUnsafeHoleyFloat64ToInt32:
-      return false;
+    // All non-EH Maglev opcodes have been converted for structured emission.
     default:
       return true;
   }
+}
+
+bool IsStructuredMaglevEhDisabled() {
+#ifdef V8_JITLESS
+  return true;
+#else
+  static const bool disabled =
+      std::getenv("V8_WASM_NO_MAGLEV_STRUCTURED_EH") != nullptr;
+  return disabled;
+#endif
 }
 
 bool CanEmitStructuredMaglev(
@@ -203,30 +185,37 @@ bool CanEmitStructuredMaglev(
     block_index.emplace(blocks[i], i);
   }
 
+  const bool eh_disabled = IsStructuredMaglevEhDisabled();
   bool has_eh = false;
   std::unordered_set<uint16_t> blockers;
   std::vector<std::pair<uint32_t, uint32_t>> edges;
+  auto add_catch_edge = [&](uint32_t from_idx, NodeBase* node) -> bool {
+    if (!node->properties().can_throw()) return true;
+    ExceptionHandlerInfo* handler_info = node->exception_handler_info();
+    if (!handler_info->HasExceptionHandler()) return true;
+    has_eh = true;
+    if (!eh_disabled && !handler_info->ShouldLazyDeopt()) {
+      BasicBlock* real =
+          code_gen_state->RealJumpTarget(handler_info->catch_block());
+      auto it = block_index.find(real);
+      if (it == block_index.end()) return false;
+      edges.emplace_back(from_idx, it->second);
+    }
+    return true;
+  };
   for (uint32_t i = 0; i < blocks.size(); ++i) {
     BasicBlock* block = blocks[i];
-    // R1: Reject any exception handler block or node with HasExceptionHandler()
-    // (including ShouldLazyDeopt).
     if (block->is_exception_handler_block()) {
       has_eh = true;
     }
     for (Node* n : block->nodes()) {
-      if (n->properties().can_throw() &&
-          n->exception_handler_info()->HasExceptionHandler()) {
-        has_eh = true;
-      }
+      if (!add_catch_edge(i, n)) return false;
       if (!IsStructuredMaglevOpcodeSupported(n->opcode())) {
         blockers.insert(static_cast<uint16_t>(n->opcode()));
       }
     }
     ControlNode* ctrl = block->control_node();
-    if (ctrl->properties().can_throw() &&
-        ctrl->exception_handler_info()->HasExceptionHandler()) {
-      has_eh = true;
-    }
+    if (!add_catch_edge(i, ctrl)) return false;
     if (!IsStructuredMaglevOpcodeSupported(ctrl->opcode())) {
       blockers.insert(static_cast<uint16_t>(ctrl->opcode()));
     }
@@ -239,8 +228,8 @@ bool CanEmitStructuredMaglev(
     });
   }
 
-  if (has_eh || !blockers.empty()) {
-    if (MaglevStructuredCensusEnabled() && !has_eh) {
+  if ((has_eh && eh_disabled) || !blockers.empty()) {
+    if (MaglevStructuredCensusEnabled() && !(has_eh && eh_disabled)) {
       auto* census = MaglevStructuredCensus::Get();
       base::MutexGuard guard(&census->mutex);
       for (uint16_t op : blockers) {
@@ -1047,22 +1036,31 @@ class MaglevCodeGeneratingNodeProcessor {
       for (uint32_t i = 0; i < blocks.size(); ++i) {
         block_index.emplace(blocks[i], i);
       }
+      const bool eh_disabled = IsStructuredMaglevEhDisabled();
       bool has_eh = false;
       std::vector<std::pair<uint32_t, uint32_t>> edges;
+      auto record_eh = [&](uint32_t from_idx, NodeBase* node) {
+        if (!node->properties().can_throw()) return;
+        ExceptionHandlerInfo* handler_info = node->exception_handler_info();
+        if (!handler_info->HasExceptionHandler()) return;
+        has_eh = true;
+        if (!eh_disabled && !handler_info->ShouldLazyDeopt()) {
+          BasicBlock* real =
+              code_gen_state()->RealJumpTarget(handler_info->catch_block());
+          auto it = block_index.find(real);
+          if (it != block_index.end()) {
+            edges.emplace_back(from_idx, it->second);
+          }
+        }
+      };
       for (uint32_t i = 0; i < blocks.size(); ++i) {
         BasicBlock* block = blocks[i];
         if (block->is_exception_handler_block()) has_eh = true;
         for (Node* n : block->nodes()) {
-          if (n->properties().can_throw() &&
-              n->exception_handler_info()->HasExceptionHandler()) {
-            has_eh = true;
-          }
+          record_eh(i, n);
         }
         ControlNode* ctrl = block->control_node();
-        if (ctrl->properties().can_throw() &&
-            ctrl->exception_handler_info()->HasExceptionHandler()) {
-          has_eh = true;
-        }
+        record_eh(i, ctrl);
         block->ForEachSuccessor([&](BasicBlock* succ) {
           BasicBlock* real = code_gen_state()->RealJumpTarget(succ);
           auto it = block_index.find(real);
@@ -1207,41 +1205,142 @@ class MaglevCodeGeneratingNodeProcessor {
       }
     }
 
-    MaglevAssembler::TemporaryRegisterScope scratch_scope(masm());
-    scratch_scope.Include(node->regalloc_info()->general_temporaries());
-    scratch_scope.IncludeDouble(node->regalloc_info()->double_temporaries());
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+    const bool wrap_structured_eh =
+        masm_->structured_maglev_active() && node->properties().can_throw() &&
+        node->exception_handler_info()->HasExceptionHandler();
+    const size_t handlers_before =
+        wrap_structured_eh ? code_gen_state()->handlers().size() : 0;
+#endif
+    {
+      MaglevAssembler::TemporaryRegisterScope scratch_scope(masm());
+      scratch_scope.Include(node->regalloc_info()->general_temporaries());
+      scratch_scope.IncludeDouble(node->regalloc_info()->double_temporaries());
 
 #ifdef DEBUG
-    masm()->set_allow_allocate(node->properties().can_allocate());
-    masm()->set_allow_call(node->properties().is_call());
-    masm()->set_allow_deferred_call(node->properties().is_deferred_call());
+      masm()->set_allow_allocate(node->properties().can_allocate());
+      masm()->set_allow_call(node->properties().is_call());
+      masm()->set_allow_deferred_call(node->properties().is_deferred_call());
 #endif
 
 #if V8_TARGET_ARCH_WASM
-    const bool track_census = MaglevStructuredCensusEnabled();
-    const size_t deferred_before =
-        track_census ? code_gen_state()->deferred_code().size() : 0;
-    const bool poisoned_before =
-        track_census ? masm_->structured_maglev_poisoned() : false;
+      const bool track_census = MaglevStructuredCensusEnabled();
+      const size_t deferred_before =
+          track_census ? code_gen_state()->deferred_code().size() : 0;
+      const bool poisoned_before =
+          track_census ? masm_->structured_maglev_poisoned() : false;
+#if !defined(V8_JITLESS)
+      if (wrap_structured_eh) {
+        masm_->Block();
+        masm_->Block();
+        masm_->TryTable(WasmValType::kVoid, MacroAssembler::CatchKind::kCatch,
+                        wasm_builtin_abi::kExceptionTagIndex, 0);
+      }
 #endif
-    node->GenerateCode(masm(), state);
+#endif
+      node->GenerateCode(masm(), state);
 #if V8_TARGET_ARCH_WASM
-    if (track_census &&
-        code_gen_state()->deferred_code().size() > deferred_before) {
-      deferred_opcodes_.push_back(node->opcode());
-    }
-    if (track_census && !poisoned_before &&
-        masm_->structured_maglev_poisoned()) {
-      std::fprintf(stderr,
-                   "[V8_WASM_MAGLEV_CENSUS] POISONED at opcode=%s\n",
-                   OpcodeToString(node->opcode()));
-    }
+      if (track_census &&
+          code_gen_state()->deferred_code().size() > deferred_before) {
+        deferred_opcodes_.push_back(node->opcode());
+      }
+      if (track_census && !poisoned_before &&
+          masm_->structured_maglev_poisoned()) {
+        std::fprintf(stderr,
+                     "[V8_WASM_MAGLEV_CENSUS] POISONED at opcode=%s\n",
+                     OpcodeToString(node->opcode()));
+      }
 #endif
 
 #ifdef DEBUG
-    masm()->set_allow_allocate(false);
-    masm()->set_allow_call(false);
-    masm()->set_allow_deferred_call(false);
+      masm()->set_allow_allocate(false);
+      masm()->set_allow_call(false);
+      masm()->set_allow_deferred_call(false);
+#endif
+    }
+
+#if V8_TARGET_ARCH_WASM && !defined(V8_JITLESS)
+    if (wrap_structured_eh) {
+      masm_->End();
+      masm_->Br(1);
+      masm_->End();
+      if (code_gen_state()->handlers().size() > handlers_before) {
+        ExceptionHandlerInfo* const handler_info =
+            node->exception_handler_info();
+        const int total_frame_slots =
+            code_gen_state()->stack_slots() +
+            StandardFrameConstants::kFixedSlotCount;
+        masm_->RestoreHostStackUsed();
+        masm_->SubImm(
+            kStackPointerRegister, kFramePointerRegister,
+            (total_frame_slots -
+             StandardFrameConstants::kFixedSlotCountAboveFp) *
+                kSystemPointerSize);
+        // Rethrow termination exceptions directly to BeginRestartFrameCatch.
+        masm_->LoadWord(w14, kRootRegister,
+                        IsolateData::GetOffset(IsolateFieldId::kException));
+        masm_->LoadRoot(w15, RootIndex::kTerminationException);
+        masm_->PushRegisterLocal(w14);
+        masm_->PushRegisterLocal(w15);
+        masm_->emit_op(WasmByte::kI32Eq);
+        masm_->RecordBranchHint(false);
+        masm_->If();
+        masm_->Throw(wasm_builtin_abi::kExceptionTagIndex);
+        masm_->End();
+
+        auto emit_lazy_deopt_on_exception = [&]() {
+          masm_->Move(kCArgRegs[0], ExternalReference::isolate_address());
+          masm_->Move(kCArgRegs[1], kFramePointerRegister);
+          masm_->LoadCallReturnAddress(kCArgRegs[2]);
+          masm_->CallCFunction(
+              ExternalReference::maglev_deoptimize_on_exception_function(), 3,
+              0);
+          // Reload and clear pending exception after the C call (which clobbers
+          // kReturnRegister0).
+          masm_->LoadWord(kReturnRegister0, kRootRegister,
+                          IsolateData::GetOffset(IsolateFieldId::kException));
+          masm_->LoadRoot(w15, RootIndex::kTheHoleValue);
+          masm_->StoreWord(kRootRegister,
+                           IsolateData::GetOffset(IsolateFieldId::kException),
+                           w15);
+          DCHECK(masm_->IsStructuredMaglevDeoptRegistered(
+              node->lazy_deopt_info()->deopt_entry_label()));
+          masm_->jmp(node->lazy_deopt_info()->deopt_entry_label());
+        };
+
+        if (handler_info->ShouldLazyDeopt()) {
+          emit_lazy_deopt_on_exception();
+        } else {
+          masm_->PushCodeIsMarkedForDeoptimization();
+          masm_->RecordBranchHint(false);
+          masm_->If();
+          emit_lazy_deopt_on_exception();
+          masm_->End();
+
+          masm_->LoadWord(kReturnRegister0, kRootRegister,
+                          IsolateData::GetOffset(IsolateFieldId::kException));
+          masm_->LoadRoot(w15, RootIndex::kTheHoleValue);
+          masm_->StoreWord(kRootRegister,
+                           IsolateData::GetOffset(IsolateFieldId::kException),
+                           w15);
+
+          masm_->RegisterStructuredMaglevAllowedBind(
+              &handler_info->trampoline_entry());
+          MaglevAssembler::TemporaryRegisterScope trampoline_temps(masm_);
+          trampoline_temps.ResetToDefault();
+#ifdef DEBUG
+          masm_->set_allow_allocate(true);
+#endif
+          ExceptionHandlerTrampolineBuilder::Build(masm_, node);
+#ifdef DEBUG
+          masm_->set_allow_allocate(false);
+#endif
+        }
+      } else {
+        masm_->Trap();
+      }
+      masm_->End();
+    }
 #endif
 
     if (std::is_base_of_v<ValueNode, NodeT>) {
@@ -2451,6 +2550,9 @@ bool MaglevCodeGenerator::EmitDeopts() {
 }
 
 void MaglevCodeGenerator::EmitExceptionHandlerTrampolines() {
+#if V8_TARGET_ARCH_WASM
+  if (masm_.structured_maglev_active()) return;
+#endif
   if (code_gen_state_.handlers().empty()) return;
   __ RecordComment("-- Exception handler trampolines");
 

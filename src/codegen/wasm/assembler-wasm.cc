@@ -386,12 +386,68 @@ void Assembler::DataAlign(int m) {
 
 void Assembler::BeginFunctionBody(uint32_t type_index) {
   DCHECK_EQ(0, control_depth_);
+  function_type_index_ = type_index;
   if (!options().generating_embedded_builtin) EmitCodeHeader();
   control_depth_ = 1;
   operand_frames_.assign(1, {0, AbiTypeArity(type_index).results, false});
   operand_depth_ = 0;
   max_operand_depth_ = 0;
   uses_simd128_ = false;
+  local_compaction_enabled_ = false;
+  local_decl_start_ = -1;
+  local_decl_size_ = 0;
+  local_decl_group_count_ = 0;
+  used_virtual_locals_.fill(false);
+  written_virtual_locals_.fill(false);
+  local_index_patch_offsets_.clear();
+  deopt_spill_sites_.clear();
+}
+
+void Assembler::EnableLocalCompaction(int decl_start, int decl_size,
+                                      uint32_t group_count) {
+  CHECK(!local_compaction_enabled_);
+  CHECK_GE(decl_start, 0);
+  CHECK_GT(decl_size, 0);
+  CHECK(group_count == 3 || group_count == 4);
+  local_compaction_enabled_ = true;
+  local_decl_start_ = decl_start;
+  local_decl_size_ = decl_size;
+  local_decl_group_count_ = group_count;
+}
+
+void Assembler::EmitPatchableDeoptSpillStore(uint32_t base_local,
+                                             uint32_t value_local,
+                                             WasmByte store_op,
+                                             uint32_t align_log2,
+                                             uint32_t offset) {
+  CHECK(local_compaction_enabled_);
+  CHECK_LT(base_local, 128u);
+  CHECK_LT(value_local, 128u);
+  used_virtual_locals_[base_local] = true;
+  const int start = pc_offset();
+  int base_idx_off = -1;
+  int value_idx_off = -1;
+  {
+    EnsureSpace ensure_space(this);
+    emit(WasmByte::kLocalGet);
+    base_idx_off = pc_offset();
+    emit_u32v(base_local);
+    PushOperands(1);
+  }
+  {
+    EnsureSpace ensure_space(this);
+    emit(WasmByte::kLocalGet);
+    value_idx_off = pc_offset();
+    emit_u32v(value_local);
+    PushOperands(1);
+  }
+  MemOp(store_op, align_log2, offset);
+  const int end = pc_offset();
+  CHECK_EQ(base_idx_off, start + 1);
+  CHECK_EQ(value_idx_off, start + 3);
+  deopt_spill_sites_.push_back({start, end, base_idx_off, value_idx_off,
+                                static_cast<uint8_t>(base_local),
+                                static_cast<uint8_t>(value_local)});
 }
 
 void Assembler::PushOperands(uint32_t count) {
@@ -530,8 +586,8 @@ void Assembler::bind(Label* label) {
   } else {
     segment = static_cast<uint32_t>(dispatch_segment_positions_.size());
     const DispatchChunk chunk = dispatch_chunks_.back();
-    DCHECK_EQ(control_depth_, chunk.loop_depth + chunk.capacity -
-                                  (segment - 1 - chunk.first_segment));
+    CHECK_EQ(control_depth_, chunk.loop_depth + chunk.capacity -
+                                 (segment - 1 - chunk.first_segment));
     if (record_dispatch_segments_) {
       RecordRelocInfo(
           RelocInfo::WASM_ABI_REFERENCE,
@@ -868,6 +924,11 @@ void Assembler::emit_relocatable_u32v(WasmRelocation::Kind kind,
 void Assembler::LocalGet(uint32_t index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kLocalGet);
+  if (local_compaction_enabled_) {
+    CHECK_LT(index, 128u);
+    used_virtual_locals_[index] = true;
+    local_index_patch_offsets_.push_back(pc_offset());
+  }
   emit_u32v(index);
   PushOperands(1);
 }
@@ -875,6 +936,12 @@ void Assembler::LocalGet(uint32_t index) {
 void Assembler::LocalSet(uint32_t index) {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kLocalSet);
+  if (local_compaction_enabled_) {
+    CHECK_LT(index, 128u);
+    used_virtual_locals_[index] = true;
+    written_virtual_locals_[index] = true;
+    local_index_patch_offsets_.push_back(pc_offset());
+  }
   emit_u32v(index);
   PopOperands(1);
 }
@@ -882,6 +949,12 @@ void Assembler::LocalSet(uint32_t index) {
 void Assembler::LocalTee(uint32_t index) {
   if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
   emit(WasmByte::kLocalTee);
+  if (local_compaction_enabled_) {
+    CHECK_LT(index, 128u);
+    used_virtual_locals_[index] = true;
+    written_virtual_locals_[index] = true;
+    local_index_patch_offsets_.push_back(pc_offset());
+  }
   emit_u32v(index);
   ApplyOperandEffect(1, 1);
 }
@@ -944,8 +1017,9 @@ int Assembler::PushCodeAddress(int target_offset) {
 }
 
 int Assembler::PushEntryRelativeCodeAddress(int target_offset) {
-  static_assert(wasm_builtin_abi::kCodeEntryParameter < 0x80);
-  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  const uint32_t code_entry_param = CodeEntryParameter();
+  CHECK_LT(code_entry_param, 0x80u);
+  LocalGet(code_entry_param);
   if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
   emit(kWasmPointerOps.constant);
   const int position = pc_offset();
@@ -1042,7 +1116,7 @@ void Assembler::PushConstantPoolNumber(double value) {
 void Assembler::PushConstantPoolSlot(uint32_t slot) {
   CHECK(has_code_header_);
   CHECK(!options().isolate_independent_code);
-  LocalGet(wasm_builtin_abi::kCodeEntryParameter);
+  LocalGet(CodeEntryParameter());
   if (V8_UNLIKELY(buffer_overflow())) GrowBuffer();
   emit(kWasmPointerOps.load);
   emit_u32v(kWasmPointerOps.align_log2);
@@ -1202,6 +1276,7 @@ void Assembler::End() {
   --control_depth_;
   EndOperandFrame();
   if (control_depth_ != 0) return;
+  CompactLocals();
   PatchHostFrameCharges();
   if (has_code_header_) {
     PatchCodeBodySize();
@@ -1329,7 +1404,7 @@ void Assembler::CallSelf() {
   EnsureSpace ensure_space(this);
   emit(WasmByte::kCall);
   emit_relocatable_u32v(WasmRelocation::Kind::kSelfFunctionIndex, 0);
-  const TypeArity& arity = AbiTypeArity(wasm_builtin_abi::kBuiltinTypeIndex);
+  const TypeArity& arity = AbiTypeArity(function_type_index_);
   ApplyOperandEffect(arity.parameters, arity.results);
 }
 

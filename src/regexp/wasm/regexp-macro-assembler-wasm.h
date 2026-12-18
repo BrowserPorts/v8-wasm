@@ -5,6 +5,8 @@
 #ifndef V8_REGEXP_WASM_REGEXP_MACRO_ASSEMBLER_WASM_H_
 #define V8_REGEXP_WASM_REGEXP_MACRO_ASSEMBLER_WASM_H_
 
+#include <optional>
+
 #include "src/codegen/macro-assembler.h"
 #include "src/regexp/regexp-macro-assembler.h"
 
@@ -56,18 +58,37 @@ class V8_EXPORT_PRIVATE RegExpMacroAssemblerWasm
                            int bounds_check_offset, Label* on_match,
                            Label* on_no_match) override;
   bool SkipUntilBitInTableUseSimd(int advance_by) override;
+  void SkipUntilChar(int cp_offset, int advance_by, unsigned character,
+                     int bounds_check_offset, Label* on_match,
+                     Label* on_no_match) override;
   bool SkipUntilCharUseSimd(int advance_by) override;
   void SkipUntilCharSimd(int cp_offset, int advance_by, unsigned character,
                          int bounds_check_offset, Label* on_match,
                          Label* on_no_match) override;
+  void SkipUntilCharAnd(int cp_offset, int advance_by, unsigned character,
+                        unsigned mask, int bounds_check_offset, Label* on_match,
+                        Label* on_no_match) override;
   bool SkipUntilCharAndUseSimd(int advance_by) override;
   void SkipUntilCharAndSimd(int cp_offset, int advance_by, unsigned character,
                             unsigned mask, int bounds_check_offset,
                             Label* on_match, Label* on_no_match) override;
+  void SkipUntilCharOrChar(int cp_offset, int advance_by, unsigned char1,
+                           unsigned char2, int bounds_check_offset,
+                           Label* on_match, Label* on_no_match) override;
   bool SkipUntilCharOrCharUseSimd(int advance_by) override;
   void SkipUntilCharOrCharSimd(int cp_offset, int advance_by, unsigned char1,
                                unsigned char2, int bounds_check_offset,
                                Label* on_match, Label* on_no_match) override;
+  void SkipUntilGtOrNotBitInTable(int cp_offset, int advance_by,
+                                  unsigned character, Handle<ByteArray> table,
+                                  int bounds_check_offset, Label* on_match,
+                                  Label* on_no_match) override;
+  void SkipUntilOneOfMasked(int cp_offset, int advance_by, unsigned both_chars,
+                            unsigned both_mask, int max_offset, unsigned chars1,
+                            unsigned mask1, unsigned chars2, unsigned mask2,
+                            Label* on_match1, Label* on_match2,
+                            Label* on_failure) override;
+  void SkipUntilOneOfMasked3(const SkipUntilOneOfMasked3Args& args) override;
   void CheckPosition(int cp_offset, Label* on_outside_input) override;
   void CheckSpecialClassRanges(StandardCharacterSet type,
                                Label* on_no_match) override;
@@ -135,15 +156,25 @@ class V8_EXPORT_PRIVATE RegExpMacroAssemblerWasm
       kIsolateOffset - kSystemPointerSize;
 
   static constexpr int kRegExpCodeSize = 1024;
+  static constexpr int kMaxInlinedBacktracks = 20;
 
   void CallCFunctionFromIrregexpCode(ExternalReference function,
                                      std::initializer_list<Register> arguments);
 
-  void CheckPreemption();
+  void EmitBacktrackLimitCheck();
+  void EmitBacktrackFastPath();
   void CheckStackLimit();
   void AssertAboveStackLimitMinusSlack();
   void CallCheckStackGuardState(int extra_space = 0);
   void CallIsCharacterInRangeArray(const ZoneList<CharacterRange>* ranges);
+
+  void PushOutsideInputCondition(int cp_offset);
+  void EmitSkipUntilBitInTableCore(int cp_offset, Handle<ByteArray> table,
+                                   Handle<ByteArray> nibble_table,
+                                   int advance_by, int bounds_check_offset,
+                                   Label* on_match, Label* on_no_match,
+                                   std::optional<uint32_t> exit_block_depth,
+                                   bool tables_hoisted);
 
   int register_location(int register_index);
   void LoadRegister(Register dst, int register_index);
@@ -176,11 +207,13 @@ class V8_EXPORT_PRIVATE RegExpMacroAssemblerWasm
 
   int num_registers_;
   const int num_saved_registers_;
+  int inlined_backtrack_count_ = 0;
 
   Label entry_label_;
   Label start_label_;
   Label success_label_;
   Label backtrack_label_;
+  Label backtrack_preempt_label_;
   Label exit_label_;
   Label return_w0_label_;
   Label exit_with_exception_label_;

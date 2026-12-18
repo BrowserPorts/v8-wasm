@@ -97,7 +97,8 @@ enum class IsolateFieldId : uint8_t;
   V(wasm_code_start_for_pc_function, "CodeDispatch::CodeStartForPc")         \
   V(wasm_resume_segment_for_pc_function, "CodeDispatch::ResumeSegmentForPc") \
   V(wasm_find_exception_handler_function, "WasmFindExceptionHandler")        \
-  V(maglev_find_exception_handler_function, "MaglevFindExceptionHandler")
+  V(maglev_find_exception_handler_function, "MaglevFindExceptionHandler")    \
+  V(maglev_deoptimize_on_exception_function, "MaglevDeoptimizeOnException")
 #else
 #define EXTERNAL_REFERENCE_LIST_WITH_ISOLATE_WASM_JIT(V)
 #define EXTERNAL_REFERENCE_LIST_WASM_JIT(V)

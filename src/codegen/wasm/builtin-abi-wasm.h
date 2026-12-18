@@ -12,7 +12,14 @@
 #define V8_WASM_FP1_BUILTIN_FP_PARAMETER_COUNT 1
 #define V8_WASM_FP1_BUILTIN_PARAMETER_COUNT \
   (V8_WASM_UNIFORM_GP_PARAMETER_COUNT + V8_WASM_FP1_BUILTIN_FP_PARAMETER_COUNT)
+#define V8_WASM_PURE_FP1_BUILTIN_PARAMETER_COUNT 3
 #define V8_WASM_WRITE_BARRIER_PARAMETER_COUNT 4
+#define V8_WASM_JS_ABI_ENABLED 1
+#define V8_WASM_JS_PARAMETER_COUNT 8
+#define V8_WASM_JS_CODE_ENTRY_PARAMETER 7
+#define V8_WASM_JS_INSTALLER_ID_LOCAL 8
+#define V8_WASM_JS_CODE_ID_BIT 0x40000000
+#define V8_WASM_JS_CODE_ID_MASK 0x3fffffff
 #define V8_WASM_STACK_POINTER_PARAMETER 12
 #define V8_WASM_CALL_ENTRY_TARGET_PARAMETER 14
 #define V8_WASM_CALL_ENTRY_ID_LOCAL 15
@@ -88,6 +95,7 @@ namespace wasm_builtin_abi {
 
 inline constexpr uint32_t kFunctionTableIndex = 0;
 inline constexpr uint32_t kGeneratedCodeTableIndex = 1;
+inline constexpr uint32_t kJsCodeTableIndex = 2;
 inline constexpr uint32_t kFunctionTableBase = 1024;
 inline constexpr uint32_t kExceptionTagIndex = 0;
 
@@ -130,8 +138,18 @@ inline constexpr uint32_t kWideI32CallTypeIndex = kRuntimePairCallTypeIndex + 1;
 inline constexpr uint32_t kCallEntryTypeIndex = kWideI32CallTypeIndex + 1;
 inline constexpr uint32_t kBytecodeHandlerTypeIndex = kCallEntryTypeIndex + 1;
 inline constexpr uint32_t kFp1BuiltinTypeIndex = kBytecodeHandlerTypeIndex + 1;
-inline constexpr uint32_t kWriteBarrierTypeIndex = kFp1BuiltinTypeIndex + 1;
-inline constexpr uint32_t kTypeCount = kWriteBarrierTypeIndex + 1;
+inline constexpr uint32_t kPureFp1BuiltinTypeIndex = kFp1BuiltinTypeIndex + 1;
+inline constexpr uint32_t kWriteBarrierTypeIndex = kPureFp1BuiltinTypeIndex + 1;
+inline constexpr uint32_t kJsFunctionTypeIndex = kWriteBarrierTypeIndex + 1;
+inline constexpr uint32_t kTypeCount = kJsFunctionTypeIndex + 1;
+
+// Encoded in AddressingModeField for indirect builtin calls with an FP input.
+enum class FpBuiltinAbi : uint8_t {
+  kNone = 0,
+  kPureD0 = 1,
+  kGeneralD0 = 2,
+  kGeneralD1 = 3,
+};
 
 inline constexpr uint32_t kCodeIdOffset = 0;
 inline constexpr uint32_t kCodeBodySizeOffset = kCodeIdOffset + kUInt32Size;
@@ -140,6 +158,8 @@ inline constexpr uint32_t kInvalidCodeId = 0;
 inline constexpr uint32_t kRedispatchCodeId = V8_WASM_REDISPATCH_CODE_ID;
 inline constexpr uint32_t kFirstAssignedCodeId = kRedispatchCodeId + 1;
 inline constexpr uint32_t kUnregisteredCodeId = 0xffffffff;
+inline constexpr uint32_t kJsCodeIdBit = V8_WASM_JS_CODE_ID_BIT;
+inline constexpr uint32_t kCodeIdMask = V8_WASM_JS_CODE_ID_MASK;
 
 constexpr uint32_t I32CallTypeIndex(uint32_t arity) {
   return kFirstI32CallTypeIndex + arity;
@@ -183,6 +203,18 @@ inline constexpr std::array<Register, V8_WASM_WRITE_BARRIER_PARAMETER_COUNT>
         kRootRegister,          // param 3: root (w13)
 };
 
+inline constexpr std::array<Register, V8_WASM_JS_PARAMETER_COUNT - 1>
+    kJsFunctionParamRegs = {
+        kJavaScriptCallArgCountRegister,   // w0  -> param 0
+        kJavaScriptCallTargetRegister,     // w3  -> param 1
+        kContextRegister,                  // w4  -> param 2
+        kJavaScriptCallNewTargetRegister,  // w9  -> param 3
+        kJavaScriptCallExtraArg1Register,  // w10 -> param 4
+        kFramePointerRegister,             // w11 -> param 5
+        kRootRegister,                     // w13 -> param 6
+};
+// param 7 is code_entry (kJsCodeEntryParameter).
+
 static_assert([]() {
   for (Register r : kBytecodeHandlerParamRegs) {
     if (r.code() >= V8_WASM_UNIFORM_GP_PARAMETER_COUNT) return false;
@@ -210,6 +242,8 @@ inline constexpr int kDeoptSimd128SaveBase =
     kDeoptSavedSize + kNumDoubleRegs * kSimd128Size;
 
 inline constexpr uint32_t kCodeEntryParameter = V8_WASM_STACK_POINTER_PARAMETER;
+inline constexpr uint32_t kJsCodeEntryParameter =
+    V8_WASM_JS_CODE_ENTRY_PARAMETER;
 
 inline constexpr WasmValType kPointerType =
     kSystemPointerSize == kInt64Size ? WasmValType::kI64 : WasmValType::kI32;
@@ -323,9 +357,17 @@ inline void ForEachType(EmitType emit_type) {
         params[V8_WASM_UNIFORM_GP_PARAMETER_COUNT] = kF64;
         return params;
       }();
+  static constexpr std::array<uint8_t, V8_WASM_PURE_FP1_BUILTIN_PARAMETER_COUNT>
+      kPureFp1BuiltinParameters = {kGeneral, kGeneral, kF64};
   static constexpr std::array<uint8_t, V8_WASM_WRITE_BARRIER_PARAMETER_COUNT>
       kWriteBarrierParameters = [] {
         std::array<uint8_t, V8_WASM_WRITE_BARRIER_PARAMETER_COUNT> params{};
+        params.fill(kGeneral);
+        return params;
+      }();
+  static constexpr std::array<uint8_t, V8_WASM_JS_PARAMETER_COUNT>
+      kJsFunctionParameters = [] {
+        std::array<uint8_t, V8_WASM_JS_PARAMETER_COUNT> params{};
         params.fill(kGeneral);
         return params;
       }();
@@ -336,7 +378,11 @@ inline void ForEachType(EmitType emit_type) {
             base::VectorOf(kUniformResults));
   emit_type(base::VectorOf(kFp1BuiltinParameters),
             base::VectorOf(kUniformResults));
+  emit_type(base::VectorOf(kPureFp1BuiltinParameters),
+            base::VectorOf(kUniformResults));
   emit_type(base::VectorOf(kWriteBarrierParameters), {});
+  emit_type(base::VectorOf(kJsFunctionParameters),
+            base::VectorOf(kUniformResults));
 }
 
 inline void EmitTypeSection(std::vector<uint8_t>* bytes) {

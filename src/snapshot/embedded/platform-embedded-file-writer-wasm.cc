@@ -122,6 +122,7 @@ constexpr uint32_t kFunctionTableSymbol = kExceptionTagSymbol + 1;
 constexpr uint32_t kBaseSymbolCount = kFunctionTableSymbol + 1;
 constexpr char kCallEntryName[] = "v8_wasm_call_entry";
 constexpr char kGeneratedCodeTableName[] = "v8_wasm_generated_code_table";
+constexpr char kJsCodeTableName[] = "v8_wasm_js_code_table";
 constexpr char kHeapBaseName[] = "__heap_base";
 
 bool UsesCallEntry(
@@ -136,12 +137,13 @@ bool UsesCallEntry(
   return false;
 }
 
-bool UsesGeneratedCodeTable(
-    const std::vector<WasmRelocation> (&relocations)[Builtins::kBuiltinCount]) {
+bool UsesTable(
+    const std::vector<WasmRelocation> (&relocations)[Builtins::kBuiltinCount],
+    uint32_t table_index) {
   for (const std::vector<WasmRelocation>& builtin_relocations : relocations) {
     for (const WasmRelocation& relocation : builtin_relocations) {
       if (relocation.kind == WasmRelocation::Kind::kTableNumber &&
-          relocation.value == wasm_builtin_abi::kGeneratedCodeTableIndex) {
+          relocation.value == table_index) {
         return true;
       }
     }
@@ -197,11 +199,15 @@ PlatformEmbeddedFileWriterWasm::PlatformEmbeddedFileWriterWasm(
       blob_(blob),
       relocations_(relocations),
       function_import_count_(UsesCallEntry(relocations) ? 1 : 0),
-      uses_generated_code_table_(UsesGeneratedCodeTable(relocations)),
+      uses_generated_code_table_(
+          UsesTable(relocations, wasm_builtin_abi::kGeneratedCodeTableIndex)),
+      uses_js_code_table_(
+          UsesTable(relocations, wasm_builtin_abi::kJsCodeTableIndex)),
       uses_heap_base_(UsesHeapBase(relocations)) {
   uint32_t next_symbol = kBaseSymbolCount;
   if (function_import_count_ != 0) call_entry_symbol_ = next_symbol++;
   if (uses_generated_code_table_) generated_code_table_symbol_ = next_symbol++;
+  if (uses_js_code_table_) js_code_table_symbol_ = next_symbol++;
   if (uses_heap_base_) heap_base_symbol_ = next_symbol++;
   total_symbol_count_ = next_symbol;
   uint32_t code_size = blob->code_size();
@@ -293,6 +299,7 @@ void PlatformEmbeddedFileWriterWasm::EmitTypeSection() {
 void PlatformEmbeddedFileWriterWasm::EmitImportSection() {
   std::vector<uint8_t> payload;
   EmitU32V(&payload, 2 + (uses_generated_code_table_ ? 1 : 0) +
+                         (uses_js_code_table_ ? 1 : 0) +
                          ImportedGlobalCount() + function_import_count_);
   if (function_import_count_ != 0) {
     EmitName(&payload, "env");
@@ -314,6 +321,14 @@ void PlatformEmbeddedFileWriterWasm::EmitImportSection() {
   if (uses_generated_code_table_) {
     EmitName(&payload, "env");
     EmitName(&payload, kGeneratedCodeTableName);
+    payload.push_back(kTableImport);
+    payload.push_back(kFuncRefType);
+    payload.push_back(kLimitsNoMaximum);
+    EmitU32V(&payload, 0);
+  }
+  if (uses_js_code_table_) {
+    EmitName(&payload, "env");
+    EmitName(&payload, kJsCodeTableName);
     payload.push_back(kTableImport);
     payload.push_back(kFuncRefType);
     payload.push_back(kLimitsNoMaximum);
@@ -351,9 +366,18 @@ void PlatformEmbeddedFileWriterWasm::EmitFunctionSection() {
       }
       CHECK_LE(fp_params, 1);
       CHECK_EQ(MacroAssembler::IsFp1Builtin(builtin), fp_params == 1);
+      const bool is_pure_fp1_shape =
+          fp_params == 1 && !descriptor.HasContextParameter() &&
+          descriptor.GetRegisterParameterCount() == 1 &&
+          descriptor.GetStackParameterCount() == 0 &&
+          descriptor.GetDoubleRegisterParameter(0) == d0 &&
+          descriptor.GetReturnCount() == 1 &&
+          !IsFloatingPoint(descriptor.GetReturnType(0).representation());
+      CHECK_EQ(MacroAssembler::IsPureFp1Builtin(builtin), is_pure_fp1_shape);
       const bool is_wb_desc = (descriptor == wb_descriptor);
       CHECK_EQ(MacroAssembler::IsWriteBarrierBuiltin(builtin), is_wb_desc);
     } else {
+      CHECK(!MacroAssembler::IsPureFp1Builtin(builtin));
       CHECK(!MacroAssembler::IsFp1Builtin(builtin));
       CHECK(!MacroAssembler::IsWriteBarrierBuiltin(builtin));
     }
@@ -458,13 +482,20 @@ void PlatformEmbeddedFileWriterWasm::EmitCodeSection() {
             PatchPaddedLeb(field, 0);
             code_relocations_.push_back(
                 {kTableNumberLeb, offset, kFunctionTableSymbol, 0});
-          } else {
-            CHECK_EQ(relocation.value,
-                     wasm_builtin_abi::kGeneratedCodeTableIndex);
+          } else if (relocation.value ==
+                     wasm_builtin_abi::kGeneratedCodeTableIndex) {
             CHECK(uses_generated_code_table_);
             PatchPaddedLeb(field, 1);
             code_relocations_.push_back(
                 {kTableNumberLeb, offset, generated_code_table_symbol_, 0});
+          } else {
+            CHECK_EQ(relocation.value, wasm_builtin_abi::kJsCodeTableIndex);
+            CHECK(uses_js_code_table_);
+            const uint32_t obj_table_idx =
+                uses_generated_code_table_ ? 2u : 1u;
+            PatchPaddedLeb(field, obj_table_idx);
+            code_relocations_.push_back(
+                {kTableNumberLeb, offset, js_code_table_symbol_, 0});
           }
           break;
         case WasmRelocation::Kind::kHeapBase:
@@ -583,6 +614,11 @@ void PlatformEmbeddedFileWriterWasm::EmitLinkingSection() {
     symbols.push_back(kTableSymbolKind);
     EmitU32V(&symbols, kUndefined);
     EmitU32V(&symbols, 1);
+  }
+  if (uses_js_code_table_) {
+    symbols.push_back(kTableSymbolKind);
+    EmitU32V(&symbols, kUndefined);
+    EmitU32V(&symbols, uses_generated_code_table_ ? 2 : 1);
   }
   if (uses_heap_base_) {
     symbols.push_back(kDataSymbolKind);

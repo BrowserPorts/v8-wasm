@@ -5,6 +5,7 @@
 #ifndef V8_CODEGEN_WASM_ASSEMBLER_WASM_H_
 #define V8_CODEGEN_WASM_ASSEMBLER_WASM_H_
 
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -505,16 +506,38 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
 
   uint32_t control_depth() const { return control_depth_; }
   bool has_code_header() const { return has_code_header_; }
+  uint32_t function_type_index() const { return function_type_index_; }
+  bool is_js_abi() const {
+    return function_type_index_ == wasm_builtin_abi::kJsFunctionTypeIndex;
+  }
 
  protected:
+  struct DeoptSpillSite {
+    int start_offset;
+    int end_offset;
+    int base_local_idx_offset;
+    int value_local_idx_offset;
+    uint8_t base_virtual_local;
+    uint8_t value_virtual_local;
+  };
+
   void BeginFunctionBody(
       uint32_t type_index = wasm_builtin_abi::kBuiltinTypeIndex);
+  void EnableLocalCompaction(int decl_start, int decl_size,
+                             uint32_t group_count);
+  void EmitPatchableDeoptSpillStore(uint32_t base_local, uint32_t value_local,
+                                    WasmByte store_op, uint32_t align_log2,
+                                    uint32_t offset);
+  virtual void CompactLocals() {}
   void RecordHostFrameCharge(int position) {
     host_frame_charge_positions_.push_back(position);
   }
   virtual uint32_t BuiltinHostFrameCharge(uint32_t cost);
   virtual uint32_t FunctionParameterCount() const {
     return V8_WASM_UNIFORM_PARAMETER_COUNT;
+  }
+  virtual uint32_t CodeEntryParameter() const {
+    return wasm_builtin_abi::kCodeEntryParameter;
   }
   void PushOperands(uint32_t count);
   void PopOperands(uint32_t count);
@@ -532,6 +555,15 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   virtual bool TryStructuredBranchIf(Label* label, bool unlikely) {
     return false;
   }
+
+  bool local_compaction_enabled_ = false;
+  int local_decl_start_ = -1;
+  int local_decl_size_ = 0;
+  uint32_t local_decl_group_count_ = 0;
+  std::array<bool, 128> used_virtual_locals_{};
+  std::array<bool, 128> written_virtual_locals_{};
+  std::vector<int> local_index_patch_offsets_;
+  std::vector<DeoptSpillSite> deopt_spill_sites_;
 
  private:
   friend class EnsureSpace;
@@ -593,6 +625,7 @@ class V8_EXPORT_PRIVATE Assembler : public AssemblerBase {
   base::Vector<const uint8_t> relocation_info() const;
 
   uint32_t control_depth_ = 0;
+  uint32_t function_type_index_ = wasm_builtin_abi::kBuiltinTypeIndex;
   bool has_code_header_ = false;
   std::vector<int> host_frame_charge_positions_;
   std::vector<OperandFrame> operand_frames_;

@@ -659,18 +659,16 @@ inline void MaglevAssembler::StoreTaggedSignedField(Register object, int offset,
 
 inline void MaglevAssembler::StoreTaggedSignedField(Register object, int offset,
                                                     Tagged<Smi> value) {
-  TemporaryRegisterScope scope(this);
-  Register scratch = scope.AcquireScratch();
-  Move(scratch, value);
-  StoreWord(FieldMemOperand(object, offset), scratch);
+  const uint32_t memarg_offset = PushAddress(object, offset - kHeapObjectTag);
+  I32Const(static_cast<int32_t>(value.ptr()));
+  MemOp(WasmByte::kI32Store, 2, memarg_offset);
 }
 
 inline void MaglevAssembler::StoreInt32Field(Register object, int offset,
                                              int32_t value) {
-  TemporaryRegisterScope scope(this);
-  Register scratch = scope.AcquireScratch();
-  Move(scratch, value);
-  StoreWord(FieldMemOperand(object, offset), scratch);
+  const uint32_t memarg_offset = PushAddress(object, offset - kHeapObjectTag);
+  I32Const(value);
+  MemOp(WasmByte::kI32Store, 2, memarg_offset);
 }
 
 inline void MaglevAssembler::StoreField(MemOperand operand, Register value,
@@ -688,37 +686,28 @@ inline void MaglevAssembler::StoreField(MemOperand operand, Register value,
 inline void MaglevAssembler::ReverseByteOrder(Register value, int size) {
   if (size == 2) {
     PushRegisterLocal(value);
-    I32Const(8);
+    I32Const(24);
     emit_op(WasmByte::kI32Shl);
-    I32Const(0xff00);
-    emit_op(WasmByte::kI32And);
+    I32Const(16);
+    emit_op(WasmByte::kI32ShrS);
     PushRegisterLocal(value);
     I32Const(8);
     emit_op(WasmByte::kI32ShrU);
     I32Const(0x00ff);
     emit_op(WasmByte::kI32And);
     emit_op(WasmByte::kI32Or);
-    emit_op(WasmByte::kI32Extend16S);
     PopResultToRegister(value);
   } else if (size == 4) {
     PushRegisterLocal(value);
-    I32Const(24);
-    emit_op(WasmByte::kI32Shl);
+    I32Const(8);
+    emit_op(WasmByte::kI32Rotr);
+    I32Const(static_cast<int32_t>(0xff00ff00u));
+    emit_op(WasmByte::kI32And);
     PushRegisterLocal(value);
     I32Const(8);
-    emit_op(WasmByte::kI32Shl);
-    I32Const(0x00ff0000);
+    emit_op(WasmByte::kI32Rotl);
+    I32Const(0x00ff00ff);
     emit_op(WasmByte::kI32And);
-    emit_op(WasmByte::kI32Or);
-    PushRegisterLocal(value);
-    I32Const(8);
-    emit_op(WasmByte::kI32ShrU);
-    I32Const(0x0000ff00);
-    emit_op(WasmByte::kI32And);
-    emit_op(WasmByte::kI32Or);
-    PushRegisterLocal(value);
-    I32Const(24);
-    emit_op(WasmByte::kI32ShrU);
     emit_op(WasmByte::kI32Or);
     PopResultToRegister(value);
   } else {
@@ -1200,10 +1189,44 @@ inline Condition MaglevAssembler::CompareInstanceTypeRange(
 inline void MaglevAssembler::CompareInstanceTypeAndJumpIf(
     Register map, InstanceType type, Condition cond, Label* target,
     Label::Distance distance) {
-  Load(w15, FieldMemOperand(map, offsetof(Map, instance_type_)),
-       WasmByte::kI32Load16U, 1);
-  CompareInt32AndJumpIf(w15, static_cast<int32_t>(type), cond, target,
-                        distance);
+  MemOp(WasmByte::kI32Load16U, 1,
+        PushAddress(map, offsetof(Map, instance_type_) - kHeapObjectTag));
+  I32Const(static_cast<int32_t>(type));
+  switch (cond) {
+    case kEqual:
+      emit_op(WasmByte::kI32Eq);
+      break;
+    case kNotEqual:
+      emit_op(WasmByte::kI32Ne);
+      break;
+    case kLessThan:
+      emit_op(WasmByte::kI32LtS);
+      break;
+    case kLessThanEqual:
+      emit_op(WasmByte::kI32LeS);
+      break;
+    case kGreaterThan:
+      emit_op(WasmByte::kI32GtS);
+      break;
+    case kGreaterThanEqual:
+      emit_op(WasmByte::kI32GeS);
+      break;
+    case kUnsignedLessThan:
+      emit_op(WasmByte::kI32LtU);
+      break;
+    case kUnsignedLessThanEqual:
+      emit_op(WasmByte::kI32LeU);
+      break;
+    case kUnsignedGreaterThan:
+      emit_op(WasmByte::kI32GtU);
+      break;
+    case kUnsignedGreaterThanEqual:
+      emit_op(WasmByte::kI32GeU);
+      break;
+    default:
+      UNREACHABLE();
+  }
+  BranchIf(target);
 }
 
 template <typename NodeT>
@@ -1760,14 +1783,28 @@ inline void MaglevAssembler::TestInt32AndJumpIfAnySet(
 
 inline void MaglevAssembler::TestInt32AndJumpIfAnySet(
     MemOperand operand, int32_t mask, Label* target, Label::Distance distance) {
-  LoadWord(w15, operand);
-  TestInt32AndJumpIfAnySet(w15, mask, target, distance);
+  const uint32_t memarg_offset =
+      operand.has_index()
+          ? PushScaledAddress(operand.base(), operand.index(), operand.shift(),
+                              operand.offset())
+          : PushAddress(operand.base(), operand.offset());
+  MemOp(WasmByte::kI32Load, 2, memarg_offset);
+  I32Const(mask);
+  emit_op(WasmByte::kI32And);
+  BranchIf(target);
 }
 
 inline void MaglevAssembler::TestUint8AndJumpIfAnySet(
     MemOperand operand, uint8_t mask, Label* target, Label::Distance distance) {
-  LoadByte(w15, operand);
-  TestInt32AndJumpIfAnySet(w15, mask, target, distance);
+  const uint32_t memarg_offset =
+      operand.has_index()
+          ? PushScaledAddress(operand.base(), operand.index(), operand.shift(),
+                              operand.offset())
+          : PushAddress(operand.base(), operand.offset());
+  MemOp(WasmByte::kI32Load8U, 0, memarg_offset);
+  I32Const(mask);
+  emit_op(WasmByte::kI32And);
+  BranchIf(target);
 }
 
 inline void MaglevAssembler::TestInt32AndJumpIfAllClear(
@@ -1781,14 +1818,30 @@ inline void MaglevAssembler::TestInt32AndJumpIfAllClear(
 
 inline void MaglevAssembler::TestInt32AndJumpIfAllClear(
     MemOperand operand, int32_t mask, Label* target, Label::Distance distance) {
-  LoadWord(w15, operand);
-  TestInt32AndJumpIfAllClear(w15, mask, target, distance);
+  const uint32_t memarg_offset =
+      operand.has_index()
+          ? PushScaledAddress(operand.base(), operand.index(), operand.shift(),
+                              operand.offset())
+          : PushAddress(operand.base(), operand.offset());
+  MemOp(WasmByte::kI32Load, 2, memarg_offset);
+  I32Const(mask);
+  emit_op(WasmByte::kI32And);
+  emit_op(WasmByte::kI32Eqz);
+  BranchIf(target);
 }
 
 inline void MaglevAssembler::TestUint8AndJumpIfAllClear(
     MemOperand operand, uint8_t mask, Label* target, Label::Distance distance) {
-  LoadByte(w15, operand);
-  TestInt32AndJumpIfAllClear(w15, mask, target, distance);
+  const uint32_t memarg_offset =
+      operand.has_index()
+          ? PushScaledAddress(operand.base(), operand.index(), operand.shift(),
+                              operand.offset())
+          : PushAddress(operand.base(), operand.offset());
+  MemOp(WasmByte::kI32Load8U, 0, memarg_offset);
+  I32Const(mask);
+  emit_op(WasmByte::kI32And);
+  emit_op(WasmByte::kI32Eqz);
+  BranchIf(target);
 }
 
 inline void MaglevAssembler::LoadContextCellState(Register state,

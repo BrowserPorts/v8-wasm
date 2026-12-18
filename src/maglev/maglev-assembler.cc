@@ -416,6 +416,9 @@ void MaglevAssembler::MaterialiseValueNode(Register dst, ValueNode* value) {
     switch (value->properties().value_representation()) {
       case ValueRepresentation::kInt32: {
         Label done;
+#if V8_TARGET_ARCH_WASM
+        BeginStructuredForwardLabelIfActive(&done);
+#endif
         TemporaryRegisterScope temps(this);
         Register scratch = temps.AcquireScratch();
         Move(scratch, src);
@@ -425,11 +428,18 @@ void MaglevAssembler::MaterialiseValueNode(Register dst, ValueNode* value) {
         Int32ToDouble(builtin_input_value, scratch);
         CallBuiltin<Builtin::kNewHeapNumber>(builtin_input_value);
         Move(dst, kReturnRegister0);
+#if V8_TARGET_ARCH_WASM
+        EndStructuredForwardLabelOrBind(&done);
+#else
         bind(&done);
+#endif
         break;
       }
       case ValueRepresentation::kUint32: {
         Label done;
+#if V8_TARGET_ARCH_WASM
+        BeginStructuredForwardLabelIfActive(&done);
+#endif
         TemporaryRegisterScope temps(this);
         Register scratch = temps.AcquireScratch();
         Move(scratch, src);
@@ -439,7 +449,11 @@ void MaglevAssembler::MaterialiseValueNode(Register dst, ValueNode* value) {
         Uint32ToDouble(builtin_input_value, scratch);
         CallBuiltin<Builtin::kNewHeapNumber>(builtin_input_value);
         Move(dst, kReturnRegister0);
+#if V8_TARGET_ARCH_WASM
+        EndStructuredForwardLabelOrBind(&done);
+#else
         bind(&done);
+#endif
         break;
       }
       case ValueRepresentation::kFloat64:
@@ -449,6 +463,10 @@ void MaglevAssembler::MaterialiseValueNode(Register dst, ValueNode* value) {
         break;
       case ValueRepresentation::kHoleyFloat64: {
         Label load_undefined, done;
+#if V8_TARGET_ARCH_WASM
+        BeginStructuredForwardLabelIfActive(&done);
+        BeginStructuredForwardLabelIfActive(&load_undefined);
+#endif
         JumpIfHoleNan(src, &load_undefined, Label::kNear);
 #ifdef V8_ENABLE_UNDEFINED_DOUBLE
         JumpIfUndefinedNan(src, &load_undefined, Label::kNear);
@@ -457,13 +475,24 @@ void MaglevAssembler::MaterialiseValueNode(Register dst, ValueNode* value) {
         CallBuiltin<Builtin::kNewHeapNumber>(builtin_input_value);
         Move(dst, kReturnRegister0);
         Jump(&done);
+#if V8_TARGET_ARCH_WASM
+        EndStructuredForwardLabelOrBind(&load_undefined);
+#else
         bind(&load_undefined);
+#endif
         LoadRoot(dst, RootIndex::kUndefinedValue);
+#if V8_TARGET_ARCH_WASM
+        EndStructuredForwardLabelOrBind(&done);
+#else
         bind(&done);
+#endif
         break;
       }
       case ValueRepresentation::kIntPtr: {
         Label done;
+#if V8_TARGET_ARCH_WASM
+        BeginStructuredForwardLabelIfActive(&done);
+#endif
         TemporaryRegisterScope temps(this);
         Register scratch = temps.AcquireScratch();
         Move(scratch, src);
@@ -473,7 +502,11 @@ void MaglevAssembler::MaterialiseValueNode(Register dst, ValueNode* value) {
         IntPtrToDouble(builtin_input_value, scratch);
         CallBuiltin<Builtin::kNewHeapNumber>(builtin_input_value);
         Move(dst, kReturnRegister0);
+#if V8_TARGET_ARCH_WASM
+        EndStructuredForwardLabelOrBind(&done);
+#else
         bind(&done);
+#endif
         break;
       }
       case ValueRepresentation::kTagged:

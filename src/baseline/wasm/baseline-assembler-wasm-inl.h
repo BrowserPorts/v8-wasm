@@ -39,6 +39,8 @@ class BaselineAssembler::ScratchRegisterScope {
   size_t next_index_;
 };
 
+void BaselineAssembler::CodeEntry() const { masm_->EmitJsFunctionPrologue(); }
+
 namespace detail {
 
 #ifdef DEBUG
@@ -409,10 +411,10 @@ void BaselineAssembler::LoadWord8Field(Register output, Register source,
 
 void BaselineAssembler::StoreTaggedSignedField(Register target, int offset,
                                                Tagged<Smi> value) {
-  ScratchRegisterScope temps(this);
-  Register tmp = temps.AcquireScratch();
-  __ Move(tmp, value);
-  __ StoreWord(target, offset - kHeapObjectTag, tmp);
+  const uint32_t memarg_offset =
+      masm_->PushAddress(target, offset - kHeapObjectTag);
+  masm_->I32Const(static_cast<int32_t>(value.ptr()));
+  masm_->MemOp(WasmByte::kI32Store, 2, memarg_offset);
 }
 
 void BaselineAssembler::StoreTaggedFieldWithWriteBarrier(Register target,
@@ -608,11 +610,18 @@ void BaselineAssembler::EmitReturn(MacroAssembler* masm) {
   masm->Move(params_size, actual_params_size);
   masm->End();
 
+  DCHECK_NE(params_size, w15);
   masm->PublishCallerPCFromFrame();
-  masm->Move(kStackPointerRegister, kFramePointerRegister);
-  masm->PopWord(kFramePointerRegister);
-  masm->AddImm(kStackPointerRegister, kStackPointerRegister, kPCOnStackSize);
-  masm->DropArguments(params_size);
+  masm->Move(w15, kFramePointerRegister);
+  masm->LoadWord(kFramePointerRegister, w15, 0);
+  masm->PushRegisterLocal(w15);
+  masm->I32Const(kSystemPointerSize + kPCOnStackSize);
+  masm->emit_op(WasmByte::kI32Add);
+  masm->PushRegisterLocal(params_size);
+  masm->I32Const(kSystemPointerSizeLog2);
+  masm->emit_op(WasmByte::kI32Shl);
+  masm->emit_op(WasmByte::kI32Add);
+  masm->PopResultToRegister(kStackPointerRegister);
   masm->PushRegisterLocal(kReturnRegister0);
 }
 
