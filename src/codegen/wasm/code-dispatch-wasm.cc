@@ -325,6 +325,27 @@ constexpr uint32_t kPointerBits = kSystemPointerSize * kBitsPerByte;
 constexpr uint32_t kMaxCodeIds =
     static_cast<uint32_t>(wasm::kV8MaxWasmTableSize);
 constexpr size_t kMaxSlabFunctions = 64;
+constexpr size_t kDefaultMaxTombstones = 4096;
+
+EM_JS(void, V8WasmVerifyRequiredExports, (), {
+  const required = [
+    '__stack_pointer',
+    'v8_wasm_generated_code_table',
+    'v8_wasm_js_code_table',
+    'v8_wasm_host_stack_used',
+    'v8_wasm_resume_segment',
+  ];
+  for (const name of required) {
+    if (wasmExports[name] == null) {
+      throw new Error('Missing required V8 Wasm export: ' + name);
+    }
+  }
+});
+
+struct ThreadEntry {
+  std::atomic<bool> active{false};
+  uint64_t acknowledged_epoch = 0;  // Guarded by Registry::mutex_.
+};
 static_assert(wasm::kV8MaxWasmTableSize < kUnregisteredCodeId);
 static_assert(kMaxCodeIds < kJsCodeIdBit);
 
@@ -1357,40 +1378,67 @@ class Registry {
     return record;
   }
 
-  uint64_t CurrentEpoch() const {
-    return published_epoch_.load(std::memory_order_acquire);
+  uint64_t CurrentEpochSeqCst() const {
+    return published_epoch_.load(std::memory_order_seq_cst);
   }
 
-  uint64_t AddThread(const ThreadTable* table) {
+  uint64_t AddThread(ThreadEntry* entry) {
     base::MutexGuard guard(&mutex_);
-    threads_.emplace(table, epoch_);
+    entry->active.store(false, std::memory_order_relaxed);
+    entry->acknowledged_epoch = epoch_;
+    threads_.push_back(entry);
     return epoch_;
   }
 
-  void RemoveThread(const ThreadTable* table) {
+  void RemoveThread(ThreadEntry* entry) {
     base::MutexGuard guard(&mutex_);
-    threads_.erase(table);
+    entry->active.store(false, std::memory_order_release);
+    auto it = std::find(threads_.begin(), threads_.end(), entry);
+    if (it != threads_.end()) {
+      threads_.erase(it);
+    }
     Recycle();
   }
 
-  std::vector<uint32_t> RetiredSince(const ThreadTable* table,
-                                     uint64_t* epoch) {
+  std::vector<uint32_t> RetiredSince(ThreadEntry* entry, uint64_t* epoch,
+                                     bool* needs_full_reset) {
     base::MutexGuard guard(&mutex_);
-    const uint64_t acknowledged = threads_.at(table);
-    auto first = std::upper_bound(
-        retired_.begin(), retired_.end(), acknowledged,
-        [](uint64_t value, const std::pair<uint64_t, uint32_t>& entry) {
-          return value < entry.first;
-        });
-    std::vector<uint32_t> ids;
-    for (auto it = first; it != retired_.end(); ++it) ids.push_back(it->second);
+    const uint64_t acknowledged = entry->acknowledged_epoch;
     *epoch = epoch_;
+    if (acknowledged < tombstone_floor_epoch_) {
+      *needs_full_reset = true;
+      return {};
+    }
+    *needs_full_reset = false;
+    std::vector<uint32_t> ids;
+    auto cmp = [](uint64_t value, const std::pair<uint64_t, uint32_t>& e) {
+      return value < e.first;
+    };
+    auto first_tomb = std::upper_bound(tombstones_.begin(), tombstones_.end(),
+                                       acknowledged, cmp);
+    for (auto it = first_tomb; it != tombstones_.end(); ++it) {
+      ids.push_back(it->second);
+    }
+    auto first_ret =
+        std::upper_bound(retired_.begin(), retired_.end(), acknowledged, cmp);
+    for (auto it = first_ret; it != retired_.end(); ++it) {
+      ids.push_back(it->second);
+    }
     return ids;
   }
 
-  void Acknowledge(const ThreadTable* table, uint64_t epoch) {
+  uint64_t CompleteFullReset(ThreadEntry* entry) {
     base::MutexGuard guard(&mutex_);
-    threads_.at(table) = epoch;
+    entry->active.store(true, std::memory_order_seq_cst);
+    entry->acknowledged_epoch = epoch_;
+    ++full_reset_count_;
+    Recycle();
+    return epoch_;
+  }
+
+  void Acknowledge(ThreadEntry* entry, uint64_t epoch) {
+    base::MutexGuard guard(&mutex_);
+    entry->acknowledged_epoch = epoch;
     Recycle();
   }
 
@@ -1400,17 +1448,52 @@ class Registry {
       return false;
     }
     base::MutexGuard guard(&mutex_);
-    if (retired_.empty() ||
-        retired_.back().first <=
-            requested_epoch_.load(std::memory_order_relaxed)) {
+    if (retired_.empty()) return false;
+    const uint64_t latest_retired = retired_.back().first;
+    if (latest_retired <= requested_epoch_.load(std::memory_order_relaxed)) {
       return false;
     }
-    requested_epoch_.store(retired_.back().first, std::memory_order_relaxed);
+    bool has_active_laggard = false;
+    for (const ThreadEntry* entry : threads_) {
+      if (entry->active.load(std::memory_order_seq_cst) &&
+          entry->acknowledged_epoch < latest_retired) {
+        has_active_laggard = true;
+        break;
+      }
+    }
+    if (!has_active_laggard) return false;
+    requested_epoch_.store(latest_retired, std::memory_order_relaxed);
     return true;
+  }
+
+  CodeDispatch::ReclamationStats GetStats() {
+    base::MutexGuard guard(&mutex_);
+    Recycle();
+    return CodeDispatch::ReclamationStats{
+        retired_.size(),
+        tombstones_.size(),
+        free_ids_.size(),
+        epoch_,
+        tombstone_floor_epoch_,
+        full_reset_count_,
+    };
+  }
+
+  void SetMaxTombstones(size_t max_tombstones) {
+    base::MutexGuard guard(&mutex_);
+    max_tombstones_ = max_tombstones;
+    while (tombstones_.size() > max_tombstones_) {
+      tombstone_floor_epoch_ =
+          std::max(tombstone_floor_epoch_, tombstones_.front().first);
+      tombstones_.pop_front();
+    }
   }
 
  private:
   uint32_t AssignId() {
+    if (free_ids_.empty()) {
+      Recycle();
+    }
     if (!free_ids_.empty()) {
       const uint32_t id = free_ids_.back();
       free_ids_.pop_back();
@@ -1453,19 +1536,32 @@ class Registry {
   void Retire(uint32_t id) {
     records_[id].reset();
     ++epoch_;
-    published_epoch_.store(epoch_, std::memory_order_release);
     retired_.emplace_back(epoch_, id);
+    published_epoch_.store(epoch_, std::memory_order_seq_cst);
     Recycle();
   }
 
   void Recycle() {
     uint64_t acknowledged = epoch_;
-    for (const auto& [table, epoch] : threads_) {
-      acknowledged = std::min(acknowledged, epoch);
+    for (const ThreadEntry* entry : threads_) {
+      if (entry->active.load(std::memory_order_seq_cst)) {
+        acknowledged = std::min(acknowledged, entry->acknowledged_epoch);
+      }
     }
     while (!retired_.empty() && retired_.front().first <= acknowledged) {
-      free_ids_.push_back(retired_.front().second);
+      const auto front = retired_.front();
       retired_.pop_front();
+      free_ids_.push_back(front.second);
+      if (max_tombstones_ > 0) {
+        tombstones_.push_back(front);
+        while (tombstones_.size() > max_tombstones_) {
+          tombstone_floor_epoch_ =
+              std::max(tombstone_floor_epoch_, tombstones_.front().first);
+          tombstones_.pop_front();
+        }
+      } else {
+        tombstone_floor_epoch_ = std::max(tombstone_floor_epoch_, front.first);
+      }
     }
   }
 
@@ -1494,10 +1590,14 @@ class Registry {
   std::map<Address, uint32_t> ids_by_start_;
   std::vector<uint32_t> free_ids_;
   std::deque<std::pair<uint64_t, uint32_t>> retired_;
+  std::deque<std::pair<uint64_t, uint32_t>> tombstones_;
+  size_t max_tombstones_ = kDefaultMaxTombstones;
   uint64_t epoch_ = 0;
+  uint64_t tombstone_floor_epoch_ = 0;
+  uint64_t full_reset_count_ = 0;
   std::atomic<uint64_t> published_epoch_{0};
   std::atomic<uint64_t> requested_epoch_{0};
-  std::map<const ThreadTable*, uint64_t> threads_;
+  std::vector<ThreadEntry*> threads_;
 };
 
 DEFINE_LAZY_LEAKY_OBJECT_GETTER(Registry, GetRegistry)
@@ -1541,25 +1641,60 @@ thread_local ThreadTable* registered_thread_table = nullptr;
 class ThreadTable {
  public:
   ThreadTable() {
-    acknowledged_epoch_ = GetRegistry()->AddThread(this);
-    v8_wasm_reset_generated_code_table();
-    V8WasmResetTypedCodeTable(InstallerAddress(), JsInstallerAddress(),
-                              kPointerBits);
+    V8WasmVerifyRequiredExports();
+    acknowledged_epoch_ = GetRegistry()->AddThread(&entry_);
+    ResetAllTables();
     registered_thread_table = this;
   }
 
   ~ThreadTable() {
     registered_thread_table = nullptr;
-    GetRegistry()->RemoveThread(this);
+    GetRegistry()->RemoveThread(&entry_);
   }
 
   ThreadTable(const ThreadTable&) = delete;
   ThreadTable& operator=(const ThreadTable&) = delete;
 
+  void EnterExecution() {
+    if (active_depth_++ > 0) return;
+    entry_.active.store(true, std::memory_order_seq_cst);
+    if (GetRegistry()->CurrentEpochSeqCst() == acknowledged_epoch_) return;
+    Reconcile();
+  }
+
+  void LeaveExecution() {
+    DCHECK_GT(active_depth_, 0);
+    if (--active_depth_ > 0) return;
+    entry_.active.store(false, std::memory_order_release);
+  }
+
+  bool IsActive() const { return active_depth_ > 0; }
+
   void Acknowledge() {
-    if (GetRegistry()->CurrentEpoch() == acknowledged_epoch_) return;
-    uint64_t epoch;
-    const std::vector<uint32_t> ids = GetRegistry()->RetiredSince(this, &epoch);
+    if (GetRegistry()->CurrentEpochSeqCst() == acknowledged_epoch_) return;
+    Reconcile();
+  }
+
+ private:
+  void ResetAllTables() {
+    v8_wasm_reset_generated_code_table();
+    V8WasmResetTypedCodeTable(InstallerAddress(), JsInstallerAddress(),
+                              kPointerBits);
+  }
+
+  void Reconcile() {
+    uint64_t epoch = 0;
+    bool needs_full_reset = false;
+    const std::vector<uint32_t> ids =
+        GetRegistry()->RetiredSince(&entry_, &epoch, &needs_full_reset);
+    if (needs_full_reset) {
+      // Reset the entire per-thread table while inactive, then re-publish
+      // active=true and the fresh epoch atomically under Registry::mutex_.
+      entry_.active.store(false, std::memory_order_release);
+      ResetAllTables();
+      acknowledged_epoch_ = GetRegistry()->CompleteFullReset(&entry_);
+      return;
+    }
     if (!ids.empty()) {
       for (uint32_t id : ids) {
         v8_wasm_reset_generated_code(id);
@@ -1569,12 +1704,13 @@ class ThreadTable {
                                 InstallerAddress(), JsInstallerAddress(),
                                 kPointerBits);
     }
-    GetRegistry()->Acknowledge(this, epoch);
+    GetRegistry()->Acknowledge(&entry_, epoch);
     acknowledged_epoch_ = epoch;
   }
 
- private:
+  ThreadEntry entry_;
   uint64_t acknowledged_epoch_ = 0;
+  int active_depth_ = 0;
 };
 
 ThreadTable& CurrentThreadTable() {
@@ -1668,17 +1804,36 @@ void CodeDispatch::Release(Address start, size_t size) {
   GetRegistry()->Release(start, size);
 }
 
+CodeDispatch::ExecutionScope::ExecutionScope() {
+  CurrentThreadTable().EnterExecution();
+}
+
+CodeDispatch::ExecutionScope::~ExecutionScope() {
+  if (registered_thread_table != nullptr) {
+    registered_thread_table->LeaveExecution();
+  }
+}
+
 void CodeDispatch::EnterThread() { CurrentThreadTable(); }
 
 void CodeDispatch::AcknowledgeRetiredCodeIds() {
-  if (registered_thread_table != nullptr) {
+  if (registered_thread_table != nullptr &&
+      registered_thread_table->IsActive()) {
     registered_thread_table->Acknowledge();
   }
 }
 
+CodeDispatch::ReclamationStats CodeDispatch::GetReclamationStatsForTesting() {
+  return GetRegistry()->GetStats();
+}
+
+void CodeDispatch::SetMaxTombstonesForTesting(size_t max_tombstones) {
+  GetRegistry()->SetMaxTombstones(max_tombstones);
+}
+
 Address CodeDispatch::Call(Address entry, size_t argc, const intptr_t* argv) {
   CHECK_LE(argc, static_cast<size_t>(wasm_builtin_abi::kCodeEntryParameter));
-  EnterThread();
+  ExecutionScope execution_scope;
   std::array<intptr_t, kNumRegs> gp{};
   std::copy_n(argv, argc, gp.begin());
 #define V8_WASM_FIRST_GP_ARGUMENT(index) gp[index]
@@ -1751,6 +1906,8 @@ void EnsureGeneratedCodeTableLength(uint32_t required) {
 }  // namespace
 
 extern "C" void v8_wasm_grow_generated_code_table(uint32_t id) {
+  CHECK(v8::internal::registered_thread_table != nullptr &&
+        v8::internal::registered_thread_table->IsActive());
   if (id == v8::internal::kUnregisteredCodeId ||
       id == (v8::internal::kUnregisteredCodeId ^ v8::internal::kJsCodeIdBit)) {
     FATAL("Call into Wasm generated code that was never registered");
@@ -1764,6 +1921,8 @@ extern "C" void v8_wasm_grow_generated_code_table(uint32_t id) {
 }
 
 extern "C" void v8_wasm_install_generated_code_on_this_thread(uint32_t id) {
+  CHECK(v8::internal::registered_thread_table != nullptr &&
+        v8::internal::registered_thread_table->IsActive());
   if (id == v8::internal::kInvalidCodeId) {
     FATAL("Call into Wasm generated code through a cleared code id");
   }

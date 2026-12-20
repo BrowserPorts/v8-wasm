@@ -4,12 +4,12 @@
 
 #include <memory>
 
-#include "include/libplatform/libplatform.h"
 #include "include/v8-isolate.h"
 #include "src/base/memory.h"
 #include "src/base/platform/semaphore.h"
 #include "src/codegen/macro-assembler-inl.h"
 #include "src/codegen/wasm/builtin-abi-wasm.h"
+#include "src/codegen/wasm/code-dispatch-wasm.h"
 #include "src/execution/simulator.h"
 #include "src/handles/handles-inl.h"
 #include "src/sandbox/sandboxable-thread.h"
@@ -49,11 +49,13 @@ uint32_t CodeIdOf(const TestingAssemblerBuffer& buffer) {
       wasm_builtin_abi::kCodeIdOffset);
 }
 
-class IdleIsolateThread final : public SandboxableThread {
+class DormantIsolateThread final : public SandboxableThread {
  public:
-  explicit IdleIsolateThread(const TestingAssemblerBuffer* main_code)
-      : SandboxableThread(Options("IdleIsolateThread")),
-        main_code_(main_code) {}
+  explicit DormantIsolateThread(const TestingAssemblerBuffer* main_code,
+                                bool call_inactive_ack = false)
+      : SandboxableThread(Options("DormantIsolateThread")),
+        main_code_(main_code),
+        call_inactive_ack_(call_inactive_ack) {}
 
   void Run() final {
     v8::Isolate::CreateParams create_params;
@@ -68,38 +70,35 @@ class IdleIsolateThread final : public SandboxableThread {
       CHECK_EQ(27, CallAdd(i_isolate, *buffer, 23));
       CHECK_EQ(24, CallAdd(i_isolate, *main_code_, 23));
       entered_.Signal();
-      requested_.Wait();
-      while (
-          v8::platform::PumpMessageLoop(CcTest::default_platform(), isolate)) {
+      // Park completely without pumping any message loop or tasks.
+      resume_.Wait();
+      if (call_inactive_ack_) {
+        // B1 regression: calling AcknowledgeRetiredCodeIds while inactive
+        // after compaction must not lose recycled IDs.
+        CodeDispatch::AcknowledgeRetiredCodeIds();
       }
-      acknowledged_.Signal();
-      reused_.Wait();
-      CHECK_EQ(26, CallAdd(i_isolate, *main_code_, 23));
+      CHECK_EQ(expected_after_resume_, CallAdd(i_isolate, *main_code_, 23));
     }
     isolate->Dispose();
   }
 
   void WaitUntilEntered() { entered_.Wait(); }
 
-  void ServiceRequest() {
-    requested_.Signal();
-    acknowledged_.Wait();
-  }
-
-  void CallReused(const TestingAssemblerBuffer* reused) {
+  void ResumeWith(const TestingAssemblerBuffer* reused, int expected) {
     main_code_ = reused;
-    reused_.Signal();
+    expected_after_resume_ = expected;
+    resume_.Signal();
   }
 
  private:
   const TestingAssemblerBuffer* main_code_;
+  bool call_inactive_ack_;
+  int expected_after_resume_ = 0;
   v8::base::Semaphore entered_{0};
-  v8::base::Semaphore requested_{0};
-  v8::base::Semaphore acknowledged_{0};
-  v8::base::Semaphore reused_{0};
+  v8::base::Semaphore resume_{0};
 };
 
-TEST(RetiredCodeIdIsReusedOnceAnIdleIsolateAcknowledges) {
+TEST(RetiredCodeIdIsReusedWhileDormantThreadIsParked) {
   Isolate* isolate = CcTest::i_isolate();
   HandleScope handles(isolate);
 
@@ -107,24 +106,51 @@ TEST(RetiredCodeIdIsReusedOnceAnIdleIsolateAcknowledges) {
   CHECK_EQ(24, CallAdd(isolate, *retired, 23));
   const uint32_t retired_id = CodeIdOf(*retired);
 
-  IdleIsolateThread thread(retired.get());
+  DormantIsolateThread thread(retired.get());
   CHECK(thread.Start());
   thread.WaitUntilEntered();
 
+  // Release while dormant thread is parked (no message loop pump).
   retired.reset();
-  std::unique_ptr<TestingAssemblerBuffer> pending = AssembleAdd(isolate, 2);
-  CHECK_NE(retired_id, CodeIdOf(*pending));
-  CHECK_EQ(25, CallAdd(isolate, *pending, 23));
-  std::unique_ptr<TestingAssemblerBuffer> probe = AssembleAdd(isolate, 5);
-  CHECK_NE(retired_id, CodeIdOf(*probe));
-
-  thread.ServiceRequest();
   std::unique_ptr<TestingAssemblerBuffer> reused = AssembleAdd(isolate, 3);
   CHECK_EQ(retired_id, CodeIdOf(*reused));
   CHECK_EQ(26, CallAdd(isolate, *reused, 23));
 
-  thread.CallReused(reused.get());
+  thread.ResumeWith(reused.get(), 26);
   thread.Join();
+}
+
+TEST(InactiveAcknowledgeAfterCompactionDoesNotDispatchStaleCode) {
+  Isolate* isolate = CcTest::i_isolate();
+  HandleScope handles(isolate);
+
+  CodeDispatch::SetMaxTombstonesForTesting(2);
+  std::unique_ptr<TestingAssemblerBuffer> retired = AssembleAdd(isolate, 1);
+  CHECK_EQ(24, CallAdd(isolate, *retired, 23));
+  const uint32_t retired_id = CodeIdOf(*retired);
+
+  DormantIsolateThread thread(retired.get(), /*call_inactive_ack=*/true);
+  CHECK(thread.Start());
+  thread.WaitUntilEntered();
+
+  const uint64_t resets_before =
+      CodeDispatch::GetReclamationStatsForTesting().full_reset_count;
+  retired.reset();
+  // Churn enough retirements to overflow the bounded tombstone log.
+  for (int i = 0; i < 8; ++i) {
+    auto churn = AssembleAdd(isolate, 10 + i);
+    CHECK_EQ(33 + i, CallAdd(isolate, *churn, 23));
+  }
+  std::unique_ptr<TestingAssemblerBuffer> reused = AssembleAdd(isolate, 7);
+  CHECK_EQ(retired_id, CodeIdOf(*reused));
+  CHECK_EQ(30, CallAdd(isolate, *reused, 23));
+
+  thread.ResumeWith(reused.get(), 30);
+  thread.Join();
+
+  const auto stats = CodeDispatch::GetReclamationStatsForTesting();
+  CHECK_GT(stats.full_reset_count, resets_before);
+  CodeDispatch::SetMaxTombstonesForTesting(4096);
 }
 
 }  // namespace test_code_dispatch_wasm

@@ -202,6 +202,11 @@ declare_args() {
     v8_wasm_host_node = ""
   }
 
+  # Controls pointer spilling for conservative stack scanning on wasm targets:
+  # "binaryen" (legacy --spill-pointers), "llvm" (Option D -wasm-spill-roots),
+  # or "none" (negative control).
+  v8_wasm_spill_mode = "binaryen"
+
   # Enable runtime call stats.
   v8_enable_runtime_call_stats = false
 
@@ -373,6 +378,22 @@ is_drumbrake_supported =
 if (v8_enable_turbofan == "") {
   v8_enable_turbofan = !v8_enable_lite_mode
 }
+# Required linker flags propagated to every executable linking V8-wasm
+# (exports and table base only; stack sizes stay in executable configs).
+v8_wasm_export_ldflags = [
+  "-sTABLE_BASE=1024",
+  "-Wl,--export-if-defined=__stack_pointer",
+  "-Wl,--export-if-defined=v8_Default_embedded_exception_tag_",
+  "-Wl,--export-if-defined=v8_Default_embedded_fp_return0_",
+  "-Wl,--export-if-defined=v8_Default_embedded_fp_return1_",
+  "-Wl,--export-if-defined=v8_Default_embedded_pair_return_",
+  "-Wl,--export-if-defined=v8_Default_embedded_published_caller_pc_",
+  "-Wl,--export-if-defined=v8_wasm_generated_code_table",
+  "-Wl,--export-if-defined=v8_wasm_js_code_table",
+  "-Wl,--export-if-defined=v8_wasm_host_stack_used",
+  "-Wl,--export-if-defined=v8_wasm_resume_segment",
+]
+
 assert(v8_enable_turbofan || !v8_enable_webassembly || v8_enable_drumbrake,
        "WebAssembly requires Turbofan or Drumbrake.")
 
@@ -558,7 +579,7 @@ template("v8_executable") {
           "-sNODERAWFS=1",
           "-sPROXY_TO_PTHREAD=1",
         ]
-        if (v8_enable_direct_handle) {
+        if (v8_enable_direct_handle && v8_wasm_spill_mode == "binaryen") {
           ldflags += [ "-sBINARYEN_EXTRA_PASSES=--spill-pointers" ]
         }
       }

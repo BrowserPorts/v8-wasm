@@ -1030,6 +1030,12 @@ config("headers_config") {
 
 # This config should only be applied to code using V8 and not any V8 code
 # itself.
+if (v8_current_cpu == "wasm") {
+  config("wasm_link_config") {
+    ldflags = v8_wasm_export_ldflags
+  }
+}
+
 config("external_config") {
   configs = [ ":headers_config" ]
   defines = []
@@ -1849,19 +1855,8 @@ config("toolchain") {
       "-fwasm-exceptions",
       "-sDEFAULT_PTHREAD_STACK_SIZE=2MB",
       "-sSTACK_SIZE=2MB",
-      "-sTABLE_BASE=1024",
       "-sWASM_LEGACY_EXCEPTIONS=0",
-      "-Wl,--export-if-defined=__stack_pointer",
-      "-Wl,--export-if-defined=v8_Default_embedded_exception_tag_",
-      "-Wl,--export-if-defined=v8_Default_embedded_fp_return0_",
-      "-Wl,--export-if-defined=v8_Default_embedded_fp_return1_",
-      "-Wl,--export-if-defined=v8_Default_embedded_pair_return_",
-      "-Wl,--export-if-defined=v8_Default_embedded_published_caller_pc_",
-      "-Wl,--export-if-defined=v8_wasm_generated_code_table",
-      "-Wl,--export-if-defined=v8_wasm_js_code_table",
-      "-Wl,--export-if-defined=v8_wasm_host_stack_used",
-      "-Wl,--export-if-defined=v8_wasm_resume_segment",
-    ]
+    ] + v8_wasm_export_ldflags
   }
   if (is_android && v8_android_log_stdout) {
     defines += [ "V8_ANDROID_LOG_STDOUT" ]
@@ -7032,6 +7027,9 @@ v8_cluster_source_set("v8_base_without_compiler") {
     ":internal_config",
     ":cppgc_base_config",
   ]
+  if (v8_current_cpu == "wasm") {
+    all_dependent_configs = [ ":wasm_link_config" ]
+  }
 
   deps = [
     ":torque_generated_definitions",

@@ -45,8 +45,27 @@ class V8_EXPORT_PRIVATE CodeDispatch : public AllStatic {
   static void MoveCode(Address from, Address to);
   static void Release(Address start, size_t size);
 
+  class V8_EXPORT_PRIVATE ExecutionScope {
+   public:
+    ExecutionScope();
+    ~ExecutionScope();
+    ExecutionScope(const ExecutionScope&) = delete;
+    ExecutionScope& operator=(const ExecutionScope&) = delete;
+  };
+
+  struct ReclamationStats {
+    size_t retired_count = 0;
+    size_t tombstone_count = 0;
+    size_t free_id_count = 0;
+    uint64_t epoch = 0;
+    uint64_t tombstone_floor_epoch = 0;
+    uint64_t full_reset_count = 0;
+  };
+
   static void EnterThread();
   static void AcknowledgeRetiredCodeIds();
+  static ReclamationStats GetReclamationStatsForTesting();
+  static void SetMaxTombstonesForTesting(size_t max_tombstones);
   static Address Call(Address entry, size_t argc, const intptr_t* argv);
   static Address CallEntryAddress();
   static Address HeapBase();

@@ -39,6 +39,9 @@ intptr_t CallUniformBuiltin(
 Address WasmBuiltinDispatch::CallImpl(Isolate* isolate, Address entry,
                                       size_t argc, const intptr_t* argv) {
   DCHECK_LE(argc, static_cast<size_t>(V8_WASM_STACK_POINTER_PARAMETER));
+#ifndef V8_JITLESS
+  CodeDispatch::ExecutionScope execution_scope;
+#endif
   const Builtin builtin =
       OffHeapInstructionStream::TryLookupCode(isolate, entry);
   if (!Builtins::IsBuiltinId(builtin)) {
@@ -46,9 +49,6 @@ Address WasmBuiltinDispatch::CallImpl(Isolate* isolate, Address entry,
   }
   CHECK_EQ(MacroAssembler::BuiltinTypeIndex(builtin),
            wasm_builtin_abi::kBuiltinTypeIndex);
-#ifndef V8_JITLESS
-  CodeDispatch::EnterThread();
-#endif
   std::array<intptr_t, V8_WASM_UNIFORM_GP_PARAMETER_COUNT> gp{};
   for (size_t index = 0; index < argc; ++index) gp[index] = argv[index];
   const intptr_t result = CallUniformBuiltin(

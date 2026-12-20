@@ -203,20 +203,6 @@ class WasmGCForegroundTask : public CancelableTask {
 };
 
 #if V8_TARGET_ARCH_WASM
-class CodeIdAcknowledgementTask : public CancelableTask {
- public:
-  explicit CodeIdAcknowledgementTask(Isolate* isolate)
-      : CancelableTask(isolate->cancelable_task_manager()), isolate_(isolate) {}
-
-  void RunInternal() final {
-    GetWasmEngine()->AcknowledgeCodeIds(
-        isolate_, WasmEngine::CodeIdAcknowledgement::kTask);
-  }
-
- private:
-  Isolate* isolate_;
-};
-
 void AcknowledgeCodeIdsOnInterrupt(v8::Isolate* isolate, void*) {
   GetWasmEngine()->AcknowledgeCodeIds(
       reinterpret_cast<Isolate*>(isolate),
@@ -1342,27 +1328,16 @@ void WasmEngine::RemoveIsolate(Isolate* isolate) {
 
 #if V8_TARGET_ARCH_WASM
 void WasmEngine::RequestCodeIdAcknowledgement(Isolate* current_isolate) {
-  using TaskToSchedule = std::pair<std::shared_ptr<v8::TaskRunner>,
-                                   std::unique_ptr<CodeIdAcknowledgementTask>>;
-  std::vector<TaskToSchedule> to_schedule;
-  {
-    base::MutexGuard guard(&mutex_);
-    for (const auto& [isolate, info] : isolates_) {
-      if (isolate == current_isolate) continue;
-      if (!info->code_id_interrupt_requested) {
-        info->code_id_interrupt_requested = true;
-        isolate->RequestInterrupt(&AcknowledgeCodeIdsOnInterrupt, nullptr);
-      }
-      if (!info->code_id_task_posted) {
-        info->code_id_task_posted = true;
-        to_schedule.emplace_back(
-            info->foreground_task_runner,
-            std::make_unique<CodeIdAcknowledgementTask>(isolate));
-      }
+  base::MutexGuard guard(&mutex_);
+  for (const auto& [isolate, info] : isolates_) {
+    if (isolate == current_isolate) continue;
+    // Dormant isolates reconcile on their next CodeDispatch::ExecutionScope
+    // entry without waking their foreground task runner; only interrupt
+    // isolates actively executing JS.
+    if (!info->code_id_interrupt_requested) {
+      info->code_id_interrupt_requested = true;
+      isolate->RequestInterrupt(&AcknowledgeCodeIdsOnInterrupt, nullptr);
     }
-  }
-  for (auto& [runner, task] : to_schedule) {
-    runner->PostTask(std::move(task));
   }
 }
 
