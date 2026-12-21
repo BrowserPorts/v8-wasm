@@ -205,7 +205,7 @@ declare_args() {
   # Controls pointer spilling for conservative stack scanning on wasm targets:
   # "binaryen" (legacy --spill-pointers), "llvm" (Option D -wasm-spill-roots),
   # or "none" (negative control).
-  v8_wasm_spill_mode = "binaryen"
+  v8_wasm_spill_mode = "llvm"
 
   # Enable runtime call stats.
   v8_enable_runtime_call_stats = false

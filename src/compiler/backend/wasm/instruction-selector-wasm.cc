@@ -295,7 +295,14 @@ void VisitStoreWithWriteBarrier(InstructionSelector* selector, OpIndex node,
                      RecordWriteModeField::encode(record_write_mode);
   }
   code |= AddressingModeField::encode(mode);
-  selector->Emit(code, 0, nullptr, input_count, inputs);
+  InstructionOperand temps[1];
+  size_t temp_count = 0;
+  const ArchOpcode op = ArchOpcodeField::decode(code);
+  if (op == kArchStoreSkippedWriteBarrier ||
+      op == kArchAtomicStoreSkippedWriteBarrier) {
+    temps[temp_count++] = g.TempRegister();
+  }
+  selector->Emit(code, 0, nullptr, input_count, inputs, temp_count, temps);
 }
 
 void VisitWord32AtomicPair(InstructionSelector* selector, OpIndex node,

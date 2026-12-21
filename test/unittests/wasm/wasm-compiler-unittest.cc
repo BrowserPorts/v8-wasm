@@ -71,7 +71,7 @@ TEST_F(WasmCallDescriptorTest, Regress_1174500) {
   // Our test signature should have just enough params and returns to force
   // 1 param and 1 return to be allocated as stack slots. Use FP registers to
   // avoid interference with implicit parameters, like the Wasm Instance.
-  constexpr int kParamRegisters = arraysize(kFpParamRegisters);
+  constexpr int kParamRegisters = static_cast<int>(std::size(kFpParamRegisters));
   constexpr int kParams = kParamRegisters + 1;
   constexpr int kReturnRegisters = arraysize(kFpReturnRegisters);
   constexpr int kReturns = kReturnRegisters + 1;

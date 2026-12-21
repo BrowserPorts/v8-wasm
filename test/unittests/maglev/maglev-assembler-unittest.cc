@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 #include <limits>
-#ifdef V8_ENABLE_MAGLEV
+#if defined(V8_ENABLE_MAGLEV) && !defined(V8_TARGET_ARCH_WASM)
 
 #include "src/execution/simulator.h"
 #include "src/maglev/maglev-assembler-inl.h"

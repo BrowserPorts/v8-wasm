@@ -1373,6 +1373,7 @@ void MacroAssembler::TailCallEntryFast(Register target, bool js_call) {
     ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
                        wasm_builtin_abi::kFunctionTableIndex);
     End();
+    emit_op(WasmByte::kUnreachable);
     return;
   }
   const Address heap_base = CodeDispatch::HeapBase();
@@ -1421,6 +1422,7 @@ void MacroAssembler::TailCallEntryFast(Register target, bool js_call) {
   ReturnCallIndirect(wasm_builtin_abi::kBuiltinTypeIndex,
                      wasm_builtin_abi::kFunctionTableIndex);
   End();
+  emit_op(WasmByte::kUnreachable);
 #endif
 }
 
